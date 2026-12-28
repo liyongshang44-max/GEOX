@@ -44,7 +44,7 @@ export function signedRetainedReader({pool,profile,consent,current,basis,actor_i
  }
  return {createObservationRequestAuthority,reader:{pool,authority,getCredential:async()=>active&&current()?token:null,sources:{mode:'TEST_ONLY',retained_only:true,basis,assertCurrent(){if(!active||!current())return reject();return true;}}},close(){active=false;}};
 }
-export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource}){
+export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource,registeredReferenceProvider,registeredManualEffectProvider}){
  const actor_id='fdw_'+profile.subject,field_id=profile.field_id,wall=Date.now(),continuous_reference=readAdmission()?.continuous_reference===true,observation=!!readAdmission()?.observation_reference;
  // This is the independent simulator's raw source availability, never a
  // Plan/stage/work trigger. A test can model provider startup outage; it
@@ -66,14 +66,19 @@ export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,r
    return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>temperature),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}));
   }}):null;
  const [loop]=weatherSource?createLocalFieldWeatherRefreshWindows({mode:'TEST_ONLY',approvalRef:weatherSource.approval_ref,validUntil:weatherSource.valid_until},{customer:profile,subject:profile.subject,anchor:field_id,enabled:true,readPolicy,readSavedBoundary:saved,host,clock:providerClock}):[];
- let timer=null,busy=false,closed=false,liveObservationAdapter=null;
+ // Ordinary generic source readers attach to the existing signed same-Plan
+ // reference service. The trusted registry cannot add work ports, owner
+ // authority or an alternate decision loop. No CLI JSON imports providers.
+ const regional=registeredReferenceProvider;
+ const regionalCurrent=()=>{try{return !!regional&&continuous_reference&&!observation&&regional.mode==='TEST_ONLY'&&regional.source_lane==='SIMULATED_DEV_ONLY'&&regional.production_hold===true&&regional.physical_execution===false&&typeof regional.prepareSources==='function'&&typeof regional.grantCurrent==='function'&&regional.grantCurrent({profile,admission:readAdmission()})===true;}catch{return false;}};
+ let timer=null,busy=false,closed=false,liveObservationAdapter=null,liveRegionalAdapter=null;
  const referenceRuntime={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,...(continuous_reference?{continuous_reference:true}:{}),
   readGrant(){const a=readAdmission();return a?{purpose:'CURRENT_FIELD_PLAN_REFERENCE_ONLY_TEST_ONLY',status:'ACTIVE',mode:'TEST_ONLY',production_hold:true,physical_execution:false,action_authority:false,
    scope:{...profile.scope,field_id},actor_id,owner_ref:a.approval_ref,...(a.continuous_reference===true?{continuous_reference:true}:{}),...(a.observation_reference?{manual_work_request_approval_ref:a.observation_reference.approval_ref}:{}),...(a.observation_reference?.manual_sowing?{manual_work_request_scope:{kind:'SOWING',quantity_unit:'SEEDS',max_quantity:a.observation_reference.manual_sowing.max_quantity,approval_ref:a.observation_reference.approval_ref,semantics:'TEST_ONLY_HUMAN_WORK_REQUEST_SCOPE_NOT_EXECUTION_AUTHORITY',physical_execution:false,action_authority:false,test_only:true,production_hold:true}}:{}),valid_until_ms:Math.min(Date.parse(a.expires_at),a.observation_reference?.valid_until_ms??Infinity),max_runtime_ms:a.max_runtime_ms,interval_ms:1000}:null;},
   onError(error){console.error('ISOLATED_PRODUCT_TRIAL_HOLD',error?.name??'Error');},
   async prepareReader(consent,current){
    const basis={select:()=>null,retained:()=>[]},reader=signedRetainedReader({pool,profile,consent,current,basis,actor_id,source_ref:consent.owner_ref});
-   let adapter;const close=async()=>{try{await adapter?.close();}finally{if(liveObservationAdapter===adapter)liveObservationAdapter=null;reader.close();}};
+   let adapter;const close=async()=>{try{await adapter?.close();}finally{if(liveObservationAdapter===adapter)liveObservationAdapter=null;if(liveRegionalAdapter===adapter)liveRegionalAdapter=null;reader.close();}};
    try{const {authority,getCredential}=reader.reader;if(host)basis.weatherTrace=host.createRetainedWeatherTrace({
     assertBasisCurrent(a,p){must(p.fact_id===consent.scope.program_fact_id,'ISOLATED_PROGRAM_SCOPE_CHANGED');authority.assertCurrent(a,field_id,'READ_DECISION_BASIS');},
     async authorizeGeometry(){return authority.authorize(await getCredential(),field_id,'READ_FIELD_GEOMETRY');},
@@ -82,8 +87,15 @@ export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,r
    });if(continuous_reference)reader.reader.planning={mode:'TEST_ONLY',readSimulatedResources:async()=>null};
     if(consent.manual_work_request_approval_ref){
       must(observation&&!liveObservationAdapter,'ISOLATED_OBSERVATION_ADAPTER_ALREADY_ACTIVE');
-      adapter=await prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader:reader});
+      adapter=await prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader:reader,registeredManualEffectProvider});
       reader.reader.manualRequest=adapter.manualRequest;if(adapter.planning)reader.reader.planning=adapter.planning;reader.reader.sources.readProductionScienceInputsInTransaction=adapter.readProductionScienceInputsInTransaction;reader.reader.sources.readRetainedDecisionCutoff=adapter.readRetainedDecisionCutoff;liveObservationAdapter=adapter;
+    }
+    else if(regionalCurrent()){
+      must(!liveRegionalAdapter,'ISOLATED_REGIONAL_REFERENCE_ADAPTER_ALREADY_ACTIVE');
+      adapter=await regional.prepareSources({pool,profile,readPolicy,consent,current:()=>current()&&regionalCurrent(),signedReader:reader});
+      must(adapter&&typeof adapter.readProductionScienceInputsInTransaction==='function'&&typeof adapter.close==='function'&&
+       (adapter.readCurrentSettledCropIdentity===undefined||typeof adapter.readCurrentSettledCropIdentity==='function')&&Object.keys(adapter).every(k=>['readProductionScienceInputsInTransaction','readCurrentSettledCropIdentity','close'].includes(k)),'ISOLATED_REGIONAL_REFERENCE_PORT_NOT_ADMITTED');
+      reader.reader.sources.readProductionScienceInputsInTransaction=adapter.readProductionScienceInputsInTransaction;liveRegionalAdapter=adapter;
     }
     return {reader:reader.reader,close};}catch(error){await close();throw error;}
   }
@@ -93,5 +105,5 @@ export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,r
  // which owns the original autonomy composition rather than this adapter.
  const composition=continuous_reference?undefined:createManagerReferenceOnlyProductTrialCompositionV1({pool,...referenceRuntime});
  return Object.freeze({...(continuous_reference?{referenceRuntime}:{composition}),...(observation?{productPorts:{r2ObservationWorkCurrent:(a,q,tx)=>liveObservationAdapter?.observationCurrent(a,q,tx)??Promise.resolve(false),...(readAdmission()?.observation_reference?.manual_sowing?{r2BasisSources:{select:()=>null,retained:()=>[],readProductionScienceInputs:(...args)=>liveObservationAdapter?.managerScienceRead?.(...args)??Promise.resolve(null),manualWorkRequestCurrent:(...args)=>liveObservationAdapter?.manualWorkRequestCurrent?.(...args)===true}}:{})}}:{}),start(){if(timer||closed||!loop)return;const tick=async()=>{if(closed||busy)return;busy=true;try{if(await loop.tick()==='STOPPED')clearInterval(timer);}catch{console.error('ISOLATED_WEATHER_REFERENCE_UNAVAILABLE');}finally{busy=false;}};timer=setInterval(()=>void tick(),200);void tick();},
-  async close(){closed=true;clearInterval(timer);loop?.stop();await liveObservationAdapter?.close();liveObservationAdapter=null;while(busy)await new Promise(ok=>setTimeout(ok,20));}});
+  async close(){closed=true;clearInterval(timer);loop?.stop();await liveObservationAdapter?.close();liveObservationAdapter=null;await liveRegionalAdapter?.close();liveRegionalAdapter=null;while(busy)await new Promise(ok=>setTimeout(ok,20));}});
 }

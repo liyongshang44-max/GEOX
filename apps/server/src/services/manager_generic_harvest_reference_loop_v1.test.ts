@@ -22,3 +22,20 @@ test('typed harvest reference derives only current exact source; independent com
  const loop=createManagerAutonomousReferenceLoopV1({scope,approval_ref:'trial',valid_until_ms:until,interval_ms:5000,generic_harvest_reference:{...admission,irrigation_also_admitted:true},test_only:true,production_hold:true},{clock:()=>now,grantCurrent:async()=>true,readSnapshot:async()=>({scope,program_fact_id:program,program_status:'DRAFT',test_only:true,action_authority:false,production_plan:{program_fact_id:program,season_id:scope.season_id,sources:{current_science_preview:{...base,candidates:[{candidate_id:'IRRIGATION_REVIEW',action_authority:false,measure:{kind:'IRRIGATION',gross_depth_mm:null}}]}}}}),projectSeasonPlan:async()=>plan,readCheckpoint:async()=>cp,persist:async(_n,x)=>{cp=x;}});
  const result=await loop.tick('actual-water-event');assert(result);assert.equal(result.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');assert.equal(result.source_event_ref,'actual-water-event');assert.deepEqual(result.candidate_ids,['IRRIGATION_REVIEW']);
 });
+
+test('mixed capability set requires independent permits; no harvest qualification preserves other original event',async()=>{
+ const {validGenericCapabilitySetPolicyV1}=await import('../domain/program/manager_autonomous_native_checkpoint_store_v1.js');
+ const h={generic_harvest_approval_ref:'harvest',generic_harvest_observation_approval_ref:'observe',generic_harvest_world_ref:'world',generic_harvest_max_operations:2,generic_harvest_max_total_kg:100,generic_harvest_cost_semantics:'UNKNOWN_TEST_ONLY_NO_FINANCIAL_AUTHORITY' as const};
+ const p={generic_capability_set_approval_ref:'set',generic_capability_kinds:['HARVEST','SOWING'] as const,generic_sowing_approval_ref:'sow',...h};
+ assert(validGenericCapabilitySetPolicyV1(p));
+ assert(!validGenericCapabilitySetPolicyV1({...p,generic_harvest_observation_approval_ref:'sow'}));
+ assert(!validGenericCapabilitySetPolicyV1({...p,generic_capability_kinds:['SOWING']}));
+ assert(!validGenericCapabilitySetPolicyV1({...p,generic_harvest_approval_ref:undefined}));
+ const water={generic_model_approval_ref:'water',generic_model_allowed_kinds:['IRRIGATION'] as const,generic_model_max_cost:10,generic_model_currency:'EUR' as const};
+ assert(!validGenericCapabilitySetPolicyV1({...p,...water,generic_capability_kinds:['SOWING','HARVEST','IRRIGATION']}));
+ assert(validGenericCapabilitySetPolicyV1({...p,...water,generic_capability_kinds:['IRRIGATION','HARVEST','SOWING'],generic_model_combination_approval_ref:'partition',generic_model_combination_resource_policy:'SERIAL_EXACT_CURRENT_RESOURCE_PARTITION_TEST_ONLY'}));
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr'},program='pf',now=1000,until=100000;
+ let cp:AutonomousReferenceCheckpointV1|null=null;
+ const loop=createManagerAutonomousReferenceLoopV1({scope,approval_ref:'trial',valid_until_ms:until,interval_ms:5000,generic_harvest_reference:{approval_ref:'harvest',world_ref:'world',max_total_kg:100,irrigation_also_admitted:false,other_work_also_admitted:true},test_only:true,production_hold:true},{clock:()=>now,grantCurrent:async()=>true,readSnapshot:async()=>({scope,program_fact_id:program,program_status:'DRAFT',test_only:true,action_authority:false,production_plan:{program_fact_id:program,season_id:scope.season_id,sources:{current_science_preview:{status:'CURRENT_REFERENCE_PREVIEW',input_sha256:'d'.repeat(64),decision_time:new Date(now).toISOString(),test_only:true,action_authority:false,production_eligible:false,persisted:false,candidates:[]}}}}),projectSeasonPlan:async()=>null,readCheckpoint:async()=>cp,persist:async(_n,x)=>{cp=x;}});
+ const result=await loop.tick('actual-pre-sowing-source');assert(result);assert.equal(result.source_event_ref,'actual-pre-sowing-source');assert.notEqual(result.reason,'HARVEST_MODEL_REFERENCE_NOT_CURRENT_RECHECK');
+});

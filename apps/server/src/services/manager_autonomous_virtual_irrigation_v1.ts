@@ -21,18 +21,18 @@ export type AutonomousSowingTransitionProofV1={sowing_receipt_id:string;sowing_e
 // creates a water grant or a harvest window by itself.
 export type CapabilityPartitionRefV1={fact_id:string;content_sha256:string};
 export type CombinedIrrigationFootprintV1={resource_ref:string;facility_ref:string;device_binding_ref:string;device_id:string;valve_id:string};
-type PreviewBound={program_fact_id:string;candidate_id:string;action_authority:false;test_only:true;gross_upper_bound_mm:number;plan_daily_limit_mm:number;facility_ref:string;single_facility_refill_bound?:SingleFacilityBound;source_event_ref?:string;source_science_sha256?:string;resource_source_ref?:string;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;generic_model_approval_ref?:string;combination_evidence?:CapabilityPartitionRefV1};
+type PreviewBound={program_fact_id:string;candidate_id:string;action_authority:false;test_only:true;gross_upper_bound_mm:number;plan_daily_limit_mm:number;facility_ref:string;single_facility_refill_bound?:SingleFacilityBound;source_event_ref?:string;source_science_sha256?:string;resource_source_ref?:string;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;generic_sowing_effect_proof?:AutonomousSowingTransitionProofV1;generic_model_approval_ref?:string;combination_evidence?:CapabilityPartitionRefV1};
 export type ModelSelection={semantics:'BOUNDED_SINGLE_FACILITY_MODELED_OPERATION_NOT_PRESCRIPTION';facility_ref:string;support_ref:string;support_sha256:string;efficiency_approval_ref:string;device_binding_ref:string;device_binding_sha256:string;source_science_sha256:string;resource_source_ref:string;net_upper_bound_mm:number;gross_upper_bound_mm:number;plan_daily_limit_mm:number;selected_gross_depth_mm:number;test_only:true;production_hold:true;physical_execution:false;action_authority:false};
 type ModelResult=ReturnType<typeof modelPreparedIrrigationSimulationTestOnlyV1>;
 type Result=Extract<ModelResult,{status:'SIMULATED_MODEL_RESULT_TEST_ONLY'}>;
 export type AutonomousVirtualIrrigationReceiptV1={
  receipt_id:string;scope:Scope;program_fact_id:string;source_event_ref:string;approval_ref:string;grant_ref:string;
  simulation:Result;cost:{currency:'EUR'|'CNY';modeled_total:number;modeled_water_m3:number;unit_price_per_m3:number;price_ref:string;actual_cost:null};
- generic_model_approval_ref?:string;combination_evidence?:CapabilityPartitionRefV1;combined_irrigation_footprint?:CombinedIrrigationFootprintV1;model_selection?:ModelSelection;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;resource_ref:string;remaining_virtual_water_m3:number;modeled_window_end_ms?:number;authorization_window_end_ms?:number;
+ generic_model_approval_ref?:string;combination_evidence?:CapabilityPartitionRefV1;combined_irrigation_footprint?:CombinedIrrigationFootprintV1;model_selection?:ModelSelection;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;generic_sowing_effect_proof?:AutonomousSowingTransitionProofV1;resource_ref:string;remaining_virtual_water_m3:number;modeled_window_end_ms?:number;authorization_window_end_ms?:number;
  test_only:true;production_hold:true;physical_execution:false;formal_eligible:false;native_receipt:false;actual_consumption:false;
 };
 export type GenericModeledCostReservationV1={currency:'EUR'|'CNY';modeled_total:number;unit_price_per_m3:number;price_ref:string};
-export type AutonomousVirtualReservationV1={generic_model_approval_ref?:string;generic_cost?:GenericModeledCostReservationV1;combination_evidence?:CapabilityPartitionRefV1;combined_irrigation_footprint?:CombinedIrrigationFootprintV1;water_m3:number;source_event_ref:string;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;model_selection?:ModelSelection};
+export type AutonomousVirtualReservationV1={generic_model_approval_ref?:string;generic_cost?:GenericModeledCostReservationV1;combination_evidence?:CapabilityPartitionRefV1;combined_irrigation_footprint?:CombinedIrrigationFootprintV1;water_m3:number;source_event_ref:string;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;generic_sowing_effect_proof?:AutonomousSowingTransitionProofV1;model_selection?:ModelSelection};
 // Only the combined closed-hour model passes a final already-calculated
 // virtual completion. This is never an actual execution or metered time.
 export type VirtualGrantCheckV1=
@@ -66,6 +66,12 @@ export function validAutonomousClosedHourCycleProofV1(proof:AutonomousClosedHour
 export function validAutonomousSowingTransitionProofV1(p:AutonomousSowingTransitionProofV1|undefined,cycle:AutonomousClosedHourCycleProofV1|undefined,receiptId?:string,observedAt?:number):p is AutonomousSowingTransitionProofV1{
  return !!p&&!!cycle&&id(p.sowing_receipt_id)&&id(p.sowing_effect_ref)&&hash(p.sowing_effect_sha256)&&Number.isSafeInteger(p.sowing_effect_retained_at_ms)&&p.sowing_effect_retained_at_ms>0&&p.sowing_effect_retained_at_ms<=Date.parse(cycle.logical_time)&&cycle.previous_effect_receipt_id===null&&
   (receiptId===undefined||p.sowing_receipt_id===receiptId)&&(observedAt===undefined||p.sowing_effect_retained_at_ms>=observedAt);
+}
+// Generic capability settlers are separate from the old calendar sowing
+// transition. Later independent water cycles retain the same exact placement
+// effect even when a previous water effect is present.
+export function validGenericSowingEffectRefV1(p:AutonomousSowingTransitionProofV1|undefined,cycle:AutonomousClosedHourCycleProofV1|undefined):p is AutonomousSowingTransitionProofV1{
+ return !!p&&!!cycle&&id(p.sowing_receipt_id)&&id(p.sowing_effect_ref)&&hash(p.sowing_effect_sha256)&&Number.isSafeInteger(p.sowing_effect_retained_at_ms)&&p.sowing_effect_retained_at_ms>0&&p.sowing_effect_retained_at_ms<Date.parse(cycle.logical_time);
 }
 export function nextAutonomousClosedHourCycleV1(proof:AutonomousClosedHourCycleProofV1,prior:readonly AutonomousVirtualIrrigationReceiptV1[]):boolean{
  const replay=prior.find(r=>r.source_event_ref===proof.source_event_ref);
@@ -132,7 +138,8 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
  const checkedAt=ports.clock();
  const single=preview.single_facility_refill_bound!==undefined||preview.source_event_ref!==undefined||preview.source_science_sha256!==undefined||preview.resource_source_ref!==undefined;
  const modelSelection=single?singleFacilitySelection(checkpoint,preview,grant,now):null;
- const cycle=preview.cycle_proof,sowing=preview.sowing_transition_proof;
+ const cycle=preview.cycle_proof,sowing=preview.sowing_transition_proof,settledSowing=preview.generic_sowing_effect_proof;
+ if(settledSowing!==undefined&&(!preview.generic_model_approval_ref||sowing!==undefined||!validGenericSowingEffectRefV1(settledSowing,cycle)))return stop('GENERIC_SOWING_EFFECT_REF_INVALID');
  if(preview.combination_evidence!==undefined&&(!preview.generic_model_approval_ref||!id(preview.combination_evidence.fact_id)||!hash(preview.combination_evidence.content_sha256)))return stop('GENERIC_CAPABILITY_PARTITION_REQUIRED');
  if(preview.generic_model_approval_ref!==undefined&&(!id(preview.generic_model_approval_ref)||sowing!==undefined||!cycle||!modelSelection))return stop('GENERIC_MODEL_QUALIFICATION_REQUIRED');
  if(sowing!==undefined&&!validAutonomousSowingTransitionProofV1(sowing,cycle))return stop('SOWING_TRANSITION_PROOF_INVALID');
@@ -156,10 +163,10 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
     grant.valid_until_ms-actual<=checkReserve+Math.max(checkReserve,modeledDuration)+2000)return stop('SIMULATED_PRECLAIM_VALIDATION_WINDOW_INSUFFICIENT');
  }
  const combinedProof=preview.combination_evidence?{combination_evidence:preview.combination_evidence,combined_irrigation_footprint:{resource_ref:grant.resource_ref,facility_ref:preview.facility_ref,device_binding_ref:grant.binding_ref,device_id:grant.device_id,valve_id:grant.valve_id}}:{};
- const claim=await ports.claim(key,{...combinedProof,...(preview.generic_model_approval_ref?{generic_model_approval_ref:preview.generic_model_approval_ref,generic_cost:{currency:grant.water_price_currency,modeled_total:round(neededM3*grant.water_price_per_m3),unit_price_per_m3:grant.water_price_per_m3,price_ref:grant.price_ref}}:{}),water_m3:neededM3,source_event_ref:checkpoint.source_event_ref,...(cycle?{cycle_proof:cycle,model_selection:modelSelection!}:{}) ,...(sowing?{sowing_transition_proof:sowing}:{})});
+ const claim=await ports.claim(key,{...combinedProof,...(preview.generic_model_approval_ref?{generic_model_approval_ref:preview.generic_model_approval_ref,generic_cost:{currency:grant.water_price_currency,modeled_total:round(neededM3*grant.water_price_per_m3),unit_price_per_m3:grant.water_price_per_m3,price_ref:grant.price_ref}}:{}),water_m3:neededM3,source_event_ref:checkpoint.source_event_ref,...(cycle?{cycle_proof:cycle,model_selection:modelSelection!}:{}) ,...(sowing?{sowing_transition_proof:sowing}:{}),...(settledSowing?{generic_sowing_effect_proof:settledSowing}:{})});
  if(claim.status==='RECORDED'){
   const r=claim.receipt;
-  if(r.receipt_id!==key||r.generic_model_approval_ref!==preview.generic_model_approval_ref||digest(r.combination_evidence??null)!==digest(preview.combination_evidence??null)||digest(r.combined_irrigation_footprint??null)!==digest(combinedProof.combined_irrigation_footprint??null)||!sameScope(r.scope,grant.scope)||r.program_fact_id!==checkpoint.program_fact_id||r.source_event_ref!==checkpoint.source_event_ref||r.test_only!==true||r.physical_execution!==false||r.native_receipt!==false||digest(r.cycle_proof??null)!==digest(cycle??null)||digest(r.sowing_transition_proof??null)!==digest(sowing??null)||single&&(!r.model_selection||r.model_selection.support_sha256!==modelSelection?.support_sha256||r.model_selection.source_science_sha256!==modelSelection?.source_science_sha256||r.model_selection.resource_source_ref!==modelSelection?.resource_source_ref))return stop('SIMULATION_RECEIPT_CONFLICT');
+  if(r.receipt_id!==key||r.generic_model_approval_ref!==preview.generic_model_approval_ref||digest(r.combination_evidence??null)!==digest(preview.combination_evidence??null)||digest(r.combined_irrigation_footprint??null)!==digest(combinedProof.combined_irrigation_footprint??null)||!sameScope(r.scope,grant.scope)||r.program_fact_id!==checkpoint.program_fact_id||r.source_event_ref!==checkpoint.source_event_ref||r.test_only!==true||r.physical_execution!==false||r.native_receipt!==false||digest(r.cycle_proof??null)!==digest(cycle??null)||digest(r.sowing_transition_proof??null)!==digest(sowing??null)||digest(r.generic_sowing_effect_proof??null)!==digest(settledSowing??null)||single&&(!r.model_selection||r.model_selection.support_sha256!==modelSelection?.support_sha256||r.model_selection.source_science_sha256!==modelSelection?.source_science_sha256||r.model_selection.resource_source_ref!==modelSelection?.resource_source_ref))return stop('SIMULATION_RECEIPT_CONFLICT');
   return {status:'REPLAY' as const,receipt:r};
  }
  if(claim.status!=='CLAIMED')return stop('SIMULATION_OUTCOME_UNKNOWN_DO_NOT_REPEAT');
@@ -181,7 +188,7 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
  if(!Number.isFinite(volume)||volume>grant.available_water_m3||!await ports.grantCurrent(grant,completionCheck)||ports.clock()>=grant.valid_until_ms)return stop('SIMULATED_VOLUME_OR_GRANT_CHANGED');
  const receipt:AutonomousVirtualIrrigationReceiptV1={receipt_id:key,...combinedProof,...(preview.generic_model_approval_ref?{generic_model_approval_ref:preview.generic_model_approval_ref}:{}),scope:grant.scope,program_fact_id:checkpoint.program_fact_id,source_event_ref:checkpoint.source_event_ref,approval_ref:grant.approval_ref,grant_ref:grant.grant_ref,
   simulation:model,cost:{currency:grant.water_price_currency,modeled_total:round(volume*grant.water_price_per_m3),modeled_water_m3:volume,unit_price_per_m3:grant.water_price_per_m3,price_ref:grant.price_ref,actual_cost:null},
-  ...(modelSelection?{model_selection:modelSelection}:{}),...(cycle?{cycle_proof:cycle}:{}),...(sowing?{sowing_transition_proof:sowing}:{}),resource_ref:grant.resource_ref,remaining_virtual_water_m3:grant.available_water_m3-volume,...(duration!==undefined?{modeled_window_end_ms:modelEnd,authorization_window_end_ms:grant.valid_until_ms}:{}),test_only:true,production_hold:true,physical_execution:false,formal_eligible:false,native_receipt:false,actual_consumption:false};
+  ...(modelSelection?{model_selection:modelSelection}:{}),...(cycle?{cycle_proof:cycle}:{}),...(sowing?{sowing_transition_proof:sowing}:{}),...(settledSowing?{generic_sowing_effect_proof:settledSowing}:{}),resource_ref:grant.resource_ref,remaining_virtual_water_m3:grant.available_water_m3-volume,...(duration!==undefined?{modeled_window_end_ms:modelEnd,authorization_window_end_ms:grant.valid_until_ms}:{}),test_only:true,production_hold:true,physical_execution:false,formal_eligible:false,native_receipt:false,actual_consumption:false};
  await ports.finish(receipt);
  return {status:'SIMULATED' as const,receipt};
 }

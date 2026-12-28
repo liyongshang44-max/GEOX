@@ -31,9 +31,9 @@ export function validateIsolatedManualSowingAdmissionV1(m,a,owner,now=Date.now()
   return true;
  }catch{return false;}
 }
-export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority}){
+export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority,registeredManualEffectProvider}){
  const m=structuredClone(a.manual_sowing),f=a.source.world.forecast,base=Object.fromEntries(keys.slice(0,4).map(k=>[k,scope[k]]));
- let closed=false,busy=null,timer,material=null,human=null,previous=null,previousNormalized=null,observed=null,currentNormalized=null,seed=null,science=null,release=null;
+ let effect=null,closed=false,busy=null,timer,material=null,human=null,previous=null,previousNormalized=null,observed=null,currentNormalized=null,seed=null,science=null,release=null;
  const live=()=>!closed&&current()&&sourceCurrent()&&!!readPermit()&&isDeepStrictEqual(readAdmission()?.observation_reference?.manual_sowing,m)&&Date.now()<consent.valid_until_ms;
  // Actual same source signed permit, not manager credentials or a JSON grant.
  const readCurrentPermit=()=>live()?manualAuthority.readCurrentPermit():null;
@@ -81,7 +81,7 @@ export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,sc
    ({material,human,previous,previousNormalized,observed,currentNormalized,seed}=next);
   }catch(e){await tx.query('ROLLBACK').catch(()=>{});console.log('D40_MANUAL_MODEL_SOURCE_WAIT',e?.message==='MANUAL_MODEL_SOURCE_RETENTION_MISMATCH'?'RETENTION_MISMATCH':'CURRENT_SOURCE_NOT_ESTABLISHED');}finally{tx.release();}
  }
- const refresh=()=>busy??(busy=publish().catch(()=>{if(live())console.log('D40_MANUAL_MODEL_SOURCE_WAIT','CURRENT_SOURCE_NOT_ESTABLISHED');}).finally(()=>{busy=null;}));await refresh();timer=setInterval(()=>void refresh(),1000);
+ const refresh=()=>busy??(busy=(async()=>{await publish();await effect?.tick();})().catch(()=>{if(live())console.log('D40_MANUAL_MODEL_SOURCE_WAIT','CURRENT_SOURCE_NOT_ESTABLISHED');}).finally(()=>{busy=null;}));await refresh();timer=setInterval(()=>void refresh(),1000);
  const adapter=createManagerManualWorkResourceAdapterV1({mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,readCurrentPermit,
   material:{read:s=>same(s,scope)?readExact(pool,'MATERIAL',m.material,material):null,assertCurrent:v=>exactLive(v,material,m.material)},human:{read:s=>same(s,scope)?readExact(pool,'HUMAN',m.human,human):null,assertCurrent:v=>exactLive(v,human,m.human)},
   science:{read:async(s,plan,candidate,preview)=>same(s,scope)&&candidate==='SOWING_REFERENCE'&&release&&preview?.current_sowing_reference?.reference_sha256===release.reference.reference_sha256&&plan.semantic_sha256===release.prior_plan.semantic_sha256&&science&&live()?science:null,assertCurrent:v=>!!science&&!!release&&live()&&Date.now()<release.reference.valid_until_ms&&isDeepStrictEqual(v,science)&&exactLive(observed,observed,m.current_environment)&&exactLive(seed,seed,m.seed_quality)}});
@@ -115,5 +115,6 @@ export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,sc
    release=candidate;science=proof;return candidate;
   }catch(e){console.log('D40_MANUAL_CURRENT_REFERENCE_HOLD','SOURCE_OR_RETAINED_ARRANGEMENT_UNESTABLISHED');return null;}
  }
- return {planning:adapter.planning,readCurrentQualifications:adapter.readCurrentQualifications,readCurrentSowingRelease,manualWorkRequestCurrent:adapter.manualWorkRequestCurrent,async close(){closed=true;clearInterval(timer);await busy;adapter.close();}};
+ if(registeredManualEffectProvider?.mode==='TEST_ONLY'&&registeredManualEffectProvider.source_lane==='SIMULATED_DEV_ONLY'&&registeredManualEffectProvider.production_hold===true&&registeredManualEffectProvider.physical_execution===false&&registeredManualEffectProvider.action_authority===false&&typeof registeredManualEffectProvider.prepare==='function')effect=await registeredManualEffectProvider.prepare({pool,consent,scope,actor,m,live,readGrant,currentProgram,readCurrentPermit,readMaterial:tx=>readExact(tx,'MATERIAL',m.material,material),readHuman:tx=>readExact(tx,'HUMAN',m.human,human),readSeed:tx=>readExact(tx,'SEED_LOT',m.seed_quality,seed),assertRequestCurrent:adapter.manualWorkRequestCurrent});
+ return {planning:adapter.planning,...(effect?{effectVerification:effect.ports}:{}),readCurrentQualifications:adapter.readCurrentQualifications,readCurrentSowingRelease,manualWorkRequestCurrent:adapter.manualWorkRequestCurrent,async close(){closed=true;clearInterval(timer);await busy;effect?.close();adapter.close();}};
 }

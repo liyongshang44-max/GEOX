@@ -4,6 +4,13 @@
 import {createHash} from 'node:crypto';
 const sha=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const businessMethods=new Set(['POST','PUT','PATCH','DELETE']);
+const interventionRoles=new Set(['FARM_MANAGER','FIELD_EXECUTOR','FARM_OWNER','ENGINEER']);
+const interventionOrigins=new Set(['TEST_BROWSER_ACTION','INDEPENDENT_MODELED_HUMAN_EVENT','TEST_OPERATOR_ACTION']);
+const interventionPurposes=new Set(['GOAL','AUTHORIZATION','DATA_ENTRY','OBSERVATION','EXECUTION_ACCEPTANCE','EXECUTION','RESULT_REPORT','EXCEPTION','ENGINEERING_PREPARATION','OTHER']);
+const interventionOutcomes=new Set(['OBSERVED_COMPLETE','OBSERVED_ATTEMPT','OBSERVED_REJECTED','UNKNOWN']);
+const interventionReasonClasses=new Set(['OWNER_OR_SAFETY_AUTHORITY','PHYSICAL_EXECUTION_REQUIRED','SOURCE_UNAVAILABLE','REPEATED_ENTRY_CANDIDATE','EXCEPTION_REQUIRES_JUDGMENT','ENGINEERING_DEPENDENCY','NOT_YET_ASSESSED']);
+const eventLabel=v=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,89}$/.test(v);
+
 const normalize=p=>p.split('?')[0];
 function classify(method,path,body){
  const p=normalize(path);
@@ -67,6 +74,14 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
  function recordTechnicalAction(kind,detail=null){append({category:'TEST_TECHNICAL_ACTION',actor:'TEST_OPERATOR',kind,detail,business:false});}
  function recordException(kind,detail=null){append({category:'OBSERVED_EXCEPTION_OR_WORLD_EVENT',actor:'PRODUCT_OR_SIMULATED_WORLD',kind,detail,business:false});}
  function recordManagerInputAction(kind,{channel='BROWSER_UI',detail=null}={}){if(!['BROWSER_UI','TEST_DRIVER_DIRECT_MANAGER_API'].includes(channel))throw Error('INTERVENTION_ACTION_CHANNEL_INVALID');append({category:'OBSERVED_TEST_MANAGER_BUSINESS_INPUT',actor:'TEST_MANAGER',kind,channel,detail,business:false});}
+ // A role-tagged observation is not a HTTP request count, not proof of a
+ // real person or of necessity, and not summed with existing manager inputs.
+ // Record only an action actually observed in the independent model/test;
+ // no values, identities, source credentials or inferred field count.
+ function recordObservedHumanIntervention(kind,{role,origin,purpose,outcome,reason_class='NOT_YET_ASSESSED',field_labels=[]}={}){
+  if(!eventLabel(kind)||!interventionRoles.has(role)||!interventionOrigins.has(origin)||!interventionPurposes.has(purpose)||!interventionOutcomes.has(outcome)||!interventionReasonClasses.has(reason_class)||!Array.isArray(field_labels)||field_labels.length>64||field_labels.some(x=>!eventLabel(x)))throw Error('OBSERVED_HUMAN_INTERVENTION_INVALID');
+  append({category:'OBSERVED_MODEL_TEST_ROLE_INTERVENTION',actor:'TEST_OBSERVER',role,origin,kind,purpose,outcome,reason_class,field_labels:[...field_labels],business:false,actual_human_identity_established:false});
+ }
  function recordDirectManagerAction(kind,status,detail=null){append({category:'DIRECT_MANAGER_AUTHORITY_ACTION',actor:'MANAGER_SESSION',trigger:'TEST_DRIVER_DIRECT_MANAGER_AUTHORITY',kind,business:true,status,outcome:status>=200&&status<300?'HTTP_SUCCESS':'HTTP_REJECTED',detail});}
  function beginBackground({browser_closed,session_logged_out}){
   if(backgroundStart||backgroundEnd||phase!=='INITIAL_SETUP')throw Error('INTERVENTION_BACKGROUND_WINDOW_INVALID');
@@ -89,6 +104,9 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
   const count=(kind,filter=business)=>filter.filter(e=>e.kind===kind).length;
   const success=business.filter(e=>e.outcome==='HTTP_SUCCESS');
   const inputActions=ordered.filter(e=>e.category==='OBSERVED_TEST_MANAGER_BUSINESS_INPUT');
+  const roleEvents=ordered.filter(e=>e.category==='OBSERVED_MODEL_TEST_ROLE_INTERVENTION');
+  const roleStats=Object.fromEntries([...interventionRoles].map(role=>{const rows=roleEvents.filter(e=>e.role===role);return [role,{observed_events:rows.length,completed_events:rows.filter(e=>e.outcome==='OBSERVED_COMPLETE').length,attempt_or_rejected_events:rows.filter(e=>['OBSERVED_ATTEMPT','OBSERVED_REJECTED'].includes(e.outcome)).length,unknown_events:rows.filter(e=>e.outcome==='UNKNOWN').length,explicit_field_entry_events:rows.reduce((sum,e)=>sum+e.field_labels.length,0),needs_assessment:rows.filter(e=>e.reason_class==='NOT_YET_ASSESSED').length}];}));
+
   const start=count('START_AUTHORIZATION',success);
   const failed=business.filter(e=>e.outcome!=='HTTP_SUCCESS');
   const collections=business.filter(e=>e.kind==='DEVICE_CONNECTION_COLLECTION_CONFIRMATION'),collectionIntents=collections.filter(e=>e.collection_intent_sha256).map(e=>e.collection_intent_sha256);
@@ -101,8 +119,10 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
    deliberate_security_probe_attempts:ordered.filter(e=>e.business&&e.trigger==='TEST_SECURITY_PROBE').length,environment_prerequisite_events:ordered.filter(e=>e.category==='ENVIRONMENT_PREREQUISITE').length,technical_test_actions:ordered.filter(e=>e.category==='TEST_TECHNICAL_ACTION').length,
    observed_exceptions_or_world_events:ordered.filter(e=>e.category==='OBSERVED_EXCEPTION_OR_WORLD_EVENT').length,manager_read_requests:ordered.filter(e=>e.kind==='READ_ONLY_REQUEST'&&manager(e)).length,session_lifecycle_requests:ordered.filter(e=>['SESSION_LOGIN','SESSION_LOGOUT'].includes(e.kind)).length,
    durable_authorization_count,authorization_count_reconciled:durable_authorization_count===null?null:start===durable_authorization_count,
+   role_intervention_observations:roleEvents.length?roleStats:null,role_intervention_observation_coverage:roleEvents.length?'OBSERVED_MODEL_TEST_ROLE_EVENTS_ONLY_NOT_COMPLETE':'NOT_INSTRUMENTED_UNKNOWN',
+   observed_role_intervention_event_count:roleEvents.length||null,role_intervention_semantics:'ROLE_EVENTS_AND_EXPLICIT_FIELD_ENTRIES_ARE_SEPARATE_NOT_ADDITIVE_TO_HTTP_OR_INPUT_COUNTS_NOT_REAL_NECESSITY',
    successful_request_intents_not_deduplicated_into_clicks:true,test_only:true,production_hold:true};
   return {schema:'geox.test-only.business-intervention-ledger.v1',scenario,summary:stats,events:ordered,evidence_sha256:sha({scenario,summary:stats,events:ordered})};
  }
- return {installServerObserver,attachBrowserContext,withTrigger,recordEnvironmentPrerequisite,recordTechnicalAction,recordException,recordManagerInputAction,recordDirectManagerAction,beginBackground,endBackground,summarize};
+ return {installServerObserver,attachBrowserContext,withTrigger,recordEnvironmentPrerequisite,recordTechnicalAction,recordException,recordManagerInputAction,recordObservedHumanIntervention,recordDirectManagerAction,beginBackground,endBackground,summarize};
 }

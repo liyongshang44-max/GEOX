@@ -63,3 +63,27 @@ test('a collection request is one observed business authorization regardless of 
  const rows=s.events.filter(x=>x.category==='HTTP_REQUEST'&&x.business);assert.deepEqual(rows.map(x=>x.collection_device_count),[6,15,15]);assert(rows.every(x=>x.route.endsWith('/device-connections/batch')));
  assert(!JSON.stringify(s.events).includes('private-device-'));assert(!JSON.stringify(s.events).includes(a));assert(!JSON.stringify(s.events).includes(b));
 });
+
+
+test('explicit observed model roles and field entries are separate, never a full necessary human count',()=>{
+ const l=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_ROLE_INTERVENTION_ACCOUNTING'});
+ assert.equal(l.summarize().summary.role_intervention_observations,null);
+ assert.equal(l.summarize().summary.observed_role_intervention_event_count,null);
+ l.recordManagerInputAction('MANUAL_WORK_EXECUTION_DECLARATION');
+ l.recordObservedHumanIntervention('WORK_ACCEPTED',{role:'FIELD_EXECUTOR',origin:'INDEPENDENT_MODELED_HUMAN_EVENT',purpose:'EXECUTION_ACCEPTANCE',outcome:'OBSERVED_COMPLETE',reason_class:'PHYSICAL_EXECUTION_REQUIRED'});
+ l.recordObservedHumanIntervention('WORK_COMPLETED',{role:'FIELD_EXECUTOR',origin:'INDEPENDENT_MODELED_HUMAN_EVENT',purpose:'EXECUTION',outcome:'OBSERVED_COMPLETE',reason_class:'PHYSICAL_EXECUTION_REQUIRED'});
+ l.recordObservedHumanIntervention('MANUAL_REPORT',{role:'FARM_MANAGER',origin:'TEST_BROWSER_ACTION',purpose:'RESULT_REPORT',outcome:'OBSERVED_COMPLETE',reason_class:'REPEATED_ENTRY_CANDIDATE',field_labels:['COMPLETION_TIME','EXECUTED_QUANTITY','EVIDENCE_SOURCE']});
+ l.recordObservedHumanIntervention('ENVIRONMENT_PREPARED',{role:'ENGINEER',origin:'TEST_OPERATOR_ACTION',purpose:'ENGINEERING_PREPARATION',outcome:'OBSERVED_COMPLETE',reason_class:'ENGINEERING_DEPENDENCY'});
+ l.recordObservedHumanIntervention('OWNER_APPROVAL',{role:'FARM_OWNER',origin:'TEST_OPERATOR_ACTION',purpose:'AUTHORIZATION',outcome:'UNKNOWN',reason_class:'OWNER_OR_SAFETY_AUTHORITY'});
+ const x=l.summarize().summary;
+ assert.equal(x.observed_role_intervention_event_count,5);
+ assert.equal(x.role_intervention_observations.FIELD_EXECUTOR.completed_events,2);
+ assert.equal(x.role_intervention_observations.FARM_MANAGER.explicit_field_entry_events,3);
+ assert.equal(x.role_intervention_observations.ENGINEER.observed_events,1);
+ assert.equal(x.role_intervention_observations.FARM_OWNER.unknown_events,1);
+ assert.equal(x.observed_test_manager_ui_business_inputs,1);
+ assert.equal(x.full_business_required_human_interventions,null);
+ assert.equal(x.role_intervention_observation_coverage,'OBSERVED_MODEL_TEST_ROLE_EVENTS_ONLY_NOT_COMPLETE');
+ assert.throws(()=>l.recordObservedHumanIntervention('REPORT',{role:'UNKNOWN',origin:'TEST_BROWSER_ACTION',purpose:'RESULT_REPORT',outcome:'OBSERVED_COMPLETE'}),/OBSERVED_HUMAN_INTERVENTION_INVALID/);
+ assert.throws(()=>l.recordObservedHumanIntervention('REPORT',{role:'FARM_MANAGER',origin:'TEST_BROWSER_ACTION',purpose:'RESULT_REPORT',outcome:'OBSERVED_COMPLETE',field_labels:['private input value']}),/OBSERVED_HUMAN_INTERVENTION_INVALID/);
+});

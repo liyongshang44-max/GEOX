@@ -57,8 +57,11 @@ export function projectGeoxProductionEvidenceV1({program, decision_cutoff, mode=
       checkOriginal(base64,v.original_sha256,s?.original?.media_type??null);
       if(s){
         const q=s.provenance;
-        need(q && ['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION','RETAINED_ORIGINAL'].includes(q.source_kind) && label(q.source_ref) && day(q.source_date) && q.source_date<=decision_cutoff.slice(0,10) && (base64!==null)===(q.source_kind==='RETAINED_ORIGINAL'),'SEED_PROVENANCE_INVALID');
-        seed={crop_code:s.crop_code,variety_name:s.variety_name,supplier:s.supplier,lot_code:s.lot_code,label_version:s.label_version,maturity_system:s.maturity_system,maturity_value:s.maturity_value,source_kind:q.source_kind,source_ref:q.source_ref,source_date:q.source_date,original_sha256:v.original_sha256};
+        need(q && ['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION','RETAINED_ORIGINAL'].includes(q.source_kind) && label(q.source_ref) && (base64!==null)===(q.source_kind==='RETAINED_ORIGINAL'),'SEED_PROVENANCE_INVALID');
+        const undatedPhoto=q.source_date===null&&q.source_kind==='RETAINED_ORIGINAL'&&base64!==null&&['image/jpeg','image/png'].includes(s.original?.media_type);
+        need(undatedPhoto||day(q.source_date)&&q.source_date<=decision_cutoff.slice(0,10),'SEED_PROVENANCE_INVALID');
+        if(undatedPhoto)validateSeedLabelImageV1(Buffer.from(base64,'base64'),s.original.media_type);
+        seed={crop_code:s.crop_code,variety_name:s.variety_name,supplier:s.supplier,lot_code:s.lot_code,label_version:s.label_version,maturity_system:s.maturity_system,maturity_value:s.maturity_value,source_kind:q.source_kind,source_ref:q.source_ref,source_date:q.source_date,original_sha256:v.original_sha256,...(undatedPhoto?{source_date_status:'UNKNOWN_LABEL_DATE',source_received_at:v.occurred_at}: {})};
       }
       seasonal_ref={fact_id:v.fact_id,occurred_at:v.occurred_at,season_id:p.season_id,original_sha256:v.original_sha256};
     }

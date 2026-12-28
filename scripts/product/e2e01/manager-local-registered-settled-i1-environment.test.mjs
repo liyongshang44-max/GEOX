@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createManagerLocalRegisteredSettledI1EnvironmentV1 as create} from './manager-local-registered-settled-i1-environment.mjs';
+const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pg',program_fact_id:'pf'},zone={...scope,zone_id:'z'},now=Date.now();
+const consent={scope,approval_ref:'consent',owner_ref:'owner',generic_sowing_approval_ref:'sow',generic_capability_set_approval_ref:'capabilities',generic_model_approval_ref:'water',generic_model_allowed_kinds:['IRRIGATION'],max_model_water_m3:10,generic_joint_side_band_p_approval_ref:'p-band',valid_until_ms:now+3600000};
+const nil=()=>null,yes=()=>true;
+const worlds={rootzone:{scope:zone,approval_ref:'root',valid_until_ms:now+1000000,generic_model_approval_ref:'water',generic_settled_source_approval_ref:'ambient-owner',device_id:'soil'},phenotype:{scope,zone_id:'z',approval_ref:'phen',valid_until_ms:now+1000000,phenotype_device_id:'phen-device'},climate:{scope:zone,approval_ref:'climate',valid_until_ms:now+1000000},science:{scope:zone,approval_ref:'science',source_approval_ref:'root',valid_until_ms:now+1000000}};
+const receipt={receipt_id:'r'},proof={sowing_effect_ref:'sow-effect',sowing_effect_sha256:'0'.repeat(64)};
+test('no generic water authorization, unresolved P/seed settlement, or independently current ambient source cannot open scientific source',async()=>{
+ let read=0,permitted=true,origin=null,pEffect=false,snapshot=null;
+ const registration=create({supportsIndependentPolicy:()=>permitted,readEnvironmentAdmissions:()=>{read++;return worlds;},assertEnvironmentAdmissionCurrent:()=>false,readCurrentCropIdentity:nil,assertCurrentCropIdentity:yes,readPhenologyMethodAdmission:nil,assertPhenologyMethodAdmissionCurrent:yes,readIndependentModelClimateOriginal:nil,readReviewedFAOReferenceAdmission:nil,readFAOReferenceOriginals:nil,assertFAOReferenceAdmissionCurrent:yes});
+ const args={profile:{subject:'owner'},consent,current:yes,serviceCurrent:yes,readPolicy:nil,readAdmission:()=>({modeled_work:consent}),installation:{readDeviceBinding:nil},readCurrentProgram:nil,readCurrentThermalIdentity:nil,readSettledSowingOrigin:()=>origin,readCurrentSowingReceipt:()=>receipt,readModeledSowingEffectProof:()=>proof,readModeledJointPEffectCurrent:()=>pEffect,settledThermalSource:{readCurrentSettledThermalHistory:()=>snapshot,assertCurrentSettledThermalHistory:yes}};
+ assert.equal(registration.supportsPolicy({profile:args.profile,policy:consent}),true);assert.equal(registration.supportsPolicy({profile:args.profile,policy:{...consent,generic_model_approval_ref:undefined}}),false);
+ assert.equal(await registration.prepareEnvironment({...args,consent:{...consent,generic_model_approval_ref:undefined}}),null);
+ assert.equal(await registration.prepareEnvironment(args),null);origin={receipt,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:true,...proof};assert.equal(await registration.prepareEnvironment(args),null);pEffect=true;assert.equal(await registration.prepareEnvironment(args),null);assert.equal(read,0);
+ snapshot={anchor:{scope,consent_ref:'consent',source_approval_ref:'ambient-owner'},days:[{weather_device_id:'ambient'}]};assert.equal(await registration.prepareEnvironment(args),null);assert.equal(read,1);permitted=false;assert.equal(await registration.prepareEnvironment(args),null);assert.equal(read,1);
+});

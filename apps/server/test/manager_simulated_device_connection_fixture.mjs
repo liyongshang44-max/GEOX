@@ -9,7 +9,7 @@ import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts'
 import {appendSkillDefinitionFact} from '../src/domain/skill_registry/facts.ts';
 import {readFile} from 'node:fs/promises';
 
-export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires,approvedDevices,batchRoles}){
+export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires,approvedDevices,batchRoles,installationActor='TEST_ONLY-synthetic-device-admin',installationApprovalRef='TEST_ONLY-synthetic-device-admin',connectionApprovalRef='TEST_ONLY-first-device-connection'}){
  const scope=profile.scope,field=profile.field_id;
  // Only the independent synthetic device installer chooses existing
  // templates. The ordinary manager sees approved identities, not parameters.
@@ -30,7 +30,7 @@ export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,p
  const token='TEST_ONLY-separately-authorized-device-onboarding';
  try{
   process.env.GEOX_RUNTIME_ENV='development';
-  process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token,token_id:'TEST_ONLY-synthetic-device-admin',actor_id:'TEST_ONLY-synthetic-device-admin',role:'admin',scopes:['devices.write','devices.read','skill.binding.write','skill.definition.write'],revoked:false}]});
+  process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token,token_id:installationApprovalRef,actor_id:installationActor,role:'admin',scopes:['devices.write','devices.read','skill.binding.write','skill.definition.write'],revoked:false}]});
   registerDevicesV1PrimaryRoutes(adminApp,pool);
   for(const d of devices){
    const created=await adminApp.inject({method:'POST',url:'/api/v1/devices/onboarding/register',headers:{authorization:'Bearer '+token},payload:{...d,device_mode:'simulator'}});
@@ -46,7 +46,7 @@ export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,p
  let active=true;
  const composition={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,resolveGrant(a){
   if(!active||Date.parse(expires)<=Date.now()||a?.field_id!==field||a.actor_id!=='fdw_'+subject||a.action!=='READ_FIELD_RESOURCES'||!Object.entries(scope).every(([k,v])=>a[k]===v))return null;
-  return {...scope,field_id:field,actor_id:a.actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:'TEST_ONLY-first-device-connection',valid_until:expires,device_ids:devices.map(d=>d.device_id),...(batchRoles?{device_roles:Object.fromEntries(devices.map(d=>[d.device_id,{role:batchRoles[d.device_id],template_code:d.device_template,installation_actor_id:'TEST_ONLY-synthetic-device-admin',installation_approval_ref:'TEST_ONLY-synthetic-device-admin'}]))}:{})};
+  return {...scope,field_id:field,actor_id:a.actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:connectionApprovalRef,valid_until:expires,device_ids:devices.map(d=>d.device_id),...(batchRoles?{device_roles:Object.fromEntries(devices.map(d=>[d.device_id,{role:batchRoles[d.device_id],template_code:d.device_template,installation_actor_id:installationActor,installation_approval_ref:installationApprovalRef}]))}:{})};
  }};
  async function emitAfterConnection(value=23.4){
   // The external simulated world provides data, the manager's browser does

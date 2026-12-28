@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {validateObservedSimulatedMeasureReceiptIntegrityV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
+import {validGenericSettledI1SourceProofV1 as valid,createManagerI1ClosedHourNativeSourceV1 as producer} from '../../../apps/server/src/services/manager_i1_closed_hour_native_source_v1.ts';
+import {prepareManagerLocalI1ClosedHourSimulationV1 as provider} from './manager-local-i1-closed-hour-simulation.mjs';
+// Synthetic shape/integrity fixture only. It does not establish scientific
+// method applicability, actual settled field evidence or native publication.
+const now=Date.now(),t=now-10000,flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+const field={tenant_id:'T',project_id:'P',group_id:'G',field_id:'F',season_id:'season',program_id:'program'},program_fact_id='program-fact',scope={...field,program_fact_id,zone_id:'zone'},approval_ref='consent',source_approval_ref='weather-owner';
+const hex=n=>String(n).repeat(64),id=(p,b)=>({...b,content_sha256:digest(b),fact_id:p+digest(b)}),seal=b=>({...b,content_sha256:digest(b)});
+const raw=n=>'raw_'+hex(n)+':'+hex(n);
+const common={scope:field,program_fact_id,approval_ref,candidate_id:'SOWING_REFERENCE',source_event_ref:'preseed',science_sha256:hex(1),plan_semantic_sha256:hex(2),science_window_ref:'window',proposed_window:{start_ms:t-1000,end_ms:t+2000},quantity:1000,quantity_unit:'SEEDS',resource_ref:'seed-stock',resource_source_ref:'stock-observation'};
+const model_sowing_proof=id('model-sowing-source-',{...flags,...common,model_sowing_approval_ref:'sowing-permit',measure_sha256:hex(3),seed_lot_ref:'seed-lot',seed_lot_sha256:hex(4),seed_quality_ref:'seed-quality',seed_quality_sha256:hex(5),science_result_sha256:hex(6),science_source_ref:'source',science_source_version:'v1',other_prerequisites:'NO_UNRESOLVED_REQUIRED_PRE_SOWING_CONDITIONS_IN_MODEL_SCOPE',observed_at_ms:t-1,valid_until_ms:t+2000,minimum_execution_budget_ms:1000,minimum_device_run_ms:10,semantics:'INDEPENDENT_MODELED_SOWING_SOURCE_NOT_ACTUAL_AGRONOMIC_QUALIFICATION',real_method_qualification:false});
+const preparedBody={...common,...flags,kind:'SOWING',grant_ref:'bounded-SOWING_REFERENCE',capability_fact_ref:raw(1),price_fact_ref:raw(2),device_id:'seed-drill',device_bound_at_ms:t-2000,currency:'EUR',unit_price:.01,modeled_cost:10,consent_sha256:hex(7),binding_sha256:hex(8),prepared_at_ms:t,valid_until_ms:t+2000,scientific_timing_established:false,model_sowing_proof,actual_cost:null,actual_quantity:null};
+const receipt_id='sim-measure-'+digest([Object.values(field),program_fact_id,common.candidate_id,approval_ref,preparedBody.grant_ref]),input_sha256=digest(preparedBody),prepared={...preparedBody,receipt_id,input_sha256};
+const model_sowing_run=id('model-sowing-run-',{...flags,scope:field,program_fact_id,approval_ref,model_sowing_approval_ref:'sowing-permit',prepared_input_sha256:input_sha256,source_proof_sha256:model_sowing_proof.content_sha256,seed_lot_ref:'seed-lot',device_id:'seed-drill',device_bound_at_ms:prepared.device_bound_at_ms,started_at_ms:t+5,completed_at_ms:t+15,observed_quantity:1000,quantity_unit:'SEEDS',semantics:'INDEPENDENT_MODELED_SEEDER_RUN_NOT_ACTUAL'});
+const receipt={...flags,receipt_id,input_sha256,prepared,simulated_observed_quantity:1000,quantity_unit:'SEEDS',simulated_observed_at_ms:t+15,simulated_receipt_refs:[raw(3),raw(4)],model_sowing_run,modeled_cost:10,currency:'EUR',actual_cost:null,actual_consumption:false,native_receipt:false,formal_eligible:false};
+const {zone_id,...sourceScope}=scope,identity={scope:field,program_fact_id,crop_code:'CORN',cultivar_id:'label-CHU2200',season_start:'2026-03-01',season_end:'2026-10-01'};
+const effect={sowing_receipt_id:receipt_id,sowing_effect_ref:'model-sowing-effect-'+hex(9),sowing_effect_sha256:hex(9),sowing_effect_retained_at_ms:t+100};
+const sf={...flags,formal_eligible:false,source_lane:'SIMULATED_DEV_ONLY'},source_semantics='INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER';
+const anchor={scope:sourceScope,program_fact_id,consent_ref:approval_ref,source_approval_ref,identity,sowing_receipt_sha256:digest(receipt),sowing_effect_proof:effect,source_semantics,...sf};
+const context=digest(anchor),days=[seal({scope:sourceScope,source_context_sha256:context,source_approval_ref,ordinal:1,actual_observed_at_ms:t+200,actual_retained_at_ms:t+300})];
+const snapshot=seal({...sf,anchor,source_context_sha256:context,sowing_receipt:receipt,sowing_effect_proof:effect,identity,days,valid_until_ms:now+20000,source_semantics});
+const stage={scope,program_fact_id,status:'STAGE_KC_READY',settled_source_snapshot_sha256:snapshot.content_sha256,settled_stage_evidence_sha256:hex(1),settled_stage_method_id:'MANITOBA_DIRECT_MODEL_R1_CANOPY_FROZEN_MID_KC_V1',modeledReference:{semantics:'INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY',actual_sowing_established:false,actual_phenology_established:false,test_only:true,settled_source_snapshot_sha256:snapshot.content_sha256,settled_stage_evidence_sha256:hex(1),settled_stage_method_id:'MANITOBA_DIRECT_MODEL_R1_CANOPY_FROZEN_MID_KC_V1',standard_reference_sha256:hex(2)}};
+const proof={semantics:'TEST_ONLY_GENERIC_POST_SETTLEMENT_NOT_ACTUAL_SOWING',source_snapshot:snapshot,source_snapshot_sha256:snapshot.content_sha256,source_approval_ref,stage_evidence_sha256:stage.settled_stage_evidence_sha256,stage_method_id:stage.settled_stage_method_id};
+const params={proof,scope,approval_ref,source_approval_ref,source_retained_at_ms:t+400,stage,current:{snapshot,stage},now};
+test('native envelope requires original generic modeled receipt integrity and exact independently current settled source and stage; no scientific claim in test',()=>{
+ assert.equal(validateObservedSimulatedMeasureReceiptIntegrityV1(receipt),true);
+ assert.equal(valid(params),true);
+ for(const bad of [{current:null},{source_retained_at_ms:t+200},{now:now+30000},{source_approval_ref:'foreign-owner'},{scope:{...scope,field_id:'OTHER'}},{stage:{...stage,settled_stage_method_id:'different'}},{stage:{...stage,status:'HOLD'}},{stage:{...stage,modeledReference:{...stage.modeledReference,actual_phenology_established:true}}},{proof:{...proof,source_snapshot_sha256:hex(2)}},{current:{snapshot:{...snapshot,days:[]},stage}}])assert.equal(valid({...params,...bad}),false);
+});
+const {program_id:_p,program_fact_id:_f,...baseScope}=scope,until=now+3600000,sourceAdmission={scope:baseScope,program_fact_id,approval_ref:'root-source-owner',valid_until_ms:until,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport:()=>null};
+const cfg={writerPool:{},scope,approval_ref,started_at_ms:now-10,valid_until_ms:until,mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,current:()=>false,sourceAdmission,readCurrentClosedHour:()=>null,generic_model_approval_ref:'water-permit'};
+test('generic settled native source cannot piggyback old generic source or skip independent method/custody callback',async()=>{
+ assert.throws(()=>producer({...cfg,generic_settled_source_approval_ref:source_approval_ref}),/GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED/);
+ assert.throws(()=>producer({...cfg,generic_model_approval_ref:undefined,generic_settled_source_approval_ref:source_approval_ref,readCurrentGenericSettledSource:()=>null}),/GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED/);
+ assert.throws(()=>producer({...cfg,generic_settled_source_approval_ref:cfg.generic_model_approval_ref,readCurrentGenericSettledSource:()=>null}),/GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED/);
+ assert.equal((await producer({...cfg,generic_settled_source_approval_ref:source_approval_ref,readCurrentGenericSettledSource:()=>null})(new Date(now).toISOString())).reason,'MCFT_I1_SOURCE_OR_ENV_UNAVAILABLE');
+});
+const world={scope,approval_ref:'root-source-owner',installation_ref:'root-support',device_id:'probe',mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,valid_until_ms:until,root_zone_depth_mm:1000,area_ha:1,hourly_et0_mm:.25,hourly_rainfall_mm:0,initial_vwc_percent:25,field_capacity_fraction:.3,wilting_point_fraction:.1,saturation_fraction:.5,generic_model_approval_ref:'water-permit',generic_settled_source_approval_ref:source_approval_ref};
+test('settled provider needs separate independent live ports; revoked source no writes or legacy stage fallback',async()=>{
+ let calls=0;const p={...cfg,readerPool:{},sourceCurrent:()=>false,readStageKc:()=>{calls++;return null;},readDeviceBinding:()=>{calls++;return null;},worldAdmission:world,settledThermalSource:{readCurrentSettledThermalHistory:()=>{calls++;return null;},assertCurrentSettledThermalHistory:()=>false}};
+ assert.throws(()=>provider(p),/GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED/);
+ const s=provider({...p,readCurrentSettledStage:()=>{calls++;return null;},assertCurrentSettledStage:()=>false});
+ assert.equal((await s.refresh()).reason,'MCFT_I1_SOURCE_REVOKED');assert.equal(s.readCurrentLogicalHour(),null);assert.equal(await s.readCycleProof('unknown'),null);assert.equal(calls,0);s.close();
+});

@@ -17,11 +17,11 @@ type Outcome=Awaited<ReturnType<typeof runAutonomousVirtualIrrigationV1>>;
 // the existing fail-closed path, never this typed status.
 type LocalPreconditionCategory='SOURCE'|'RESOURCE'|'DEVICE'|'SCIENCE'|'BUDGET';
 const localPreconditionCategories:Readonly<Record<string,LocalPreconditionCategory>>=Object.freeze({
- SIMULATED_WORK_SOURCE_CHANGED:'SOURCE',SIMULATED_WORK_SOURCE_OR_RESOURCE_CHANGED:'SOURCE',
+ SIMULATED_WORK_SOURCE_CHANGED:'SOURCE',SIMULATED_WORK_SOURCE_OR_RESOURCE_CHANGED:'SOURCE',MODELED_SPRING_BAND_N_PREFLIGHT_SOURCE_NOT_CURRENT:'SOURCE',
  CURRENT_SCOPED_RESOURCE_QUANTITY_NOT_ESTABLISHED:'RESOURCE',CURRENT_SIMULATED_RESOURCE_NOT_ESTABLISHED:'RESOURCE',SIMULATED_RESOURCE_INSUFFICIENT:'RESOURCE',SIMULATED_RESOURCE_SHORTFALL:'RESOURCE',SIMULATED_SHARED_RESOURCE_CONFLICT:'RESOURCE',SHARED_SIMULATED_RESOURCE_REQUIRES_ALLOCATION:'RESOURCE',
  DEVICE_FIELD_BINDING_MISSING:'DEVICE',SIMULATED_DEVICE_OR_PRICE_EVIDENCE_MISSING:'DEVICE',SIMULATED_DEVICE_WINDOW_NOT_CURRENT:'DEVICE',MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED:'DEVICE',
  EXACT_SCIENTIFIC_MEASURE_QUANTITY_NOT_ESTABLISHED:'SCIENCE',APPLICABLE_WORK_WINDOW_OR_DURATION_NOT_ESTABLISHED:'SCIENCE',NO_OVERLAP_IN_CURRENT_SCIENCE_AND_SIMULATED_RESOURCE_WINDOW:'SCIENCE',NO_OVERLAP_IN_CURRENT_ENGINEERING_AND_SIMULATED_RESOURCE_WINDOW:'SCIENCE',SCIENTIFIC_TIMING_NOT_CURRENT:'SCIENCE',INDEPENDENT_ENGINEERING_QUALIFICATION_NOT_CURRENT:'SCIENCE',MODELED_N_TOP_QUALIFICATION_NOT_CURRENT:'SCIENCE',MEASURE_QUANTITY_OR_RESOURCE_NOT_ESTABLISHED:'SCIENCE',PRESEASON_REQUIRED_BASE_OR_SOWING_REFERENCE_UNAVAILABLE:'SCIENCE',
- SIMULATED_WORK_COST_LIMIT_REACHED:'BUDGET',
+ SIMULATED_WORK_COST_LIMIT_REACHED:'BUDGET',MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT:'BUDGET',
 });
 export type CandidatePreconditionHoldV1={status:'HOLD';scope:AutonomousReferenceCheckpointV1['scope'];approval_ref:string;program_fact_id:string;checkpoint_revision:number;candidate_id:string;reason:string;category:LocalPreconditionCategory;claim_state:'NO_NEW_CLAIM';source_event_ref:string|null;checked_at_ms:number;next_check_at_ms:number;action_authority:false};
 export function candidatePreconditionHoldV1(cp:AutonomousReferenceCheckpointV1,candidate_id:string,reason:string):CandidatePreconditionHoldV1|null{
@@ -64,7 +64,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   // Reconcile only the current exhausted harvest-only checkpoint and never
   // run work or suppress a new observation. The original transactional
   // finalizer rechecks the live source, exact revision, consent and epoch.
-  if(w.generic_harvest_reference&&!w.generic_harvest_reference.irrigation_also_admitted&&ports.processScheduledWork&&ports.reference.clock()<w.valid_until_ms){
+  if(w.generic_harvest_reference&&(!w.generic_harvest_reference.irrigation_also_admitted||w.generic_harvest_reference.other_work_also_admitted===true)&&ports.processScheduledWork&&ports.reference.clock()<w.valid_until_ms){
    const saved=await ports.reference.readCheckpoint();
    if(saved?.state==='WAIT'&&saved.reason==='HARVEST_MODEL_STOCK_EXHAUSTED_RECHECK_ROUTE'&&saved.candidate_ids.length===0&&saved.plan_review?.harvest_exhaustion&&saved.plan_review.lines.length>0&&saved.plan_review.lines.every(l=>l.status==='NO_WORK_NEEDED')&&
     saved.source_event_ref===saved.plan_review.harvest_exhaustion.source_event_ref&&(ref===undefined||ref===saved.source_event_ref)&&![...pending].some(k=>k!=='__timer__'&&k!==saved.source_event_ref)&&saved.test_only===true&&saved.production_hold===true&&saved.physical_execution===false&&saved.action_authority===false&&saved.approval_ref===w.approval_ref&&Object.keys(w.scope).every(k=>saved.scope[k as keyof typeof w.scope]===w.scope[k as keyof typeof w.scope])&&await ports.reference.grantCurrent()&&!closed){

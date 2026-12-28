@@ -14,12 +14,12 @@ import {listManagerProgramInputsV1,readCurrentManagerProgramV1,ProgramHoldV1} fr
 import {managerCropProductionScienceEnabledV1,currentManagerCropSkillV1} from '../domain/program/manager_crop_skill_v1.js';
 import {readHistoricalProductionV1} from '../domain/program/manager_historical_production_v1.js';
 import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,managerSoilReportSelectionV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
-import {readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
+import {readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1,type ManagerCurrentNitrogenNativeSourceV1,type ManagerCurrentWorkNativeSourceV1} from '../domain/decision/manager_decision_time_basis_v1.js';
 import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evidence-v1.mjs';
 import {selectManagerThermalCultivarIdentityV1} from '../domain/program/manager_season_thermal_progress_v1.js';
 import {CROP_THERMAL_METHOD_V1,cropThermalReferencesChangedV1} from '../../../../packages/crop-skills/src/index.js';
 import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
-import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1,validModeledHarvestExhaustionV1,type ModeledHarvestExhaustionV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1,validModeledHarvestExhaustionV1,type ModeledHarvestExhaustionV1,validModeledSpringBandNQualificationV1,type ModeledSpringBandNQualificationV1,type CurrentCoupledSowingReleaseV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import type {ManualModeledEffectPortsV1,VerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
 import {materializeManagerObservationRequestV1,type ObservationQualificationV1} from '../routes/manager_field_work_records_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
@@ -37,16 +37,16 @@ type ReadPorts={
  assertCurrent:()=>true;
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
-type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readSettledCandidateIds?:()=>Promise<readonly string[]>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>;readModeledHarvestExhaustion?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<ModeledHarvestExhaustionV1|null>};
+type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readSettledCandidateIds?:()=>Promise<readonly string[]>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>;readModeledHarvestExhaustion?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<ModeledHarvestExhaustionV1|null>;readModeledSpringBandNQualification?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string,preview:Record<string,unknown>,resource:AutonomousSimulatedResourceSnapshotV1,exact:ManagerCurrentNitrogenNativeSourceV1&{plan:AutonomousSeasonPlanReviewV1})=>Promise<ModeledSpringBandNQualificationV1|null>;readCurrentWorkScience?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string,preview:Record<string,unknown>,resource:AutonomousSimulatedResourceSnapshotV1,exact:ManagerCurrentWorkNativeSourceV1&{plan:AutonomousSeasonPlanReviewV1})=>Promise<void>;readCurrentCoupledSowingRelease?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string,preview:Record<string,unknown>,resource:AutonomousSimulatedResourceSnapshotV1,exact:ManagerCurrentWorkNativeSourceV1&{plan:AutonomousSeasonPlanReviewV1})=>Promise<{prior_checkpoint_revision:number;prior_checkpoint_sha256:string;reference:Record<string,any>;current_reference:Record<string,any>}|null>;readRetainedCoupledSowingCheckpoint?:(revision:number,sha256:string)=>Promise<import('./manager_autonomous_reference_loop_v1.js').AutonomousReferenceCheckpointV1|null>};
 export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,manualRequest,environmentReference}:{
  pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY'|'RETAINED_AND_SCIENCE_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;manualRequest?:{authority:ReturnType<typeof createManagerManualWorkRequestAuthorityV1>;readCurrentQualifications:(scope:Authority['scope'],plan:AutonomousSeasonPlanReviewV1,candidate_id:string,currentPreview:Record<string,unknown>)=>Promise<readonly ManualWorkQualificationV1[]>;effectVerification?:ManualModeledEffectPortsV1;readCurrentSowingRelease?:(tx:PoolClient,scope:Authority['scope'],program:Awaited<ReturnType<typeof readCurrentManagerProgramV1>>)=>Promise<ManualCurrentSowingReleaseV1|null>;readCurrentObservationQualifications?:(scope:Authority['scope'],plan:AutonomousSeasonPlanReviewV1,exactScience:unknown,tx:PoolClient)=>Promise<readonly ObservationQualificationV1[]>};
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function'||sources.readProductionScienceInputsInTransaction!==undefined&&(typeof sources.readProductionScienceInputsInTransaction!=='function'||sources.basis.readProductionScienceInputs!==undefined))throw deny();
  if(planning&&(planning.mode!=='TEST_ONLY'||typeof planning.readSimulatedResources!=='function'))throw deny();
- if(manualRequest&&(!planning||!!draftAuthority||planning.readEngineeringQualifications||planning.readModeledHarvestExhaustion||planning.readSettledCandidateIds||typeof manualRequest.readCurrentQualifications!=='function'))throw deny();
- if(draftAuthority&&(!planning||planning.readEngineeringQualifications||planning.readModeledHarvestExhaustion||!autonomousNativeDraftAdmissionV1()))throw deny();
- const scope=authority.scope;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>(),exactReferences=new WeakMap<object,SimulatedNTopReviewInputV1['science']>(),exactResources=new WeakMap<object,AutonomousSimulatedResourceSnapshotV1|null>();
+ if(manualRequest&&(!planning||!!draftAuthority||planning.readEngineeringQualifications||planning.readModeledHarvestExhaustion||planning.readModeledSpringBandNQualification||planning.readCurrentWorkScience||planning.readCurrentCoupledSowingRelease||planning.readSettledCandidateIds||typeof manualRequest.readCurrentQualifications!=='function'))throw deny();
+ if(draftAuthority&&(!planning||planning.readEngineeringQualifications||planning.readModeledHarvestExhaustion||planning.readModeledSpringBandNQualification||planning.readCurrentWorkScience||planning.readCurrentCoupledSowingRelease||!autonomousNativeDraftAdmissionV1()))throw deny();
+ const scope=authority.scope;let loggedRegionalNutrients:string|null=null;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>(),exactReferences=new WeakMap<object,SimulatedNTopReviewInputV1['science']>(),exactResources=new WeakMap<object,AutonomousSimulatedResourceSnapshotV1|null>(),exactNitrogenSources=new WeakMap<object,ManagerCurrentNitrogenNativeSourceV1>(),exactWorkSources=new WeakMap<object,ManagerCurrentWorkNativeSourceV1>();
  // Only these trusted retained-source contracts are forwarded. No source
  // reader can be provided in a request, no optional public service fallback.
  const assertSources=()=>{if(sources.assertCurrent()!==true)throw deny();};
@@ -102,7 +102,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
      // preview and capture to its actual retained observation time. This
      // never changes a recorded historical cutoff or makes it current.
      let actualCutoff=cutoff;
-     if(mode==='CAPTURE'&&manualRequest&&sources.readRetainedDecisionCutoff){
+     if(mode==='CAPTURE'&&(manualRequest||planning?.readCurrentCoupledSowingRelease&&planning.readRetainedCoupledSowingCheckpoint)&&sources.readRetainedDecisionCutoff){
       const anchored=await sources.readRetainedDecisionCutoff(tx,await required('READ_DECISION_BASIS'),program,selection);
       if(anchored!==null){
        const t=Date.parse(anchored);if(!Number.isSafeInteger(t)||new Date(t).toISOString()!==anchored||t>Date.parse(cutoff)||t<Date.parse(program.occurred_at))throw new ProgramHoldV1(409,'MANUAL_RETAINED_CUTOFF_INVALID');
@@ -158,6 +158,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
  }
  async function readSnapshot(){
+  const started=performance.now();
   const token=await currentCredential(),context=await openAuthorizedRead(token),{a,checks,check,grant,required}=context;
   let c:PoolClient|undefined;
   try{
@@ -172,12 +173,24 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const catalog=await listManagerProgramInputsV1(tx,a),season=catalog.seasons.find(x=>x.season_id===scope.season_id);
    if(!season||season.crop!==p.payload.crop_code)throw Error('AUTONOMOUS_SCOPE_INVALID');
    const program_status=season.status==='CLOSED'?'CLOSED':p.payload.status;
-   let internalReference:SimulatedNTopReviewInputV1['science']|undefined,environment_reference:AutonomousEnvironmentReferenceV1|undefined;
+   let internalReference:SimulatedNTopReviewInputV1['science']|undefined,internalNitrogen:ManagerCurrentNitrogenNativeSourceV1|undefined,internalWork:ManagerCurrentWorkNativeSourceV1|undefined,environment_reference:AutonomousEnvironmentReferenceV1|undefined;
    const finish=async(preview:Record<string,unknown>)=>{
     check();await tx.query('COMMIT');check();
     if(!await authority.grantCurrent(token))throw deny();assertSources();check();
     const result={...snapshotBase,program_status,...(environment_reference?{environment_reference}:{}),production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
-    issuedSnapshots.add(result);if(internalReference)exactReferences.set(result,internalReference);return result;
+    issuedSnapshots.add(result);if(internalReference)exactReferences.set(result,internalReference);if(internalNitrogen)exactNitrogenSources.set(result,internalNitrogen);if(internalWork)exactWorkSources.set(result,internalWork);
+    // Only the existing authorized isolated native evaluator, after exact
+    // transaction and grant rechecks. Sanitized diagnostic; no API change.
+    if(process.env.NODE_ENV==='test'&&preview.status==='CURRENT_REFERENCE_PREVIEW'&&internalReference){
+     const aggregate=internalReference as unknown as Record<string,any>,selection=Array.isArray(preview.science_selection)?preview.science_selection:[],pin=selection.find((x:any)=>x?.role==='independent.manitoba_nutrient_source_manifest');
+     const {result_sha256,...body}=aggregate;
+     if(pin&&aggregate.program_fact_id===p.fact_id&&aggregate.action_authority===false&&aggregate.test_only===true&&aggregate.scientific_qualification==='NOT_ESTABLISHED'&&typeof result_sha256==='string'&&digest(body)===result_sha256){
+      const n=aggregate.results?.nitrogen,pk=aggregate.results?.phosphorus_potassium,identity=digest(selection.filter((x:any)=>x?.role?.startsWith('nitrogen.')||x?.role?.startsWith('phosphorus_potassium.')||x?.role==='independent.manitoba_nutrient_source_manifest'));
+      if(loggedRegionalNutrients!==identity){loggedRegionalNutrients=identity;console.log('REGIONAL_NUTRIENT_NATIVE_REFERENCE_EVALUATED',JSON.stringify({program_fact_id:p.fact_id,result_sha256,science_input_sha256:preview.input_sha256,source_manifest_sha256:pin.sha256,source_selection_sha256:identity,nitrogen:{status:n?.status,regional_method:n?.regional_method,placement:n?.candidate?.placement,remaining_n_lb_ac:n?.remaining_n_lb_ac,missing_inputs:n?.missing_inputs},phosphorus_potassium:{status:pk?.status,regional_method:pk?.regional_method,placement:pk?.phosphorus?.candidate?.placement,remaining_sideband_lb_p2o5_ac:pk?.phosphorus?.remaining_sideband_lb_p2o5_ac,potassium_status:pk?.potassium?.prerequisite_reference_status,sulphur_status:pk?.sulphur?.prerequisite_reference_status,missing_inputs:pk?.missing_inputs},candidate_ids:aggregate.candidates?.map((c:any)=>c.candidate_id),scientific_qualification:'NOT_ESTABLISHED',test_only:true,action_authority:false}));}
+     }else if(!pin&&loggedRegionalNutrients!==null){loggedRegionalNutrients=null;console.log('REGIONAL_NUTRIENT_NATIVE_REFERENCE_UNAVAILABLE',JSON.stringify({program_fact_id:p.fact_id,result_sha256,science_input_sha256:preview.input_sha256,action_authority:false,test_only:true}));}
+    }
+    if(performance.now()-started>=1000)console.log('LOCAL_AUTONOMOUS_NATIVE_SNAPSHOT_TIMING',JSON.stringify({elapsed_ms:Math.ceil(performance.now()-started),test_only:true}));
+    return result;
    };
    const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
    if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
@@ -220,7 +233,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const old=retained?.manager_soil_report,same=old?choices.filter(x=>x.document_id===old.document_id):[];
    const chosen=old?same.length===1&&(same[0].revision>old.revision||same[0].revision===old.revision&&same[0].candidate_sha256===old.candidate_sha256)?same[0]:undefined:choices.length===1?choices[0]:undefined;
    if(old&&!chosen||!old&&choices.length>1)return await finish(unavailable('SOIL_REVIEW_REQUIRED'));
-   const preview=await previewManagerProductionScienceV1(tx,bg,p,{seasonal_fact_id:seasonal.current?.fact_id??null,historical},cfg,chosen?{selection:chosen,read:soilReader}:undefined,planning?r=>{internalReference=r as SimulatedNTopReviewInputV1['science'];}:undefined);
+   const preview=await previewManagerProductionScienceV1(tx,bg,p,{seasonal_fact_id:seasonal.current?.fact_id??null,historical},cfg,chosen?{selection:chosen,read:soilReader}:undefined,planning?r=>{internalReference=r as SimulatedNTopReviewInputV1['science'];}:undefined,planning?.readModeledSpringBandNQualification?x=>{internalNitrogen=x;}:undefined,planning?.readCurrentWorkScience||planning?.readCurrentCoupledSowingRelease?x=>{internalWork=x;}:undefined);
    // This is the exact existing reference projection; daily plan cap is a
    // constraint, not verified resource capacity or an executable dose.
    const options=preview.irrigation_method_comparison;
@@ -233,17 +246,38 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   if(!issuedSnapshots.has(snapshot)||snapshot.program_fact_id!==scope.program_fact_id||!await grantCurrent())throw deny();
   const plan=snapshot.production_plan,preview=plan.sources.current_science_preview;
   const candidate_ids=Array.isArray(preview.candidates)?preview.candidates.flatMap((c:any)=>typeof c?.candidate_id==='string'?[c.candidate_id]:[]):[];
+  const started=performance.now();
   let engineering_qualifications:readonly EngineeringWorkQualificationV1[]=[];
   if(planning.readEngineeringQualifications)try{const candidates=await planning.readEngineeringQualifications(snapshot.scope,snapshot.program_fact_id);engineering_qualifications=candidates.filter(q=>q&&candidates.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,snapshot.scope,snapshot.program_fact_id,Date.now()));}catch{/* independent source unavailable */}
   candidate_ids.push(...new Set(engineering_qualifications.map(q=>q.candidate_id)));
+  const afterEngineering=performance.now();
   let harvest_exhaustion:ModeledHarvestExhaustionV1|null=null;
   if(planning.readModeledHarvestExhaustion)try{const v=await planning.readModeledHarvestExhaustion(snapshot.scope,snapshot.program_fact_id);if(validModeledHarvestExhaustionV1(v,snapshot.scope,snapshot.program_fact_id,Date.now())&&v.consent_ref===authority.approval_ref){harvest_exhaustion=v;if(!candidate_ids.includes('TEST_ONLY_HARVEST_WORK'))candidate_ids.push('TEST_ONLY_HARVEST_WORK');}}catch{/* independent source unavailable */}
+  const afterExhaustion=performance.now();
   let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
-  try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
+  try{if(candidate_ids.length)resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
+  const afterResources=performance.now();
   if(!await grantCurrent())throw deny();
   const settled_candidate_ids=engineering_qualifications.some(validModeledNTopQualificationV1)?await planning.readSettledCandidateIds?.():undefined;
+  let modeled_spring_band_n:ModeledSpringBandNQualificationV1|null=null;
+  const exact=exactNitrogenSources.get(snapshot);
+  if(resources&&exact&&exact.source_input_sha256===preview.input_sha256&&planning.readModeledSpringBandNQualification&&await grantCurrent())try{
+   const reference=projectManagerAutonomousSeasonPlanV1({settled_candidate_ids,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,harvest_exhaustion,now_ms:Date.now()},previous);
+   const q=await planning.readModeledSpringBandNQualification(snapshot.scope,snapshot.program_fact_id,preview,resources,{...structuredClone(exact),plan:structuredClone(reference)});
+   if(validModeledSpringBandNQualificationV1(q,snapshot.scope,snapshot.program_fact_id,Date.now())&&q.consent_ref===authority.approval_ref&&await grantCurrent())modeled_spring_band_n=q;
+  }catch{/* independent band model evidence unavailable */}
   if(!await grantCurrent())throw deny();
-  const result=projectManagerAutonomousSeasonPlanV1({settled_candidate_ids,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,harvest_exhaustion,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
+  let current_coupled_sowing_release:CurrentCoupledSowingReleaseV1|null=null;
+  const currentWork=exactWorkSources.get(snapshot);
+  if(resources&&currentWork&&currentWork.source_input_sha256===preview.input_sha256&&planning.readCurrentCoupledSowingRelease&&planning.readRetainedCoupledSowingCheckpoint)try{
+   const reference=projectManagerAutonomousSeasonPlanV1({settled_candidate_ids,modeled_spring_band_n,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,harvest_exhaustion,now_ms:Date.now()},previous);
+   const release=await planning.readCurrentCoupledSowingRelease(snapshot.scope,snapshot.program_fact_id,structuredClone(preview),structuredClone(resources),{...structuredClone(currentWork),plan:structuredClone(reference)});
+   if(release&&release.reference.consent_ref===authority.approval_ref&&digest(release.current_reference)===digest(currentWork.aggregate.results.sowing)&&release.current_reference.current_observed_readiness==='CURRENT_OBSERVED_REFERENCE_READY'&&release.current_reference.candidate_windows?.length===0&&release.reference.sowing_current_evaluator_result_sha256===release.current_reference.result_sha256){
+    const cp=await planning.readRetainedCoupledSowingCheckpoint(release.prior_checkpoint_revision,release.prior_checkpoint_sha256);
+    if(cp?.plan_review&&cp.revision===release.prior_checkpoint_revision&&digest(cp)===release.prior_checkpoint_sha256&&cp.approval_ref===authority.approval_ref&&cp.program_fact_id===snapshot.program_fact_id&&digest(cp.scope)===digest(snapshot.scope)&&await grantCurrent())current_coupled_sowing_release={prior_checkpoint_revision:cp.revision,prior_checkpoint_sha256:release.prior_checkpoint_sha256,prior_plan:cp.plan_review,reference:release.reference,current_evaluator_result_sha256:release.current_reference.result_sha256};
+   }
+  }catch{/* current coupled reference unavailable; no work promoted */}
+  const result=projectManagerAutonomousSeasonPlanV1({current_coupled_sowing_release,settled_candidate_ids,modeled_spring_band_n,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,harvest_exhaustion,now_ms:Date.now()},previous);const exactWork=exactWorkSources.get(snapshot);if(resources&&exactWork&&exactWork.source_input_sha256===preview.input_sha256&&planning.readCurrentWorkScience){try{await planning.readCurrentWorkScience(snapshot.scope,snapshot.program_fact_id,structuredClone(preview),structuredClone(resources),{...structuredClone(exactWork),plan:structuredClone(result)});}catch{/* independent observer unavailable */}if(!await grantCurrent())throw deny();}issuedPlans.set(result,snapshot);exactResources.set(result,resources);const ended=performance.now();if(ended-started>=1000)console.log('LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING',JSON.stringify({engineering_ms:Math.ceil(afterEngineering-started),exhaustion_ms:Math.ceil(afterExhaustion-afterEngineering),resource_ms:Math.ceil(afterResources-afterExhaustion),remaining_ms:Math.ceil(ended-afterResources),candidate_count:candidate_ids.length,test_only:true}));return result;
  }
  // Separate internal permitted write transaction; ordinary readSnapshot
  // remains READ ONLY. Only a plan object issued by this reader is accepted.

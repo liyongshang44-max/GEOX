@@ -12,6 +12,7 @@ import { contextSnapshotV1Schema } from "../../contracts/canonical_context_v1.js
 import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1,type ProductionScienceReaderV1} from "./manager_production_science_v1.js";
 import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1,type ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
+import {projectManagerWorkDependencyReferencesV1} from '../program/manager_autonomous_season_plan_v1.js';
 import {reviewedSowingSeedDemandV1,type AutonomousWorkOriginV1} from "../program/preseason_soil_work_draft_v1.js";
 import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1, type ProgramFactV1 } from "../program/manager_field_program_v1.js";
 
@@ -273,16 +274,20 @@ export function productionReferenceSummary(result:Record<string,any>,programFact
   ?{...(sowing?{sowing}:{}),...(population?{sowing_population_reference:population}:{}),effective_n_range_kg_ha,phosphorus_potassium,irrigation_days}:null;
 }
 
+export type ManagerCurrentNitrogenNativeSourceV1={program:ProgramFactV1;evidence:unknown;nitrogen:Parameters<NonNullable<Parameters<typeof evaluateProductionScienceV1>[8]>>[0];aggregate:Awaited<ReturnType<typeof evaluateProductionScienceV1>>['result'];source_input_sha256:string};
+export type ManagerCurrentWorkNativeSourceV1=ManagerCurrentNitrogenNativeSourceV1&Parameters<NonNullable<Parameters<typeof evaluateProductionScienceV1>[9]>>[0];
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
-export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},internalReference?: (result:Awaited<ReturnType<typeof evaluateProductionScienceV1>>["result"])=>void){
+export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},internalReference?: (result:Awaited<ReturnType<typeof evaluateProductionScienceV1>>["result"])=>void,internalCurrentNitrogen?:(source:ManagerCurrentNitrogenNativeSourceV1)=>void,internalCurrentWork?:(source:ManagerCurrentWorkNativeSourceV1)=>void){
   if(a.action!=="READ_DECISION_BASIS"||!config.readProductionEvidence)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
   const clock=await c.query("SELECT clock_timestamp() AS now");
   let decisionTime=new Date(clock.rows[0].now).toISOString();
   if(Date.parse(program.occurred_at)>Date.parse(decisionTime)||program.payload.updated_ts>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const trace=await bindExactSources(c,a,program,decisionTime,config);
   const evidence=await config.readProductionEvidence(a,program,decisionTime,managerProductionEvidenceSelectionV1.parse(selection),"CAPTURE");
-  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil,config.cropScienceEnabled),undefined,"CURRENT");
+  let exactNitrogen:ManagerCurrentNitrogenNativeSourceV1['nitrogen'];
+  let exactWork:Parameters<NonNullable<Parameters<typeof evaluateProductionScienceV1>[9]>>[0]|undefined;
+  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil,config.cropScienceEnabled),undefined,"CURRENT",undefined,internalCurrentNitrogen?i=>{exactNitrogen=i;}:undefined,internalCurrentWork?i=>{exactWork=i;}:undefined);
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
@@ -303,10 +308,14 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   // Only the private service reader receives the exact aggregate by callback.
   // It is never appended to the ordinary HTTP preview response.
   internalReference?.(structuredClone(result.result));
+  if(internalCurrentNitrogen&&exactNitrogen)internalCurrentNitrogen(structuredClone({program,evidence,nitrogen:exactNitrogen,aggregate:result.result,source_input_sha256:result.input_sha256}));
+  if(internalCurrentWork&&exactWork)internalCurrentWork(structuredClone({program,evidence,...exactWork,nitrogen:exactWork.nitrogen,aggregate:result.result,source_input_sha256:result.input_sha256}));
   // Preview cannot authorize work; capture independently reads current inputs.
-  return {sowing_window_reference,nutrient_timing_reference,decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
+  const workScope={tenant_id:program.payload.tenant_id,project_id:program.payload.project_id,group_id:program.payload.group_id,field_id:program.payload.field_id,season_id:program.payload.season_id,program_id:program.payload.program_id};
+  const work_dependency_references=projectManagerWorkDependencyReferencesV1(result.result,workScope,program.fact_id,result.input_sha256,decisionTime);
+  return {sowing_window_reference,nutrient_timing_reference,...(work_dependency_references.length?{work_dependency_references}:{}),decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
     soil_report:soil?.selection??null,source_catalog_version:result.result.source_catalog_version??null,source_catalog_sha256:result.result.source_catalog_sha256??null,source_artifact_status:result.result.source_artifact_status??null,source_routes:result.result.source_routes??null,candidates:result.result.candidates.map((x:any)=>{
-      const seeds=reviewedSowingSeedDemandV1(x.measure,x.details,(result.result.results as Record<string,unknown>)[String(x.source)]);
+      const seeds=reviewedSowingSeedDemandV1(x.measure,x.details,(result.result.results as Record<string,unknown>)[String(x.source)],{program,evidence,aggregate:result.result,candidate:x});
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};
     }),
     irrigation_method_comparison:result.result.results.irrigation?.method_comparison??null,

@@ -7,6 +7,7 @@
 import {createHash} from 'node:crypto';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {resolveManagerObservedModelMaizeStageKcV1} from '../../../apps/server/src/domain/decision/manager_observed_model_maize_stage_kc_v1.ts';
 import {resolveManagerIrrigationStageKcV1} from '../../../apps/server/src/domain/decision/manager_raw_irrigation_composition_v1.ts';
 import {validateSingleFacilityRefillSupportV1} from '../../../apps/server/src/domain/agronomy/maize-irrigation-reference-v1.mjs';
 import {composeManagerI1AdmittedIrrigationContextV1} from './manager-i1-irrigation-context.mjs';
@@ -27,19 +28,22 @@ const fieldScope=s=>Object.fromEntries(keys.map(k=>[k,s[k]]));
 // Explicitly approved world inputs, no chosen stage or decision. Exact
 // scope, actor and approval references are independently set by the caller.
 export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile,readPolicy,consent,current,scope:suppliedScope,
- readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent,readModeledThermal,assertModeledThermalCurrent}={}){
+ readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent,readModeledThermal,assertModeledThermalCurrent,readDirectObservedEvidence,assertDirectObservedEvidenceCurrent,readDirectStandardReference,assertDirectStandardReferenceCurrent}={}){
+ const directPorts=[readDirectObservedEvidence,assertDirectObservedEvidenceCurrent,readDirectStandardReference,assertDirectStandardReferenceCurrent],directLane=directPorts.some(x=>x!==undefined);
  const scope=structuredClone(suppliedScope),model=structuredClone(consent),actor='fdw_'+profile?.subject;
  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!same(scope,scope)||
   !same(scope,model?.scope,full.filter(k=>k!=='zone_id'))||model?.actor_id!==actor||model?.test_only!==true||model.production_hold!==true||model.physical_execution!==false||
   model.reference_only===true||!text(model.approval_ref)||!Number.isSafeInteger(model.valid_until_ms)||
   !writerPool||!pool||writerPool===pool||
+  directLane&&(!directPorts.every(x=>typeof x==='function')||readModeledThermal!==undefined||assertModeledThermalCurrent!==undefined)||
   (readModeledThermal!==undefined||assertModeledThermalCurrent!==undefined)&&![readModeledThermal,assertModeledThermalCurrent].every(x=>typeof x==='function')||
   (readSingleFacilitySupport!==undefined||assertSingleFacilitySupportCurrent!==undefined)&&![readSingleFacilitySupport,assertSingleFacilitySupportCurrent].every(x=>typeof x==='function')||
   (readMethodComparison!==undefined||assertMethodComparisonCurrent!==undefined)&&![readMethodComparison,assertMethodComparisonCurrent].every(x=>typeof x==='function')||![readPolicy,current,readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent].every(x=>typeof x==='function'))
   throw Error('I1_SCIENCE_ISOLATED_SOURCE_HOST_REQUIRED');
  const base=fieldScope(scope),modeledLane=typeof readModeledThermal==='function';
- let epoch=0,entry=null,stageBusy=null;
- const clear=()=>{epoch++;entry=null;};
+ let epoch=0,entry=null,stageBusy=null,directStage=null,directWater=null;
+ const clearContext=()=>{epoch++;entry=null;};
+ const clear=()=>{clearContext();directStage=null;directWater=null;};
  function permit(){
   try{
    if(current()!==true||Date.now()>=model.valid_until_ms)return null;
@@ -52,12 +56,13 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
     !Number.isSafeInteger(p.approved_at_ms)||!Number.isSafeInteger(p.valid_until_ms)||p.approved_at_ms>now||p.valid_until_ms<=now||
     !['READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS'].every(k=>policy.field_grants.includes(k)))return null;
    const w=p.world;
-   if(!w||w.crop_code!=='CORN'||w.product_type!=='GRAIN_MAIZE'||!text(w.cultivar_id)||!text(w.thermal_method_id)||
-    ![w.source_ref,w.cultivar_policy_ref,w.water_use_ref].every(ref)||
+   if(!w||w.crop_code!=='CORN'||w.product_type!=='GRAIN_MAIZE'||!text(w.cultivar_id)||
+    (directLane?(w.phenology_semantics!=='INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY'||![w.source_ref,w.water_use_ref].every(ref)||['thermal_method_id','cultivar_policy_ref','policy','sowing_date','daily_extrema_ref','min_temp_f','max_temp_f'].some(k=>Object.hasOwn(w,k))):
+      (!text(w.thermal_method_id)||![w.source_ref,w.cultivar_policy_ref,w.water_use_ref].every(ref)||!w.policy||
     (modeledLane?(!model.scenario_calendar||w.calendar_semantics!=='SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK'||
       ['sowing_date','min_temp_f','max_temp_f','daily_extrema_ref'].some(k=>Object.hasOwn(w,k))):
-      (!date(w.sowing_date)||!ref(w.daily_extrema_ref)||!Number.isFinite(w.min_temp_f)||!Number.isFinite(w.max_temp_f)||w.min_temp_f>w.max_temp_f))||
-    !w.policy||!Array.isArray(w.schedule)||!w.schedule.length||!w.mapping||
+      (!date(w.sowing_date)||!ref(w.daily_extrema_ref)||!Number.isFinite(w.min_temp_f)||!Number.isFinite(w.max_temp_f)||w.min_temp_f>w.max_temp_f))))||
+    !Array.isArray(w.schedule)||!w.schedule.length||!w.mapping||
     w.et0_semantics!=='FAO56_EQUIVALENT_SIM_V1_SCENARIO_ASSUMPTION_NOT_MEASURED'||
     !decimal(w.et0_assumption_mm_hour)||!decimal(w.rain_assumption_mm_hour)||!w.hydraulic||
     !['root_depth_mm','field_capacity_fraction','wilting_point_fraction','saturation_fraction'].every(k=>decimal(w.hydraulic[k])))return null;
@@ -165,14 +170,14 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  // occurred_at/arrival timestamp is now; constituent date labels are only
  // simulated logical days. The record is never inserted into a real weather
  // or operational sowing truth lane and never given historical wall times.
- async function worldRecord(H,grant,id,b,modeledSource=null){
-  const w=grant.p.world,sowing=w.sowing_date,days=modeledSource?0:(Date.parse(H.slice(0,10)+'T00:00:00Z')-Date.parse(sowing+'T00:00:00Z'))/day;
-  if(!modeledSource&&(!Number.isInteger(days)||days<1||days>366))return null;
-  const calendar=modeledSource?null:Array.from({length:days},(_,i)=>({local_date:iso(Date.parse(sowing+'T00:00:00Z')+i*day).slice(0,10),coverage:'COMPLETE',min_temp_f:w.min_temp_f,max_temp_f:w.max_temp_f}));
-  const idSeed={scope,science_approval_ref:grant.p.approval_ref,owner_permission_sha256:grant.hash,logical_time:H,boundary:b,...(modeledSource?{model_snapshot_sha256:digest(modeledSource.snapshot)}:{})};
+ async function worldRecord(H,grant,id,b,modeledSource=null,direct=null){
+  const w=grant.p.world,sowing=w.sowing_date,days=modeledSource||direct?0:(Date.parse(H.slice(0,10)+'T00:00:00Z')-Date.parse(sowing+'T00:00:00Z'))/day;
+  if(!modeledSource&&!direct&&(!Number.isInteger(days)||days<1||days>366))return null;
+  const calendar=modeledSource||direct?null:Array.from({length:days},(_,i)=>({local_date:iso(Date.parse(sowing+'T00:00:00Z')+i*day).slice(0,10),coverage:'COMPLETE',min_temp_f:w.min_temp_f,max_temp_f:w.max_temp_f}));
+  const idSeed={scope,science_approval_ref:grant.p.approval_ref,owner_permission_sha256:grant.hash,logical_time:H,boundary:b,...(modeledSource?{model_snapshot_sha256:digest(modeledSource.snapshot)}:direct?{settled_source_snapshot_sha256:direct.settledSnapshot.content_sha256,phenotype_sha256:direct.phenotype.content_sha256,crop_identity_sha256:digest(direct.cropIdentity)}:{})};
   const fact_id='test-adr-world-'+semanticHashV1(idSeed).slice(7);
   const expected={...idSeed,...flags,source_lane:'SIMULATED_DEV_ONLY',world:w,
-   current_crop_identity:id,...(modeledSource?{
+   current_crop_identity:id,...(direct?{history_semantics:'INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY',model_logical_as_of:direct.settledSnapshot.logical_as_of,modeled_sowing_receipt_id:direct.settledSnapshot.sowing_receipt.receipt_id,modeled_sowing_receipt_sha256:digest(direct.settledSnapshot.sowing_receipt),modeled_sowing_effect_sha256:direct.settledSnapshot.sowing_effect_proof.sowing_effect_sha256,phenotype_source_ref:direct.phenotype.source_ref,phenotype_source_sha256:direct.phenotype.content_sha256}:modeledSource?{
     history_semantics:'ORIGINAL_MODELED_CALENDAR_HISTORY_AND_VERIFIED_SOWING_RECEIPT_NOT_REAL_WEATHER_OR_FIELD_SOWING',
     model_calendar_sha256:digest(modeledSource.modeled.calendar),model_history_sha256:modeledSource.modeled.history.history_sha256,
     model_thermal_input_sha256:digest(modeledSource.modeled.input),model_logical_as_of:modeledSource.modeled.input.calendar.logical_as_of,
@@ -192,7 +197,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    return {fact_id,body};
   };
   let old=await read();if(old===null)return null;if(old)return old;
-  if(!permitCurrent(grant.hash)||modeledSource&&!modeledCurrent(modeledSource.snapshot)||!await writerOK())return null;
+  if(!permitCurrent(grant.hash)||modeledSource&&!modeledCurrent(modeledSource.snapshot)||direct&&!directCurrent(direct)||!await writerOK())return null;
   const t=(await writerPool.query('SELECT clock_timestamp() AS now')).rows[0]?.now,actual_retained_at=iso(new Date(t).getTime());
   if(actual_retained_at>=H||Date.parse(actual_retained_at)<grant.p.approved_at_ms||!permitCurrent(grant.hash))return null;
   const body=seal({...expected,actual_retained_at});
@@ -205,7 +210,30 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  // These are input-source field references into the retained world record,
  // independently chosen by the owner. The existing model determines stage;
  // no code supplies a stage value on behalf of the manager.
+ const directCurrent=d=>!!d&&assertDirectObservedEvidenceCurrent(structuredClone(d))===true;
+ const assertDirectWaterUseCurrent=u=>{try{return directLane&&!!directWater&&permitCurrent(directWater.grantHash)&&directCurrent(directWater.evidence)&&semanticHashV1(u)===semanticHashV1(directWater.waterUse);}catch{return false;}};
+ const directProofCurrent=(d,u,k)=>directCurrent(d)&&assertDirectWaterUseCurrent(u)&&assertDirectStandardReferenceCurrent(structuredClone(k),structuredClone(u))===true;
+ function assertCurrentSettledStage(stage,snapshot){try{return directLane&&!!directStage&&semanticHashV1(stage)===semanticHashV1(directStage.result)&&digest(snapshot)===digest(directStage.direct.settledSnapshot)&&directProofCurrent(directStage.direct,directStage.cropWaterUse.waterUse,directStage.cropWaterUse.direct.standardReference);}catch{return false;}}
+ async function deriveDirect({program,logical_time:H}={}){
+  const grant=permit();if(!grant||!instant(H)||!H.endsWith(':00:00.000Z')||Date.parse(H)>=grant.until)return held('I1_SCIENCE_OWNER_PERMIT_NOT_CURRENT');
+  const p=await readProgram(),b=await boundary(),w=grant.p.world;
+  if(!p||!b||program&&digest(program)!==digest(p)||p.payload.manager_reported_sowing||grant.p.boundary_version!==undefined&&grant.p.boundary_version!==b.boundary_version||grant.p.boundary_sha256!==undefined&&grant.p.boundary_sha256!==b.boundary_sha256)return held('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
+  const direct=await readDirectObservedEvidence({scope,logical_time:H,program:p}),id=direct?.cropIdentity;
+  if(!id||id.cultivar_id!==w.cultivar_id||!direct?.settledSnapshot||!direct?.phenotype||!directCurrent(direct)||!permitCurrent(grant.hash))return held('I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT');
+  const raw=await worldRecord(H,grant,id,b,null,direct);if(!raw||!directCurrent(direct)||!permitCurrent(grant.hash))return held('I1_SCIENCE_DIRECT_RETAINED_WORLD_NOT_CURRENT');
+  const end=iso(Date.parse(H)+72*hr),recorded=raw.body.actual_retained_at;
+  const waterUse={scope:base,available_at:recorded,valid_until:end,ref:{ref:'test:'+raw.fact_id+':water-use',hash:raw.body.content_sha256},mapping:w.mapping,schedule:w.schedule};
+  directWater={grantHash:grant.hash,evidence:structuredClone(direct),waterUse:structuredClone(waterUse)};
+  const standardReference=await readDirectStandardReference({scope,logical_time:H,phenotype:direct.phenotype,cropIdentity:id,waterUse});
+  if(!standardReference||!directProofCurrent(direct,waterUse,standardReference)||!permitCurrent(grant.hash))return held('I1_SCIENCE_DIRECT_STANDARD_REFERENCE_NOT_CURRENT');
+  const cropWaterUse={identity:id,...b,direct:{...direct,standardReference},waterUse,world_source:{fact_id:raw.fact_id,content_sha256:raw.body.content_sha256,actual_retained_at:recorded,semantics:'INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY'}};
+  const stage=resolveManagerObservedModelMaizeStageKcV1({program:p,scope:base,asOf:H,until:end,...direct,waterUse,standardReference,assertSettledCurrent:x=>digest(x)===digest(direct.settledSnapshot)&&directCurrent(direct),assertPhenotypeCurrent:x=>digest(x)===digest(direct.phenotype)&&directCurrent(direct),assertCropIdentityCurrent:x=>digest(x)===digest(id)&&directCurrent(direct),assertWaterUseCurrent:(u,k)=>directProofCurrent(direct,u,k)});
+  if(!stage||!directProofCurrent(direct,waterUse,standardReference)||!permitCurrent(grant.hash))return held('I1_SCIENCE_DIRECT_STAGE_OR_REVIEWED_KC_UNRESOLVED');
+  const result={status:'STAGE_KC_READY',scope,program_fact_id:p.fact_id,logical_time:H,stage_ref:stage.stageRef,kc_ref:stage.kcRef,crop_stage_code:stage.kc.stage_code,kc_decimal:stage.kc.kc.toFixed(6),crop_water_use_sha256:semanticHashV1(cropWaterUse),world_source_ref:raw.fact_id,world_source_sha256:raw.body.content_sha256,modeledReference:stage.modeledReference,settled_source_snapshot_sha256:stage.settled_source_snapshot_sha256,settled_stage_evidence_sha256:stage.settled_stage_evidence_sha256,settled_stage_method_id:stage.settled_stage_method_id};
+  return {result,p,grant,raw,cropWaterUse,direct,modeledSource:null};
+ }
  async function deriveStage({program,logical_time:H}={}){
+  if(directLane)return deriveDirect({program,logical_time:H});
   const grant=permit();
   if(!grant||!instant(H)||!H.endsWith(':00:00.000Z')||Date.parse(H)>=grant.until)return held('I1_SCIENCE_OWNER_PERMIT_NOT_CURRENT');
   const p=await readProgram(),id=await readCurrentThermalIdentity(),b=await boundary(),w=grant.p.world;
@@ -253,18 +281,19 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   if(request.scope&&!same(request.scope,scope))return held('I1_SCIENCE_WRONG_STAGE_SCOPE');
   if(stageBusy)return held('I1_SCIENCE_STAGE_READ_IN_PROGRESS');
   const seq=epoch,job=deriveStage(request);stageBusy=job;
-  try{const stage=await job;return seq===epoch?(stage.result??stage):held('I1_SCIENCE_SOURCE_CLEARED');}
+  try{const stage=await job;if(directLane&&seq===epoch){directStage=stage.result?stage:null;if(!directStage)directWater=null;}return seq===epoch?(stage.result??stage):held('I1_SCIENCE_SOURCE_CLEARED');}
   catch{return held('I1_SCIENCE_STAGE_SOURCE_UNAVAILABLE');}finally{if(stageBusy===job)stageBusy=null;}
  }
  // Read the exact closed-hour source fact and verified I1 repository pair.
  // Science proof is derived within the EXISTING preapproved scope; it
  // cannot create a new permission and is never promoted to production.
  async function refresh({logical_time:H}={}){
-  clear();const seq=epoch;
+  if(directLane){epoch++;entry=null;}else clear();const seq=epoch;
   try{
    if(!instant(H)||Date.parse(H)>Date.now()||!permit())return held('I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT');
    const selected=await deriveStage({logical_time:H});if(!selected.result)return selected;
-   const {result,p,grant,raw,cropWaterUse,modeledSource}=selected,w=grant.p.world;
+   const {result,p,grant,raw,cropWaterUse,modeledSource,direct}=selected,w=grant.p.world;
+   if(directLane)directStage=selected;
    const receipt=await readClosedHourSource(scope,H),published=await readPublishedPair(scope,H);
    const sourceId=receipt?.fact_id??published?.source_ref,pair=published?.pair;
    if(!text(sourceId)||published?.source_ref!==sourceId||published?.logical_time!==H||published?.program_fact_id!==p.fact_id||
@@ -303,11 +332,11 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
      stage_basis:'INDEPENDENT_RETAINED_CROP_WATER_USE_PROJECTION_TEST_ONLY',stage_code:result.crop_stage_code,stage_ref:result.stage_ref.ref,stage_projection_hash:result.stage_ref.hash,kc_projection_hash:result.kc_ref.hash,
      kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',kc_decimal:result.kc_decimal,et0_semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',et0_evidence_class:w.et0_semantics,
      depletion_semantics:'END_OF_DAY_NO_ACTION_FORECAST',valid_from:H,valid_until:iso(Date.parse(H)+72*hr)}});
-   const check=(ad,s,program,rd,water)=>seq===epoch&&permitCurrent(grant.hash)&&Date.now()<until&&nativeCurrent()&&(!modeledSource||modeledCurrent(modeledSource.snapshot))&&
+   const check=(ad,s,program,rd,water)=>seq===epoch&&permitCurrent(grant.hash)&&Date.now()<until&&nativeCurrent()&&(!modeledSource||modeledCurrent(modeledSource.snapshot))&&(!direct||directProofCurrent(direct,cropWaterUse.waterUse,cropWaterUse.direct.standardReference))&&
     ad?.content_sha256===a.content_sha256&&semanticHashV1(ad)===semanticHashV1(a)&&s?.body?.content_sha256===body.content_sha256&&
     program?.fact_id===scope.program_fact_id&&rd?.state_record?.object_hash===exact_pair.state_record_hash&&rd?.forecast_record?.object_hash===exact_pair.forecast_record_hash&&
     semanticHashV1(water)===result.crop_water_use_sha256;
-   const composed=composeManagerI1AdmittedIrrigationContextV1({program:p,pair,source,scientific_admission:a,cropWaterUse,decision_cutoff:cutoff,assertScientificAdmission:check});
+   const composed=composeManagerI1AdmittedIrrigationContextV1({program:p,pair,source,scientific_admission:a,cropWaterUse,decision_cutoff:cutoff,assertScientificAdmission:check,...(direct?{assertDirectObservedEvidenceCurrent,assertDirectStandardReferenceCurrent:(k,u)=>assertDirectWaterUseCurrent(u)&&assertDirectStandardReferenceCurrent(k,u)}:{})});
    if(composed.status!=='COMPOSED_REFERENCE_CONTEXT_TEST_ONLY'||!check(a,source,p,pair,cropWaterUse))return held(composed.reason??'I1_SCIENCE_SOURCE_CHANGED');
    // Optional, separately admitted Asset efficiency comparison. No
    // invented alternative facility and no product-selected dose. A missing
@@ -359,7 +388,8 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  function auth(a,p){return active()&&a?.actor_id===actor&&a?.mapping_version==='fdw-local-mapping-v1'&&same(a,scope,keys.slice(0,4))&&
   p?.fact_id===scope.program_fact_id&&p.source==='manager/field-program/v1'&&same(p.payload,scope,[...keys.slice(0,5),'program_id']);}
  return Object.freeze({mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,action_authority:false,
-  readStageKc,readModeledThermalCatalog,refresh,clear,
+  readStageKc,readModeledThermalCatalog,refresh,clear,clearContext,assertDirectWaterUseCurrent,assertCurrentSettledStage,
+  async readCurrentSettledStage(request){const r=await readStageKc(request);return r?.status==='STAGE_KC_READY'&&assertCurrentSettledStage(r,request.source_snapshot)?r:null;},
   readAdmissions(a,p){return auth(a,p)?[structuredClone(entry.row)]:[];},
   readContext(hash){return active()&&hash===entry.row.context_sha256?Buffer.from(entry.bytes):null;},
   assertCurrentAdmission(a,p,row){return auth(a,p)&&digest(row)===digest(entry.row);}});

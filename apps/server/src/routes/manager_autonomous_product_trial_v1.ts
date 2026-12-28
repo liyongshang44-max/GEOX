@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Pool} from 'pg';
 import {z} from 'zod';
@@ -22,7 +23,7 @@ export function registerManagerAutonomousProductTrialV1(app:FastifyInstance,pool
   const {field_id,program_id}=params.data,token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
   if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
   try{
-   const read=await authority.authorize(token,field_id,'READ_FIELD_PROGRAM');
+   let read=await authority.authorize(token,field_id,'READ_FIELD_PROGRAM');
    const verifyRead=()=>authority.assertCurrent(read,field_id,'READ_FIELD_PROGRAM');
    verifyRead();const c=await pool.connect();let p;
    try{p=await readCurrentManagerProgramV1(c,read,program_id);verifyRead();}finally{c.release();}
@@ -33,6 +34,17 @@ export function registerManagerAutonomousProductTrialV1(app:FastifyInstance,pool
     if(write.actor_id!==read.actor_id||write.tenant_id!==read.tenant_id||write.project_id!==read.project_id||write.group_id!==read.group_id||write.credential_ref!==read.credential_ref||write.mapping_version!==read.mapping_version)throw new ManagerAuthorityErrorV1(403,'TRIAL_AUTHORITY_MISMATCH');
     const verify=()=>{verifyRead();authority.assertCurrent(write,field_id,'WRITE_FIELD_PROGRAM');};verify();
     if(intent.action==='START')await trial.start(write,p,verify);else await trial.revoke(write,p,verify);
+    // The original short manager WRITE lease is consumed and checked only
+    // by the command, before its durable commit. Launch/reconcile can outlast
+    // that lease. Never replay the mutation or extend its write authority;
+    // obtain a fresh independent READ lease for response construction.
+    const previous=read,fresh=await authority.authorize(token,field_id,'READ_FIELD_PROGRAM');
+    if(fresh.actor_id!==previous.actor_id||fresh.tenant_id!==previous.tenant_id||fresh.project_id!==previous.project_id||fresh.group_id!==previous.group_id||fresh.field_id!==previous.field_id||fresh.credential_ref!==previous.credential_ref||fresh.mapping_version!==previous.mapping_version||!isDeepStrictEqual(fresh.grant_source_ref,previous.grant_source_ref))
+     throw new ManagerAuthorityErrorV1(403,'TRIAL_RESPONSE_READ_AUTHORITY_CHANGED');
+    read=fresh;verifyRead();
+    const responseRead=await pool.connect();
+    try{const retained=await readCurrentManagerProgramV1(responseRead,read,program_id);verifyRead();if(retained.fact_id!==p.fact_id||retained.payload.program_id!==p.payload.program_id||retained.payload.season_id!==p.payload.season_id)throw new ProgramHoldV1(409,'TRIAL_PROGRAM_VERSION_CHANGED');p=retained;}finally{responseRead.release();}
+
    }
    verifyRead();
    const checked_at_ms=Date.now();

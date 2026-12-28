@@ -23,6 +23,10 @@ type PriorBusinessCycle={logical_time:string;source_fact_id:string;source_sha256
  exact_pair:CustomerNativeExactPairV1;observation_fact_id:string;
  effect:{receipt_id:string;receipt_fact_id:string;result_fact_id:string;result_sha256:string;observation_fact_id:string}|null};
 type ModeledSeasonProof={semantics:'TEST_ONLY_MODELED_SEASON_NOT_ACTUAL_SOWING';calendar:SimulatedScenarioCalendarV1;history:SimulatedScenarioHistoryV1;sowing_transition_proof:{sowing_receipt_id:string;sowing_effect_ref:string;sowing_effect_sha256:string;sowing_effect_retained_at_ms:number}};
+// Independent generic settlement/source proof is NOT an old scenario
+// admission. The exact original provider must re-read actual source custody
+// and its separately qualified stage; this does not create a method or grant.
+type GenericSettledProof={semantics:'TEST_ONLY_GENERIC_POST_SETTLEMENT_NOT_ACTUAL_SOWING';source_snapshot:any;source_snapshot_sha256:string;source_approval_ref:string;stage_evidence_sha256:string;stage_method_id:string};
 type SourceBody={
  scope:Scope;source_approval_ref:string;boundary_version:string;boundary_sha256:string;
  logical_time:string;actual_retained_at:string;valid_until_ms:number;test_only:true;production_hold:true;physical_execution:false;source_lane:'SIMULATED_DEV_ONLY';
@@ -31,13 +35,13 @@ type SourceBody={
  observation_receipt:{raw_fact_id:string;observation_fact_id:string;actual_commit_ack_at:string};
  // Explicit D25 source provenance; never an authorization to rewrite
  // previous state or to assert physical irrigation happened.
- generic_model_approval_ref?:string;multi_cycle_approval_ref?:string;cycle_ordinal?:number;previous_cycle?:PriorBusinessCycle|null;modeled_season_proof?:ModeledSeasonProof;
+ generic_model_approval_ref?:string;multi_cycle_approval_ref?:string;cycle_ordinal?:number;previous_cycle?:PriorBusinessCycle|null;modeled_season_proof?:ModeledSeasonProof;generic_settled_season_proof?:GenericSettledProof;stageKc?:any;stage_projection_sha256?:string;
 };
 export type ManagerI1RetainedClosedHourSourceV1=SourceBody&{content_sha256:string};
 type Configuration={
  writerPool:Pool;scope:Scope;approval_ref:string;started_at_ms:number;valid_until_ms:number;mode:'TEST_ONLY';
  isolated_database:true;external_sources_disabled:true;production_hold:true;physical_execution:false;
- generic_model_approval_ref?:string;current:()=>boolean;sourceAdmission:RetainedRootZoneObservationAdmissionV1;
+ generic_model_approval_ref?:string;generic_settled_source_approval_ref?:string;readCurrentGenericSettledSource?:(scope:Scope,hour:string)=>Promise<{snapshot:any;stage:any}|null>;current:()=>boolean;sourceAdmission:RetainedRootZoneObservationAdmissionV1;
  // Independent source custody resolves a retained DB fact, not a browser
  // supplied config. Fact payload is the exact SourceBody+hash; its recorded
  // occurred_at must be <= the closed hour and never rewritten by this port.
@@ -54,6 +58,30 @@ const sqlTime=(x:unknown)=>x instanceof Date?x.getTime():typeof x==='string'?Dat
 const at=(x:unknown)=>typeof x==='string'&&new Date(x).toISOString()===x?Date.parse(x):NaN;
 const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false,production_eligible:false} as const;
 const blocked=(reason:string)=>({status:'HOLD' as const,reason,exact_pair:null,...flags});
+// Pure envelope consistency only: actual source, received work/effect and
+// stage applicability are independently re-read by the trusted provider.
+export function validGenericSettledI1SourceProofV1({proof,scope,approval_ref,source_approval_ref,source_retained_at_ms,stage,current,now}:{proof:any;scope:Scope;approval_ref:string;source_approval_ref:string;source_retained_at_ms:number;stage:any;current:any;now:number}):boolean{
+ try{
+  const m=proof?.source_snapshot,a=m?.anchor,e=m?.sowing_effect_proof,r=m?.sowing_receipt;
+  if(!m||!a||!e||!r||!stage||!current||proof.semantics!=='TEST_ONLY_GENERIC_POST_SETTLEMENT_NOT_ACTUAL_SOWING'||proof.source_approval_ref!==source_approval_ref||a.source_approval_ref!==source_approval_ref||
+    proof.source_snapshot_sha256!==m.content_sha256||proof.stage_evidence_sha256!==stage.settled_stage_evidence_sha256||proof.stage_method_id!==stage.settled_stage_method_id||
+    stage.settled_source_snapshot_sha256!==m.content_sha256||stage.status!=='STAGE_KC_READY'||proof.stage_method_id!=='MANITOBA_DIRECT_MODEL_R1_CANOPY_FROZEN_MID_KC_V1'||!/^[0-9a-f]{64}$/.test(proof.stage_evidence_sha256)||!exact(stage.scope,scope)||stage.program_fact_id!==scope.program_fact_id||
+    stage.modeledReference?.semantics!=='INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY'||stage.modeledReference.actual_sowing_established!==false||stage.modeledReference.actual_phenology_established!==false||stage.modeledReference.test_only!==true||
+    stage.modeledReference.settled_source_snapshot_sha256!==m.content_sha256||stage.modeledReference.settled_stage_evidence_sha256!==proof.stage_evidence_sha256||stage.modeledReference.settled_stage_method_id!==proof.stage_method_id||!/^[0-9a-f]{64}$/.test(stage.modeledReference.standard_reference_sha256)||
+    !Number.isSafeInteger(source_retained_at_ms)||!Number.isSafeInteger(now)||source_retained_at_ms>now||!Number.isSafeInteger(m.valid_until_ms)||now>=m.valid_until_ms||
+    m.source_semantics!=='INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER'||m.test_only!==true||m.production_hold!==true||m.physical_execution!==false||m.action_authority!==false||m.formal_eligible!==false||m.source_lane!=='SIMULATED_DEV_ONLY'||
+    !['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'].every(k=>a.scope?.[k]===(scope as any)[k])||a.program_fact_id!==scope.program_fact_id||a.consent_ref!==approval_ref||
+    m.identity?.program_fact_id!==scope.program_fact_id||!['tenant_id','project_id','group_id','field_id','season_id','program_id'].every(k=>m.identity.scope?.[k]===(scope as any)[k])||m.identity?.crop_code!==a.identity?.crop_code||digest(m.identity)!==digest(a.identity)||
+    r.prepared?.kind!=='SOWING'||r.prepared?.candidate_id!=='SOWING_REFERENCE'||r.prepared?.program_fact_id!==scope.program_fact_id||r.prepared?.approval_ref!==approval_ref||!['tenant_id','project_id','group_id','field_id','season_id','program_id'].every(k=>r.prepared.scope?.[k]===(scope as any)[k])||!r.prepared?.model_sowing_proof||!r.model_sowing_run||
+    !validateObservedSimulatedMeasureReceiptIntegrityV1(r)||r.receipt_id!==e.sowing_receipt_id||a.sowing_receipt_sha256!==digest(r)||digest(a.sowing_effect_proof)!==digest(e)||!id(e.sowing_effect_ref)||!/^[0-9a-f]{64}$/.test(e.sowing_effect_sha256)||!Number.isSafeInteger(e.sowing_effect_retained_at_ms)||e.sowing_effect_retained_at_ms<r.simulated_observed_at_ms||e.sowing_effect_retained_at_ms>=source_retained_at_ms||
+    !Array.isArray(m.days)||!m.days.length||m.days.length>732||m.days.some((d:any,i:number)=>!Number.isSafeInteger(d.actual_observed_at_ms)||!Number.isSafeInteger(d.actual_retained_at_ms)||d.actual_observed_at_ms<=e.sowing_effect_retained_at_ms||d.actual_retained_at_ms<d.actual_observed_at_ms||d.actual_retained_at_ms>source_retained_at_ms||d.ordinal!==i+1||
+     d.source_context_sha256!==m.source_context_sha256||d.source_approval_ref!==source_approval_ref||!['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'].every(k=>d.scope?.[k]===(scope as any)[k])||
+     !/^[0-9a-f]{64}$/.test(d.content_sha256)||d.content_sha256!==digest(Object.fromEntries(Object.entries(d).filter(([k])=>k!=='content_sha256')))||i>0&&m.days[i-1].actual_observed_at_ms>=d.actual_observed_at_ms)||
+    m.source_context_sha256!==digest(a)||digest(m)!==digest(current.snapshot)||digest(stage)!==digest(current.stage))return false;
+  const {content_sha256,...body}=m;
+  return /^[0-9a-f]{64}$/.test(content_sha256)&&content_sha256===digest(body);
+ }catch{return false;}
+}
 export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
  const scope=structuredClone(c.scope),{writerPool:pool,approval_ref:approval,started_at_ms:started,valid_until_ms:until,current,readCurrentClosedHour}=c;
  const {readCurrentSupport,...supportGrant}=c.sourceAdmission,s=structuredClone(supportGrant);
@@ -66,6 +94,8 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
   typeof current!=='function'||typeof readCurrentClosedHour!=='function'||typeof readCurrentSupport!=='function')throw Error('MCFT_I1_CLOSED_HOUR_ISOLATED_ADMISSION_REQUIRED');
  const generic=c.generic_model_approval_ref!==undefined;
  if(generic&&(!id(c.generic_model_approval_ref)||c.generic_model_approval_ref===approval||c.generic_model_approval_ref===s.approval_ref))throw Error('MCFT_I1_GENERIC_SOURCE_ADMISSION_REQUIRED');
+ const settled=c.generic_settled_source_approval_ref!==undefined||c.readCurrentGenericSettledSource!==undefined;
+ if(settled&&(!generic||!id(c.generic_settled_source_approval_ref)||[approval,s.approval_ref,c.generic_model_approval_ref].includes(c.generic_settled_source_approval_ref)||typeof c.readCurrentGenericSettledSource!=='function'))throw Error('MCFT_I1_GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED');
  const live=()=>current()===true&&Date.now()<Math.min(until,s.valid_until_ms);
  async function prepare(H:string){
   if(!live())return null;
@@ -95,7 +125,23 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
   // The only alternate TEST_ONLY source eligibility is an exact current
   // isolated calendar with independently retained verified modeled work.
   // The browser/human cannot assert these facts or rewrite the season.
-  if(season[0].status==='PLANNED'||data.modeled_season_proof!==undefined){
+  if(settled){
+   const proof=data.generic_settled_season_proof,stage=data.stageKc,actual=await c.readCurrentGenericSettledSource!(structuredClone(scope),H);
+   if(season[0].status!=='PLANNED'||pp.manager_reported_sowing||data.modeled_season_proof!==undefined||!proof||!validGenericSettledI1SourceProofV1({proof,scope,approval_ref:approval,source_approval_ref:c.generic_settled_source_approval_ref!,source_retained_at_ms:at(data.actual_retained_at),stage,current:actual,now:Date.now()})||
+    stage.logical_time!==H||stage.stage_ref?.ref!==config.crop_context_ref||stage.crop_stage_code!==config.crop_stage_code||stage.kc_decimal!==config.kc_decimal||data.stage_projection_sha256!==semanticHashV1(stage)||proof.source_snapshot.identity.crop_code!==pp.crop_code||
+    proof.source_snapshot.identity.season_start!==season[0].start_date||proof.source_snapshot.identity.season_end!==season[0].end_date)return null;
+   // The source provider already independently re-reads stock and placement.
+   // The native writer also checks the exact committed original receipt and
+   // settlement fact; an arbitrary hash/reference cannot replace them.
+   const ref=proof.source_snapshot.sowing_effect_proof,receipt=proof.source_snapshot.sowing_receipt;
+   const er=(await pool.query('SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[ref.sowing_effect_ref])).rows,row=er[0],e=row?.record_json?.payload;
+   if(er.length!==1||row.source!=='test-only/independent-modeled-sowing-effect/v1'||row.record_json.type!=='modeled_sowing_effect_proof_v1'||!e||e.content_sha256!==ref.sowing_effect_sha256||row.fact_id!=='model-sowing-effect-'+e.content_sha256||digest(Object.fromEntries(Object.entries(e).filter(([k])=>k!=='content_sha256')))!==e.content_sha256||
+    e.receipt_sha256!==digest(receipt)||e.receipt_id!==receipt.receipt_id||e.consent_ref!==approval||e.model_sowing_approval_ref!==receipt.prepared.model_sowing_proof.model_sowing_approval_ref||
+    !['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'].every(k=>e.scope?.[k]===(scope as any)[k])||e.semantics!=='INDEPENDENT_MODELED_SEED_STOCK_AND_PLACEMENT_NOT_ACTUAL'||e.retained_at_ms!==ref.sowing_effect_retained_at_ms||sqlTime(row.occurred_at)!==e.retained_at_ms||e.test_only!==true||e.production_hold!==true||e.physical_execution!==false||e.action_authority!==false)return null;
+   const j=(await pool.query(`SELECT occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='WORK_RECEIPT' AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$3 LIMIT 2`,[approval,scope.program_fact_id,receipt.receipt_id])).rows,p=j[0]?.record_json?.payload;
+   if(j.length!==1||!p?.body||p.body_sha256!==digest(p.body)||p.body.event?.kind!=='WORK_RECEIPT'||digest(p.body.event.receipt)!==digest(receipt)||sqlTime(j[0].occurred_at)>e.observed_at_ms||!live())return null;
+  }else if(data.generic_settled_season_proof!==undefined)return null;
+  else if(season[0].status==='PLANNED'||data.modeled_season_proof!==undefined){
    const proof=data.modeled_season_proof,c=proof?.calendar,history=proof?.history,transition=proof?.sowing_transition_proof;
    if(!proof||proof.semantics!=='TEST_ONLY_MODELED_SEASON_NOT_ACTUAL_SOWING'||!c||!history||!transition||pp.manager_reported_sowing||
       c.program_fact_id!==scope.program_fact_id||c.crop_code!==pp.crop_code||!['tenant_id','project_id','group_id','field_id','season_id','program_id'].every(k=>(c.scope as any)[k]===(scope as any)[k])||
@@ -162,6 +208,9 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
      current_binding:{device_id:device,field_id:scope.field_id,bound_ts_ms:support.field_bound_ts_ms},admitted_support:support},
      {...config,ref:{ref:'test:'+sourceId,hash:content_sha256}});
    if(!resolved)return null;
+   if(settled){const m=data.generic_settled_season_proof!.source_snapshot;
+    if(t<=m.sowing_effect_proof.sowing_effect_retained_at_ms||t<=m.days.at(-1).actual_retained_at_ms)return null;}
+
    evidence={source_record_id:resolved.ref.ref,available_at:ack.actual_commit_ack_at,ingested_at:available,observed_at:resolved.observed_at,value_fraction:resolved.vwc_fraction,raw_id:r.fact_id,obs_id:obsId,support,capability:cap[0].skill_refs,entry_hash:eh};
   }finally{connection.release();}
   return {sourceId,receipt,body,evidence};

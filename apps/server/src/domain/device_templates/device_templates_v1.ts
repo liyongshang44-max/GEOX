@@ -24,7 +24,7 @@ export type DeviceTemplateSkillBindingV1 = {
 export type DeviceTemplateV1 = {
   template_code:string;
   // Isolated resource-only installation, not scientific observation.
-  simulated_resource_role?:'SEED_STOCK'|'N_STOCK';
+  simulated_resource_role?:'SEED_STOCK'|'N_STOCK'|'P_STOCK';
   simulated_review_source?:true;
   capabilities: string[];
   observation_descriptor_version: string;
@@ -51,6 +51,14 @@ export const DEVICE_TEMPLATES_V1: Record<string, DeviceTemplateV1> = {
   },
   simulated_fertilizer_applicator: {
     template_code:'simulated_fertilizer_applicator',simulated_resource_role:'N_STOCK',
+    observation_descriptor_version:'simulated-resource-v1',observation_metrics:[],
+    capabilities:['simulated_resource'],required_observation_skills:[],default_inference_skills:[],
+    simulator_profile:{profile_code:'SIMULATED_RESOURCE_ONLY_V1'},
+  },
+  // Separate product stock identity; not a nitrogen alias or a method/
+  // action qualification. Existing template lock permits simulator only.
+  simulated_phosphorus_applicator: {
+    template_code:'simulated_phosphorus_applicator',simulated_resource_role:'P_STOCK',
     observation_descriptor_version:'simulated-resource-v1',observation_metrics:[],
     capabilities:['simulated_resource'],required_observation_skills:[],default_inference_skills:[],
     simulator_profile:{profile_code:'SIMULATED_RESOURCE_ONLY_V1'},

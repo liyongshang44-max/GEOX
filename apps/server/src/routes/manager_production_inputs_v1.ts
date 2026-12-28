@@ -23,8 +23,15 @@ const seedOriginal=z.object({name:label,media_type:z.enum(['application/pdf','im
 });
 const labelPreview=z.object({mode:z.literal('PREVIEW_SEED_LABEL'),original:seedOriginal.refine(x=>x.media_type==='image/png'||x.media_type==='image/jpeg')}).strict();
 const arable=z.object({area_ha:amount.max(1000000),boundary_sha256:hex,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION'])})}).strict();
-const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),lot_code:label.nullable(),label_version:label.nullable(),maturity_system:label.nullable(),maturity_value:label.nullable(),provenance,original:seedOriginal.nullable()}).strict().superRefine((v,c)=>{
+const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),lot_code:label.nullable(),label_version:label.nullable(),maturity_system:label.nullable(),maturity_value:label.nullable(),provenance:provenance.extend({source_date:day.nullable()}),original:seedOriginal.nullable()}).strict().superRefine((v,c)=>{
  if((v.original!==null)!==(v.provenance.source_kind==='RETAINED_ORIGINAL')||(v.maturity_system===null)!==(v.maturity_value===null))c.addIssue({code:z.ZodIssueCode.custom,message:'SEED_SOURCE_OR_MATURITY_MISMATCH'});
+ // Missing document date is admissible only for a real retained seed photograph.
+ // Actual receipt/retention time is the existing server-recorded occurred_at;
+ // never substitute it for the unknown date printed on the original.
+ if(v.provenance.source_date===null){
+  try{if(v.provenance.source_kind!=='RETAINED_ORIGINAL'||!v.original||!['image/jpeg','image/png'].includes(v.original.media_type))throw Error();validateSeedLabelImageV1(Buffer.from(v.original.base64,'base64'),v.original.media_type as 'image/jpeg'|'image/png');}
+  catch{c.addIssue({code:z.ZodIssueCode.custom,message:'UNDATED_SEED_PHOTO_ORIGINAL_REQUIRED'});}
+ }
 });
 const water=z.object({facility_ref:label.nullable(),water_source:label,flow_m3_per_h:amount.nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable(),covered_area_ha:amount.positive().nullable(),valid_from:day,valid_until:day,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION']),source_ref:label.refine(x=>x.length<=200)})}).strict().refine(x=>x.valid_from<=x.valid_until);
 const input=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),arable:arable.nullable(),seed:seed.nullable(),water:water.nullable(),long_term_archive_fact_id:id.nullable().optional()}).strict().superRefine((v,c)=>{
@@ -57,7 +64,7 @@ async function bind(c:PoolClient,a:ManagerAuthorityV1,s:string,write:boolean){
 }
 function validate(v:Input,b:Awaited<ReturnType<typeof bind>>){
  const today=new Date().toISOString().slice(0,10);
- for(const x of [v.arable,v.seed,v.water])need(!x||x.provenance.source_date<=today,'PRODUCTION_INPUT_SOURCE_DATE_INVALID',400);
+ for(const x of [v.arable,v.seed,v.water])need(!x||x.provenance.source_date===null||x.provenance.source_date<=today,'PRODUCTION_INPUT_SOURCE_DATE_INVALID',400);
  need(!v.seed||v.seed.crop_code===b.season.crop,'PRODUCTION_INPUT_CROP_MISMATCH',400);
  need(!v.arable||b.boundary&&v.arable.boundary_sha256===b.boundary.sha256,'PRODUCTION_INPUT_BOUNDARY_CHANGED');
  // A geometric estimate is not an authoritative upper bound on manager-reported arable area.

@@ -4,6 +4,9 @@
 import {createHash} from 'node:crypto';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
 import {validateCustomerScalarRuntimeConfigV1} from '../../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts';
+import {FAO56_2025_STANDARD_REFERENCE_PINS_V1,matchFAO56Rev1StandardReferenceV1} from '../../../apps/server/src/domain/agronomy/maize-irrigation-reference-v1.mjs';
+import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {resolveManagerObservedModelMaizeStageKcV1} from '../../../apps/server/src/domain/decision/manager_observed_model_maize_stage_kc_v1.ts';
 import {resolveManagerIrrigationStageKcV1} from '../../../apps/server/src/domain/decision/manager_raw_irrigation_composition_v1.ts';
 import {readCustomerScalarStateV1} from '../../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.ts';
 import {parseFixedDecimalV1,formatFixedDecimalV1} from '../../../apps/server/src/domain/soil_water/fixed_point_water_decimal_v1.ts';
@@ -28,7 +31,7 @@ const held=reason=>({status:'HOLD',reason,context:null,context_bytes:null,contex
 // verifies custody, active scope, revocation and authority in the callback;
 // passing a hash or I1 native publication privilege does not grant this right.
 // No generated admission or inferred stage when the source says TEST_STAGE.
-export function composeManagerI1AdmittedIrrigationContextV1({program,pair,source,scientific_admission:a,cropWaterUse,decision_cutoff:cutoff,assertScientificAdmission}={}){
+export function composeManagerI1AdmittedIrrigationContextV1({program,pair,source,scientific_admission:a,cropWaterUse,decision_cutoff:cutoff,assertScientificAdmission,assertDirectObservedEvidenceCurrent,assertDirectStandardReferenceCurrent}={}){
  try{
   const p=program?.payload,s=source?.body;
   if(program?.source!=='manager/field-program/v1'||p?.status!=='DRAFT'||p?.crop_code!=='CORN'||p.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE'||
@@ -96,17 +99,23 @@ export function composeManagerI1AdmittedIrrigationContextV1({program,pair,source
   // revalidated on the source read. It resolves the active Skill and current
   // retained seed identity; it is not itself a cultivar method or stage.
   const currentIdentity=cropWaterUse.identity,thermal=cropWaterUse.thermal??null,modeled=cropWaterUse.modeled??null;
-  const thermalInput=modeled?.input??thermal;
+  const direct=cropWaterUse.direct??null,thermalInput=modeled?.input??thermal;
   if(!currentIdentity||!same(currentIdentity.scope,identity,[...keys.slice(0,5),'program_id'])||
    currentIdentity.program_fact_id!==program.fact_id||currentIdentity.crop_code!==p.crop_code||
-   !text(currentIdentity.cultivar_id)||currentIdentity.cultivar_id!==thermalInput?.cultivar_id||
+   !text(currentIdentity.cultivar_id)||(!direct&&(currentIdentity.cultivar_id!==thermalInput?.cultivar_id||
    !text(currentIdentity.thermal_method_id)||currentIdentity.thermal_method_id!==p.crop_skill_snapshot?.thermal_method_id||
    currentIdentity.thermal_method_id!==thermalInput?.thermal_method_id||
    currentIdentity.season_start!==thermalInput?.season_start||currentIdentity.season_end!==thermalInput?.season_end||
-   (thermal&&(thermal.scope?.boundary_version!==body.boundary_version||thermal.scope?.boundary_sha256!==body.boundary_sha256)))
+   (thermal&&(thermal.scope?.boundary_version!==body.boundary_version||thermal.scope?.boundary_sha256!==body.boundary_sha256)))))
    return held('I1_IRRIGATION_RETAINED_CROP_WATER_USE_REQUIRED');
-  const stageResult=resolveManagerIrrigationStageKcV1({program,scope,asOf:H,until:horizonEnd,observedAt:H,
-   thermal,modeled,waterUse:cropWaterUse.waterUse});
+  let stageResult;
+  if(direct){
+   const {standardReference,...evidence}=direct;
+   if(thermal||modeled||semanticHashV1(currentIdentity)!==semanticHashV1(evidence.cropIdentity)||typeof assertDirectObservedEvidenceCurrent!=='function'||typeof assertDirectStandardReferenceCurrent!=='function'||assertDirectObservedEvidenceCurrent(evidence)!==true||assertDirectStandardReferenceCurrent(standardReference,cropWaterUse.waterUse)!==true)return held('I1_IRRIGATION_DIRECT_MODEL_SOURCE_NOT_CURRENT');
+   const current=()=>assertDirectObservedEvidenceCurrent(structuredClone(evidence))===true;
+   stageResult=resolveManagerObservedModelMaizeStageKcV1({program,scope,asOf:H,until:horizonEnd,...evidence,waterUse:cropWaterUse.waterUse,standardReference,assertSettledCurrent:x=>semanticHashV1(x)===semanticHashV1(evidence.settledSnapshot)&&current(),assertPhenotypeCurrent:x=>semanticHashV1(x)===semanticHashV1(evidence.phenotype)&&current(),assertCropIdentityCurrent:x=>semanticHashV1(x)===semanticHashV1(evidence.cropIdentity)&&current(),assertWaterUseCurrent:(u,k)=>assertDirectStandardReferenceCurrent(k,u)===true});
+   if(!stageResult||body.stageKc?.settled_source_snapshot_sha256!==stageResult.settled_source_snapshot_sha256||body.stageKc?.settled_stage_evidence_sha256!==stageResult.settled_stage_evidence_sha256||body.stageKc?.settled_stage_method_id!==stageResult.settled_stage_method_id||semanticHashV1(body.stageKc.modeledReference)!==semanticHashV1(stageResult.modeledReference))return held('I1_IRRIGATION_DIRECT_MODEL_SOURCE_PROJECTION_MISMATCH');
+  }else stageResult=resolveManagerIrrigationStageKcV1({program,scope,asOf:H,until:horizonEnd,observedAt:H,thermal,modeled,waterUse:cropWaterUse.waterUse});
   if(!stageResult||stageResult.kc.stage_code!==config.crop_stage_code||stageResult.kc.kc.toFixed(6)!==config.kc_decimal||
    stageResult.stageRef.ref!==config.crop_context_ref||stageResult.stageRef.hash!==claim.stage_projection_hash||
    stageResult.kcRef.hash!==claim.kc_projection_hash)
@@ -114,6 +123,9 @@ export function composeManagerI1AdmittedIrrigationContextV1({program,pair,source
   const tawUnits=decimal(c.math_config.field_capacity_storage_mm)-decimal(c.math_config.wilting_point_storage_mm);
   const taw=number(tawUnits),depth=number(decimal(c.math_config.root_zone_depth_mm))/10,kc=number(decimal(config.kc_decimal));
   if(!(taw>0&&taw<=3000&&depth>=.1&&depth<=300&&kc>=.01&&kc<=2))return held('I1_IRRIGATION_ROOT_ZONE_NOT_COMPARABLE');
+  const revised=direct&&matchFAO56Rev1StandardReferenceV1(direct.standardReference);
+  if(revised&&(depth<60||depth>150))return held('I1_IRRIGATION_FAO56_2025_MODEL_ROOT_DEPTH_OUTSIDE_REFERENCE');
+  const irrigation_reference_profile=revised?{...FAO56_2025_STANDARD_REFERENCE_PINS_V1,standard_reference_sha256:direct.standardReference.content_sha256}:null;
   const sourceRef=ref(source.fact_id,content_sha256),stateRef=ref(sr.object_ref,sr.object_hash),forecastRef=ref(fr.object_ref,fr.object_hash);
   const days=[];
   let total=0n;
@@ -141,12 +153,12 @@ export function composeManagerI1AdmittedIrrigationContextV1({program,pair,source
   }
   if(days.length<1)return held('I1_IRRIGATION_NO_COMPLETE_FUTURE_DAY');
   const context={scope,program_fact_id:program.fact_id,science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',
-   evidence_kind:'MCFT_AUTHORIZED_TEST_ONLY',state_ref:stateRef,forecast_ref:forecastRef,hydraulic_support_ref:sourceRef,
+   evidence_kind:'MCFT_AUTHORIZED_TEST_ONLY',...(irrigation_reference_profile?{irrigation_reference_profile}:{}),state_ref:stateRef,forecast_ref:forecastRef,hydraulic_support_ref:sourceRef,
    issued_at:approval.admitted_at,valid_until:horizonEnd,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',
    capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:taw,root_depth_cm:depth,daily_points:days,
    native_source:{semantics:'RETAINED_I1_SOURCE_AND_INDEPENDENT_SIMULATED_SCIENCE_ADMISSION_NOT_AGRONOMIC_QUALIFICATION',
     source:sourceRef,science_admission_ref:approval.approval_ref,science_admission_sha256:admissionHash,source_approval_ref:body.source_approval_ref,
-    config_hash:c.config_hash,crop_stage_source_ref:config.crop_context_ref,crop_water_use_sha256:approval.crop_water_use_sha256,stage_projection_hash:stageResult.stageRef.hash,kc_projection_hash:stageResult.kcRef.hash,forcing_hash:f.forcing_hash,forecast_hash}};
+    ...(irrigation_reference_profile?{reviewed_reference_version:irrigation_reference_profile.source_version,reviewed_reference_original_sha256:irrigation_reference_profile.source_original_sha256,direct_standard_reference_sha256:irrigation_reference_profile.standard_reference_sha256,reviewed_reference_profile_sha256:digest(irrigation_reference_profile)}:{}),config_hash:c.config_hash,crop_stage_source_ref:config.crop_context_ref,crop_water_use_sha256:approval.crop_water_use_sha256,stage_projection_hash:stageResult.stageRef.hash,kc_projection_hash:stageResult.kcRef.hash,forcing_hash:f.forcing_hash,forecast_hash}};
   if(assertScientificAdmission(a,source,program,pair,cropWaterUse)!==true)return held('I1_IRRIGATION_SCIENTIFIC_ADMISSION_NOT_CURRENT');
   const bytes=Buffer.from(JSON.stringify(context)),context_sha256=createHash('sha256').update(bytes).digest('hex');
   return {status:'COMPOSED_REFERENCE_CONTEXT_TEST_ONLY',reason:null,context,context_bytes:bytes,context_sha256,

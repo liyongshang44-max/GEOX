@@ -39,3 +39,16 @@ test('foreign/missing/expired legal source and field domain, seed lot support, d
  for(const r of [run({region:'CA-XX'}),run({source_manifest_sha256:'a'.repeat(64)}),run({ordinary_conditions:false}),run({target_established_plants_per_acre:30000}),run({valid_until:stamp}),run({cultivar_name:'foreign'}),run({}, {field_emergence_fraction:null}),run({}, {lot_code:'foreign'}),run({}, {valid_until:stamp})])assert.equal(r.status,'NOT_EVALUATED');
  for(const r of [run({}, {},{temperature_support_depth_cm:4.445}),run({}, {},{modeled_day:'2027-06-10'}),run({}, {},{model_calendar_sha256:h('foreign')}),run({}, {},{soil_temperature_c:9}),run({}, {},{seedbed_fine:null}),run({}, {},{raw_temperature_depth_observations:null})])assert.equal(r.sowing_readiness,'WAIT_OR_CHECK');
 });
+
+test('fresh whole-seed version signs original exact seed count and current retained lot/label; old source replay unmodified',()=>{
+ const old=run(),newResult=run({whole_seed_requirement_version:'WHOLE_SEED_REQUIREMENT_V1'});
+ assert.equal(old.whole_seed_requirement_reference,undefined);
+ assert.equal(old.result_sha256,'4aa26daa81e995f6ab89c2b51eb175bf40ca063d8dd2e49c507fa04a3ca4efd1'); // actual pre-marker D49 evaluator replay
+ assert.equal(newResult.seed_requirements.seeds,old.seed_requirements.seeds);
+ assert.deepEqual(newResult.measure,old.measure);
+ assert.deepEqual(newResult.whole_seed_requirement_reference,{semantics:'WHOLE_SEED_REQUIREMENT_CEIL_ONCE_REFERENCE_NOT_ACTUAL',quantity_unit:'SEEDS',seed_fact_id:'retained-label',seed_label_sha256:labelHash,lot_code:seed.lot_code,seed_quality_ref:{fact_id:'lot',content_sha256:fact('lot',qualityBody).content_sha256}});
+ const {result_sha256,...body}=newResult;assert.equal(h(body),result_sha256);
+ assert.notEqual(result_sha256,old.result_sha256);
+ assert.equal(run({whole_seed_requirement_version:'UNKNOWN'}).status,'NOT_EVALUATED');
+ assert.equal(run({whole_seed_requirement_version:'WHOLE_SEED_REQUIREMENT_V1'},{lot_code:'foreign'}).whole_seed_requirement_reference,undefined);
+});

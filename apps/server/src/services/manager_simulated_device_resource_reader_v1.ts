@@ -113,7 +113,7 @@ export function createManagerSimulatedDeviceResourceReaderV1({db,bindings,now_ms
 // resource and work window. A device cannot create a grant by advertising a
 // skill or sending a raw value. No production/control capability is inferred.
 export const SIMULATED_RESOURCE_READ_CAPABILITY_V1='SIMULATED_RESOURCE_READ_V1';
-type Role='SEED_STOCK'|'N_STOCK'|'WATER_RESERVOIR';
+type Role='SEED_STOCK'|'N_STOCK'|'P_STOCK'|'WATER_RESERVOIR';
 type RolePolicy={resource_ref:string;max_age_ms:number;windows?:Window[];duration_ms?:number};
 export type SimulatedResourceDiscoveryAdmissionV1={
  scope:Scope;program_fact_id:string;source:string;valid_until_ms:number;
@@ -132,6 +132,7 @@ type ResourceSchema=Pick<SimulatedDeviceResourceBindingV1,'quantity'|'flow'|'cap
 const schemas:Record<Role,ResourceSchema>={
  SEED_STOCK:{quantity:{metric:'stock_quantity',unit:'seed',quantity_unit:'SEEDS'},candidates:['SOWING_REFERENCE']},
  N_STOCK:{quantity:{metric:'stock_quantity',unit:'kg',quantity_unit:'KG_PRODUCT'},candidates:['N_BASE_REFERENCE','N_TOP_REFERENCE']},
+ P_STOCK:{quantity:{metric:'stock_quantity',unit:'kg',quantity_unit:'KG_PRODUCT'},candidates:['P_BASE_REFERENCE']},
  WATER_RESERVOIR:{quantity:{metric:'tank_volume',unit:'m3',quantity_unit:'M3_GROSS'},flow:{metric:'pump_flow',unit:'m3/h'},capability:{metric:'pump_ready',unit:'bool'},candidates:['IRRIGATION_REVIEW']},
 };
 const timestamp=(x:unknown)=>x instanceof Date?x.getTime():typeof x==='string'?Date.parse(x):NaN;
@@ -151,12 +152,19 @@ function resourceRole(p:any):Role|null{
 // calibration, scientific qualification, equipment dispatch or resource grant.
 export const SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1='SIMULATED_REVIEW_SOURCE_READ_V1';
 export const SIMULATED_REVIEW_SOURCE_ROLES_V1={
+ // Independent direct modeled field phenotype observations for irrigation
+ // applicability. Never infer growth stage, Kc, actual field conditions or
+ // dispatch authority from this read-only DEVICE role.
+ IRRIGATION_PHENOLOGY:[['sample_count','count','模拟样本数量'],['silks_visible_outside_husk_count','count','模拟可见花丝株数'],['tassels_fully_emerged_count','count','模拟雄穗完全抽出株数'],['dent_count','count','模拟凹粒株数'],['black_layer_count','count','模拟黑层株数'],['senescent_leaf_count','count','模拟衰老叶片数量'],['row_leaf_intermingling_observed','bool','模拟行间叶片交叠观察'],['near_complete_soil_shading_observed','bool','模拟近完全土面遮阴观察'],['green_canopy_active','bool','模拟绿色冠层活性'],['harvest_or_termination_observed','bool','模拟收获或终止观察']],
  N_TOP_STAGE:[['leaf_collar_count','count','模拟叶领计数'],['exceptionally_cold_wet_spring','bool','模拟冷湿春季'],['low_mineralization_concern','bool','模拟矿化条件']],
  N_TOP_SAMPLE:[['sample_nmin','kg_N/ha','模拟土样Nmin'],['sample_depth_top','cm','模拟取样上界'],['sample_depth_bottom','cm','模拟取样下界'],['sample_row_distance','cm','模拟距作物行']],
  N_TOP_ACCESS:[['n_top_trafficable','bool','模拟田面通行']],
  N_TOP_WEATHER:[['n_top_weather_access','bool','模拟追肥天气条件'],['n_top_window_start','epoch_ms','模拟窗口起点'],['n_top_window_end','epoch_ms','模拟窗口终点']],
  HARVEST_KERNEL:[['preharvest_kernel_moisture','percent','模拟收获前籽粒水分'],['preharvest_kernel_uncertainty','percentage_point','模拟测量不确定度'],['preharvest_kernel_sample_id','id','模拟样本标识']],
  HARVEST_PHENOLOGY:[['preharvest_black_layer','bool','模拟黑层观察']],
+ // Manitoba A independently observes physiological maturity cause.
+ // The established B role above remains exactly one black-layer metric.
+ HARVEST_PHENOLOGY_A:[['preharvest_black_layer','bool','模拟黑层观察'],['preharvest_no_premature_frost','bool','模拟无提前霜冻观察'],['preharvest_no_premature_disease','bool','模拟无提前病害观察'],['preharvest_no_premature_death','bool','模拟无提前死亡观察']],
  HARVEST_ACCESS:[['harvest_field_trafficable','bool','模拟收获田面通行']],
  HARVEST_WEATHER:[['harvest_weather_access','bool','模拟收获天气条件'],['harvest_weather_start','ISO_INSTANT','模拟天气窗口起点'],['harvest_weather_end','ISO_INSTANT','模拟天气窗口终点']],
  HARVEST_EQUIPMENT:[['harvest_combine_ready','bool','模拟玉米收获机可用'],['harvest_combine_start','ISO_INSTANT','模拟设备窗口起点'],['harvest_combine_end','ISO_INSTANT','模拟设备窗口终点']],
@@ -176,6 +184,21 @@ function reviewRole(p:any):ReviewRole|null{
   Array.isArray(p.capabilities)&&p.capabilities.length===1&&p.capabilities[0]===SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1&&
   d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===2&&d.adapter==='DEVICE_SIMULATOR_V1'&&typeof d.role==='string'&&Object.hasOwn(SIMULATED_REVIEW_SOURCE_ROLES_V1,d.role)?d.role as ReviewRole:null;
 }
+// Mechanical-model placement capability is separate from stock and from
+// scientific method qualification. No other device role can inherit it.
+export const SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1='SIMULATED_BAND_APPLICATION_READ_V1';
+const bandDescriptors={
+ SPRING_BANDED_MODEL:[['placement_mode','id','模拟春季条施模式'],['band_depth','cm','模拟条施深度'],['band_width','cm','模拟条带宽度'],['band_spacing','cm','模拟条带间距'],['application_throughput','kg/h','模拟施肥吞吐'],['application_duration','ms','模拟设备时窗']],
+ SIDE_BANDED_MODEL:[['placement_mode','id','模拟种行侧条施模式'],['band_depth','cm','模拟侧条带深度'],['band_width','cm','模拟条带宽度'],['band_spacing','cm','模拟条带间距'],['seed_row_side_offset','cm','模拟相对种行侧距'],['seed_path_ref','id','独立模拟种行证据'],['seed_path_sha256','sha256','独立模拟种行证据摘要'],['application_throughput','kg/h','模拟施肥吞吐'],['application_duration','ms','模拟设备时窗']]
+} as const;
+type BandRole=keyof typeof bandDescriptors;
+function bandRole(p:any):BandRole|null{
+ const d=p?.binding_conditions?.simulated_band_application_read_v1;
+ return p?.category==='DEVICE'&&p.status==='ACTIVE'&&p.enabled===true&&p.scope_type==='TENANT'&&p.rollout_mode==='DIRECT'&&p.trigger_stage==='before_recommendation'&&
+  Array.isArray(p.capabilities)&&p.capabilities.length===1&&p.capabilities[0]===SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1&&
+  d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===2&&d.adapter==='DEVICE_SIMULATOR_V1'&&typeof d.placement==='string'&&Object.hasOwn(bandDescriptors,d.placement)?d.placement as BandRole:null;
+}
+export const readCurrentSimulatedBandApplicationCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false,false,true);
 // Narrow native connection descriptor for explicit simulator-only stock
 // templates, using the same current DEVICE Skill role as the resource reader.
 export const readCurrentSimulatedStockCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false);
@@ -184,7 +207,7 @@ export const readCurrentSimulatedReviewCapabilityV1=(db:Database,scope:Pick<Scop
 // the independently bound water resource DEVICE Skill is additionally required
 // for a grouped role assignment. No type or stock role is synthesized.
 export const readCurrentSimulatedWaterCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false,true);
-async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean,water=false){
+async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean,water=false,band=false){
  if(!id(device)||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
  const regs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
  AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
@@ -194,24 +217,25 @@ async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope
  return projectCurrentSimulatedRoleCapabilityV1(device,now,review,water,regs.rows,bindings.rows,async(skill,version)=>{const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
     AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
     AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,version}'=$5 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill,version]);
-  return defs.rows;});
+  return defs.rows;},band);
 }
-async function projectCurrentSimulatedRoleCapabilityV1(device:string,now:number,review:boolean,water:boolean,regRows:any[],bindingRows:any[],readDefs:(skill:string,version:string)=>Promise<any[]>){
+async function projectCurrentSimulatedRoleCapabilityV1(device:string,now:number,review:boolean,water:boolean,regRows:any[],bindingRows:any[],readDefs:(skill:string,version:string)=>Promise<any[]>,band=false){
  const regs={rows:regRows},bindings={rows:bindingRows};
  const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=water&&template==='flow_meter'?'WATER_RESERVOIR':t?.simulated_resource_role;
  if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||(review?t?.simulated_review_source!==true:!role||!Object.hasOwn(schemas,role))||timestamp(r.occurred_at)>now)return null;
  if(bindings.rows.length>512)return null;
- const matches:{role:Role|ReviewRole;skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string;since:number}[]=[];
+ const matches:{role:Role|ReviewRole|BandRole;skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string;since:number}[]=[];
  for(const skill of new Set(bindings.rows.map(x=>x.record_json?.payload?.skill_id).filter(id))){
   const b=latestUnique(bindings.rows.filter(x=>x.record_json?.payload?.skill_id===skill)),p=b?.record_json?.payload;
   if(!b||!id(p?.version)||p.status!=='ACTIVE'||p.category!=='DEVICE'||p.rollout_mode!=='DIRECT'||p.trigger_stage!=='before_recommendation')continue;
   const defs={rows:await readDefs(skill,p.version)};
-  const d=latestUnique(defs.rows),actual=review?reviewRole(d?.record_json?.payload):resourceRole(d?.record_json?.payload);
+  const d=latestUnique(defs.rows),actual=band?bandRole(d?.record_json?.payload):review?reviewRole(d?.record_json?.payload):resourceRole(d?.record_json?.payload);
   if(actual&&d)matches.push({role:actual,skill_id:skill,version:p.version,binding_fact_id:b.fact_id,definition_fact_id:d.fact_id,since:Math.max(timestamp(b.occurred_at),timestamp(d.occurred_at),timestamp(r.occurred_at))});
  }
- if(matches.length!==1||(!review&&matches[0].role!==role)||!ms(matches[0].since)||matches[0].since>now)return null;
- const m=matches[0],descriptors:readonly (readonly [string,string,string])[]=review?SIMULATED_REVIEW_SOURCE_ROLES_V1[m.role as ReviewRole]:[];
- const metrics:{metric:string;unit:string;label:string;group:string}[]=review?descriptors.map(([metric,unit,label])=>({metric,unit,label,group:'other'})):
+ const expectedBand=role==='N_STOCK'?'SPRING_BANDED_MODEL':role==='P_STOCK'?'SIDE_BANDED_MODEL':null;
+ if(matches.length!==1||(band?matches[0].role!==expectedBand:!review&&matches[0].role!==role)||!ms(matches[0].since)||matches[0].since>now)return null;
+ const m=matches[0],descriptors:readonly (readonly [string,string,string])[]=band?bandDescriptors[m.role as BandRole]:review?SIMULATED_REVIEW_SOURCE_ROLES_V1[m.role as ReviewRole]:[];
+ const metrics:{metric:string;unit:string;label:string;group:string}[]=review||band?descriptors.map(([metric,unit,label])=>({metric,unit,label,group:'other'})):
   [{metric:schemas[role!].quantity.metric,label:role==='SEED_STOCK'?'可用模拟种子':role==='WATER_RESERVOIR'?'可用模拟蓄水':'可用模拟肥料',unit:schemas[role!].quantity.unit,group:'other'}];
  if(water)metrics.push({metric:'pump_flow',unit:'m3/h',label:'模拟泵流量',group:'water'},{metric:'pump_ready',unit:'bool',label:'模拟泵可用',group:'water'});
  return {device_id:device,template_code:template,registration_fact_id:r.fact_id,admitted_since_ms:m.since,role:m.role,

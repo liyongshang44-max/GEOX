@@ -1,12 +1,12 @@
 import type {VerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
 import type {materializeAutonomousReferenceDraftRevisionV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
-import {validEngineeringWorkQualificationV1,validModeledHarvestQualificationV1,validModeledHarvestExhaustionV1,type AutonomousSeasonPlanReviewV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {validEngineeringWorkQualificationV1,validModeledHarvestQualificationV1,validModeledHarvestExhaustionV1,validHarvestExhaustionResourceIdentityV1,type AutonomousSeasonPlanReviewV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import type {ManagerWeatherTraceV1} from '../domain/decision/manager_decision_time_basis_v1.js';
 // TEST_ONLY background reference coordinator. It consumes the original
 // authorized plan read projection; it is NOT an agronomic calculator,
 // credential issuer, task dispatcher, or real execution / accounting writer.
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;program_id:string};
-export type GenericHarvestReferenceModeV1={approval_ref:string;world_ref:string;max_total_kg:number;irrigation_also_admitted:boolean};
+export type GenericHarvestReferenceModeV1={approval_ref:string;world_ref:string;max_total_kg:number;irrigation_also_admitted:boolean;other_work_also_admitted?:true};
 type Window={scope:Scope;approval_ref:string;generic_harvest_reference?:GenericHarvestReferenceModeV1;valid_until_ms:number;interval_ms:number;test_only:true;production_hold:true;reference_only?:true;continuous_reference?:true;manual_work_request?:true};
 export type AutonomousEnvironmentReferenceV1={status:'RETAINED_WEATHER_REFERENCE';trace:ManagerWeatherTraceV1;action_authority:false}|{status:'WEATHER_REFERENCE_UNAVAILABLE';trace:null;action_authority:false};
 export const unavailableAutonomousEnvironmentV1=():AutonomousEnvironmentReferenceV1=>({status:'WEATHER_REFERENCE_UNAVAILABLE',trace:null,action_authority:false});
@@ -72,7 +72,7 @@ export function projectManagerGenericHarvestReferenceV1(scope:Scope,program:stri
  if(!sameScope(plan.scope,scope)||plan.program_fact_id!==program||plan.test_only!==true||plan.production_hold!==true||plan.physical_execution!==false||plan.action_authority!==false||!Array.isArray(plan.lines))throw Error('AUTONOMOUS_SCOPE_INVALID');
  const rows=plan.lines.filter(l=>l.candidate_id==='TEST_ONLY_HARVEST_WORK'),l=rows[0],q=l?.engineering_qualification,w=l?.proposed_window;
  const exhausted=plan.harvest_exhaustion;
- if(rows.length===1&&validModeledHarvestExhaustionV1(exhausted,scope,program,now)&&exhausted.consent_ref===consentRef&&exhausted.model_work_approval_ref===admission.approval_ref&&exhausted.world_ref===admission.world_ref&&exhausted.valid_until_ms<=until&&exhausted.resource_source_ref===plan.resource_source_ref&&plan.resource_status==='SIMULATED_RESOURCE_REFERENCE_CURRENT'&&l.status==='NO_WORK_NEEDED'&&l.required_quantity===0&&l.resource_available_quantity===0&&!q&&w===null)
+ if(rows.length===1&&validModeledHarvestExhaustionV1(exhausted,scope,program,now)&&exhausted.consent_ref===consentRef&&exhausted.model_work_approval_ref===admission.approval_ref&&exhausted.world_ref===admission.world_ref&&exhausted.valid_until_ms<=until&&validHarvestExhaustionResourceIdentityV1(plan,exhausted)&&plan.resource_status==='SIMULATED_RESOURCE_REFERENCE_CURRENT'&&l.status==='NO_WORK_NEEDED'&&l.required_quantity===0&&l.resource_available_quantity===0&&!q&&w===null)
   return {state:'WAIT',reason:'HARVEST_MODEL_STOCK_EXHAUSTED_RECHECK_ROUTE',candidate_ids:[],source_event_ref:exhausted.source_event_ref};
  if(rows.length!==1||plan.settled_candidate_ids?.includes('TEST_ONLY_HARVEST_WORK')||!q||!validModeledHarvestQualificationV1(q)||!validEngineeringWorkQualificationV1(q,scope,program,now)||q.model_work_approval_ref!==admission.approval_ref||q.harvest_world_ref!==admission.world_ref||q.quantity>admission.max_total_kg||q.valid_until_ms>until||!id(q.source_event_ref)||!id(plan.resource_source_ref)||plan.resource_status!=='SIMULATED_RESOURCE_REFERENCE_CURRENT'||l.status!=='CONDITIONAL_SCHEDULE_REFERENCE'||l.action_authority!==false||l.measure.kind!=='HARVEST_SIMULATION'||l.quantity_unit!=='KG_HARVEST_CAPACITY'||l.required_quantity!==q.quantity||l.science_window_ref!==q.contract_sha256||typeof l.resource_available_quantity!=='number'||l.resource_available_quantity<q.quantity||l.shortfall_quantity!==0||!id(l.resource_ref)||!w||w.start_ms<q.window.start_ms||w.end_ms>q.window.end_ms||w.start_ms>=w.end_ms)return wait('HARVEST_MODEL_CURRENT_WINDOW_OR_RESOURCE_NOT_ESTABLISHED');
  if(now<w.start_ms||now>=w.end_ms)return wait('HARVEST_MODEL_CURRENT_WINDOW_OR_RESOURCE_NOT_ESTABLISHED');
@@ -108,7 +108,7 @@ export function projectManagerContinuousReferenceDecisionV1(x:Snapshot,plan:Auto
 }
 export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports){
  const start=ports.clock();
- if(window.generic_harvest_reference!==undefined&&(window.reference_only===true||window.continuous_reference===true||!id(window.generic_harvest_reference.approval_ref)||window.generic_harvest_reference.approval_ref===window.approval_ref||!id(window.generic_harvest_reference.world_ref)||!positive(window.generic_harvest_reference.max_total_kg)||!Number.isSafeInteger(window.generic_harvest_reference.max_total_kg)||typeof window.generic_harvest_reference.irrigation_also_admitted!=='boolean')||window.manual_work_request!==undefined&&(window.manual_work_request!==true||window.reference_only!==true||window.continuous_reference!==true)||window.continuous_reference!==undefined&&(window.continuous_reference!==true||window.reference_only!==true)||window.test_only!==true||window.production_hold!==true||!validScope(window.scope)||!id(window.approval_ref)||!Number.isSafeInteger(start)||
+ if(window.generic_harvest_reference!==undefined&&(window.reference_only===true||window.continuous_reference===true||!id(window.generic_harvest_reference.approval_ref)||window.generic_harvest_reference.approval_ref===window.approval_ref||!id(window.generic_harvest_reference.world_ref)||!positive(window.generic_harvest_reference.max_total_kg)||!Number.isSafeInteger(window.generic_harvest_reference.max_total_kg)||typeof window.generic_harvest_reference.irrigation_also_admitted!=='boolean'||window.generic_harvest_reference.other_work_also_admitted!==undefined&&window.generic_harvest_reference.other_work_also_admitted!==true)||window.manual_work_request!==undefined&&(window.manual_work_request!==true||window.reference_only!==true||window.continuous_reference!==true)||window.continuous_reference!==undefined&&(window.continuous_reference!==true||window.reference_only!==true)||window.test_only!==true||window.production_hold!==true||!validScope(window.scope)||!id(window.approval_ref)||!Number.isSafeInteger(start)||
   !Number.isSafeInteger(window.valid_until_ms)||window.valid_until_ms<=start||window.valid_until_ms-start>24*3600000||
   !Number.isSafeInteger(window.interval_ms)||window.interval_ms<1000||window.interval_ms>3600000)
   throw Error('AUTONOMOUS_TEST_WINDOW_INVALID');
@@ -138,7 +138,7 @@ export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports
       // Preserve the independent irrigation signal for existing combined
       // same-event conflict handling. Harvest-only never inherits a water
       // reason or an unrelated queued source event.
-      if(!w.generic_harvest_reference.irrigation_also_admitted||p.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED'&&h.state==='REVIEW_REQUIRED'){
+      if(!w.generic_harvest_reference.irrigation_also_admitted&&!w.generic_harvest_reference.other_work_also_admitted||p.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED'&&(h.state==='REVIEW_REQUIRED'||h.reason==='HARVEST_MODEL_STOCK_EXHAUSTED_RECHECK_ROUTE'&&(!w.generic_harvest_reference.other_work_also_admitted||plan_review?.lines.every(l=>l.status==='NO_WORK_NEEDED')))){
        p={state:h.state,reason:h.reason,candidate_ids:h.candidate_ids};typedSourceRef=h.source_event_ref;
       }
      }

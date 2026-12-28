@@ -8,13 +8,13 @@ import {isDeepStrictEqual} from 'node:util';
 import {registerDevicesV1PrimaryRoutes} from '../../../apps/server/src/routes/devices_v1.ts';
 import {resolveCurrentDeviceObservationCapabilitiesV1} from '../../../apps/server/src/routes/manager_local_device_observations_v1.ts';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../../../apps/server/src/domain/skill_registry/facts.ts';
-import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedReviewCapabilityV1,readCurrentSimulatedReviewCapabilitiesV1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1}  from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
+import {SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1,SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedReviewCapabilityV1,readCurrentSimulatedReviewCapabilitiesV1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_ROLES_V1}  from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
 import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
-import {validAutonomousClosedHourCycleProofV1,nextGenericAutonomousClosedHourCycleV1,genericModeledDailyDepthV1} from '../../../apps/server/src/services/manager_autonomous_virtual_irrigation_v1.ts';
+import {validAutonomousClosedHourCycleProofV1,validGenericSowingEffectRefV1,nextGenericAutonomousClosedHourCycleV1,genericModeledDailyDepthV1} from '../../../apps/server/src/services/manager_autonomous_virtual_irrigation_v1.ts';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
-import {createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1,validGenericModeledHarvestPolicyV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+import {createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1,validProductGenericSowingWorkLimitsV1,validGenericModeledHarvestPolicyV1,validGenericCapabilitySetPolicyV1,validGenericModeledIrrigationPolicyV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 const keys=['tenant_id','project_id','group_id','field_id'];
 const did=x=>typeof x==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(x);
 const validId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
@@ -26,6 +26,37 @@ const number=x=>typeof x==='number'&&Number.isFinite(x);
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const scopeMatches=(a,b)=>keys.every(k=>validId(a?.[k])&&a[k]===b?.[k]);
 const must=(x,code)=>{if(!x)throw Error(code);};
+// One existing native manager connection proposal can consume an exact
+// common owner-approved read-only union of independently verified provider
+// partitions. This is NOT an installer, work permission or new grant
+// authority. Callers must supply the current trusted owner/source readers;
+// manager JSON cannot supply either callback. Existing native route repeats
+// role/registration/credential/Skill proof and the one atomic binding.
+export function composeManagerLocalDeviceConnectionGrantV1({readCommonGrant,readPartGrants,clock=Date.now}){
+ if(process.env.NODE_ENV==='production'||typeof readCommonGrant!=='function'||!Array.isArray(readPartGrants)||!readPartGrants.length||readPartGrants.length>32||readPartGrants.some(x=>typeof x!=='function')||typeof clock!=='function')return ()=>null;
+ const roles=Object.freeze({SEED_STOCK:'simulated_seed_drill',N_STOCK:'simulated_fertilizer_applicator',P_STOCK:'simulated_phosphorus_applicator',WATER_RESERVOIR:'flow_meter',SEEDBED_PROBE:'soil_probe',ROOTZONE_PROBE:'soil_probe',WEATHER_STATION:'ambient_node'});
+ const normalize=g=>{
+  const now=clock(),until=Date.parse(g?.valid_until);
+  if(!g||!scopeMatches(g,g)||g.status!=='ACTIVE'||g.mode!=='TEST_ONLY'||!validId(g.actor_id)||!did(g.approval_ref)||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)||until<=now||new Date(until).toISOString()!==g.valid_until||!Array.isArray(g.device_ids)||!g.device_ids.length||g.device_ids.length>32||!g.device_ids.every(did)||new Set(g.device_ids).size!==g.device_ids.length||!g.device_roles||Object.keys(g.device_roles).length!==g.device_ids.length)return null;
+  const seen=new Set(),assignments={};
+  for(const device of g.device_ids){const x=g.device_roles[device];if(!x||Object.keys(x).length!==4||!validId(x.role)||!did(x.installation_actor_id)||!did(x.installation_approval_ref)||seen.has(x.role))return null;
+   const template=Object.hasOwn(roles,x.role)?roles[x.role]:Object.hasOwn(SIMULATED_REVIEW_SOURCE_ROLES_V1,x.role)?'simulated_review_source':null;
+   if(!template||x.template_code!==template)return null;seen.add(x.role);assignments[device]={role:x.role,template_code:x.template_code,installation_actor_id:x.installation_actor_id,installation_approval_ref:x.installation_approval_ref};
+  }
+  return {...Object.fromEntries(keys.map(k=>[k,g[k]])),actor_id:g.actor_id,approval_ref:g.approval_ref,status:'ACTIVE',mode:'TEST_ONLY',valid_until:g.valid_until,device_ids:[...g.device_ids].sort(),device_roles:assignments};
+ };
+ return ()=>{try{
+  const common=normalize(readCommonGrant());if(!common)return null;
+  const parts=readPartGrants.map(read=>normalize(read()));if(parts.some(x=>!x))return null;
+  const ids=[],rolesSeen=new Set();let until=Date.parse(common.valid_until);
+  for(const part of parts){if(!scopeMatches(part,common)||part.actor_id!==common.actor_id||part.approval_ref!==common.approval_ref)return null;
+   until=Math.min(until,Date.parse(part.valid_until));
+   for(const id of part.device_ids){const x=part.device_roles[id];if(ids.includes(id)||rolesSeen.has(x.role)||!isDeepStrictEqual(x,common.device_roles[id]))return null;ids.push(id);rolesSeen.add(x.role);}
+  }
+  if(!isDeepStrictEqual(ids.sort(),common.device_ids)||until<=clock()||!isDeepStrictEqual(normalize(readCommonGrant()),common)||readPartGrants.some((read,i)=>!isDeepStrictEqual(normalize(read()),parts[i])))return null;
+  return {...common,valid_until:new Date(until).toISOString()};
+ }catch{return null;}};
+}
 const docFields=['purpose','status','approval_ref','installation_approval_ref','resource_approval_ref','work_approval_ref','soil_probe_id','reservoir_id','reservoir_capacity_m3','initial_water_m3','pump_flow_m3_h','pump_ready','facility_ref','valve_id','max_area_m2','max_depth_mm','efficiency','water_price_currency','water_price_per_m3','price_ref','max_age_ms'];
 const efficiencyFields=['efficiency_approval_ref','efficiency_source_ref','efficiency_issued_at','efficiency_valid_until'];
 const reviewDeviceRoles={n_top_stage_id:'N_TOP_STAGE',n_top_sample_id:'N_TOP_SAMPLE',n_top_access_id:'N_TOP_ACCESS',n_top_weather_id:'N_TOP_WEATHER',harvest_kernel_id:'HARVEST_KERNEL',harvest_phenology_id:'HARVEST_PHENOLOGY',harvest_access_id:'HARVEST_ACCESS',harvest_weather_id:'HARVEST_WEATHER',harvest_equipment_id:'HARVEST_EQUIPMENT'};
@@ -33,6 +64,69 @@ const harvestReviewDeviceRoles=Object.freeze({
  ...Object.fromEntries(Object.entries(reviewDeviceRoles).filter(([k])=>k.startsWith('harvest_'))),
  harvest_risk_id:'HARVEST_RISK',harvest_calibration_id:'HARVEST_CALIBRATION',harvest_transport_id:'HARVEST_TRANSPORT',harvest_reception_id:'HARVEST_RECEPTION',harvest_drying_id:'HARVEST_DRYING',harvest_storage_id:'HARVEST_STORAGE'
 });
+// Shared installation is separately approved, not an alternative
+// execution consent. Each provider proves its own original source and exact
+// installed role partition. A common owner can authorize a read-only subset
+// when other scientific sources are unresolved; missing roles never grant
+// their operation. This envelope is consumed only from trusted host code.
+const commonRoleKinds=Object.freeze({
+ SOWING:['SEED_STOCK'],SPRING_BAND_N:['N_STOCK'],P_SIDE_BAND_SYNC:['P_STOCK'],
+ IRRIGATION:['ROOTZONE_PROBE','WEATHER_STATION','WATER_RESERVOIR'],IRRIGATION_PHENOLOGY:['IRRIGATION_PHENOLOGY'],
+ HARVEST:Object.values(harvestReviewDeviceRoles),HARVEST_A:Object.values(harvestReviewDeviceRoles).map(role=>role==='HARVEST_PHENOLOGY'?'HARVEST_PHENOLOGY_A':role)
+});
+const exactFields=(v,ks)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
+export function validManagerLocalCommonInstallationAdmissionV1(a,now=Date.now()){
+ try{
+  const c=a?.common_device_installation,w=a?.modeled_work,d=a?.sowing_devices,until=Date.parse(a?.expires_at),flags={status:'ACTIVE',mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,action_authority:false};
+  if(!a||a.mode!=='TEST_ONLY'||a.status!=='ACTIVE'||a.reference_only!==false||a.isolated_database!==true||a.external_sources_disabled!==true||a.production_hold!==true||a.physical_execution!==false||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)||until<=now||
+   !w?.generic_capability_set_approval_ref||!validGenericCapabilitySetPolicyV1(w)||!validGenericModeledIrrigationPolicyV1(w)||!validGenericModeledHarvestPolicyV1(w)||
+   !exactFields(c,['schema','scope','actor_id','owner_ref','capability_set_approval_ref','connection_approval_ref','installation_approval_ref','resource_approval_ref','valid_until_ms','partitions','content_sha256',...Object.keys(flags)])||
+   c.schema!=='geox.local-owner-common-native-device-installation.v1'||!Object.entries(flags).every(([k,v])=>c[k]===v)||!exactFields(c.scope,keys)||!scopeMatches(c.scope,c.scope)||!validId(c.actor_id)||c.owner_ref!==a.approval_ref||c.capability_set_approval_ref!==w.generic_capability_set_approval_ref||!Number.isSafeInteger(c.valid_until_ms)||c.valid_until_ms<=now||c.valid_until_ms>until||
+   !d||d.approval_ref!==c.connection_approval_ref||d.installation_approval_ref!==c.installation_approval_ref||c.valid_until_ms>d.valid_until_ms||!Array.isArray(c.partitions)||!c.partitions.length||c.partitions.length>32)return false;
+  const {content_sha256,...body}=c;if(!/^[a-f0-9]{64}$/.test(content_sha256)||digest(body)!==content_sha256)return false;
+  const refs=[a.approval_ref,c.capability_set_approval_ref,c.connection_approval_ref,c.installation_approval_ref,c.resource_approval_ref,d.resource_approval_ref,...(d.spring_band_n?[d.spring_band_n.approval_ref,d.spring_band_n.resource_approval_ref]:[]),...(d.side_band_p?[d.side_band_p.approval_ref,d.side_band_p.resource_approval_ref,d.side_band_p.joint_source_approval_ref]:[]),w.generic_sowing_approval_ref,...[w.generic_spring_band_n_approval_ref,w.generic_joint_side_band_p_approval_ref,w.generic_model_approval_ref,w.generic_harvest_approval_ref,w.generic_harvest_observation_approval_ref,w.generic_harvest_world_ref,w.generic_model_combination_approval_ref].filter(x=>x!==undefined)];
+  const ids=[],kinds=new Set(),sourceRefs=new Set();for(const part of c.partitions){
+   if(!exactFields(part,['kind','source_approval_ref','source_ref','source_sha256','device_ids'])||!Object.hasOwn(commonRoleKinds,part.kind)||kinds.has(part.kind)||!w.generic_capability_kinds.includes(part.kind==='IRRIGATION_PHENOLOGY'?'IRRIGATION':part.kind==='HARVEST_A'?'HARVEST':part.kind)||!did(part.source_approval_ref)||!validId(part.source_ref)||sourceRefs.has(part.source_ref)||!/^[a-f0-9]{64}$/.test(part.source_sha256)||!Array.isArray(part.device_ids)||part.device_ids.length!==commonRoleKinds[part.kind].length||!part.device_ids.every(did))return false;
+   kinds.add(part.kind);sourceRefs.add(part.source_ref);ids.push(...part.device_ids);refs.push(part.source_approval_ref);
+   const expected=part.kind==='SOWING'?{id:d.seed_drill_id,approval_ref:d.source_approval_ref,sha:d.seed?.source_original_sha256}:part.kind==='SPRING_BAND_N'?{id:d.spring_band_n?.device_id,approval_ref:d.spring_band_n?.source_approval_ref,sha:d.spring_band_n?.source_original_sha256}:part.kind==='P_SIDE_BAND_SYNC'?{id:d.side_band_p?.device_id,approval_ref:d.side_band_p?.source_approval_ref,sha:d.side_band_p?.source_original_sha256}:null;
+   if(expected&&(part.device_ids[0]!==expected.id||part.source_approval_ref!==expected.approval_ref||part.source_sha256!==expected.sha))return false;
+  }
+  return !(kinds.has('HARVEST')&&kinds.has('HARVEST_A'))&&kinds.has('SOWING')&&(!d.spring_band_n||kinds.has('SPRING_BAND_N'))&&(!d.side_band_p||kinds.has('P_SIDE_BAND_SYNC'))&&ids.length<=32&&new Set(ids).size===ids.length&&refs.every(did)&&new Set(refs).size===refs.length&&ids.every(x=>!refs.includes(x));
+ }catch{return false;}
+}
+export function resolveManagerLocalCommonInstallationV1({admission,profile,readCommonGrant,readPartGrants,readCurrentSnapshot,clock=Date.now}){
+ try{
+  if(!validManagerLocalCommonInstallationAdmissionV1(admission,clock()))return null;
+  if(readCurrentSnapshot!==undefined){
+   // The trusted provider must read the original independent grants and
+   // sources before/after one synchronous current snapshot, not reuse a
+   // previous operation's authority. Revalidate all typed native roles
+   // and grants here; no durable cache or new registry.
+   if(typeof readCurrentSnapshot!=='function')return null;
+   const snapshot=structuredClone(readCurrentSnapshot());
+   if(!exactFields(snapshot,['grant','parts'])||!Array.isArray(snapshot.parts))return null;
+   readCommonGrant=()=>snapshot.grant;readPartGrants=snapshot.parts.map(part=>()=>part);
+  }
+  if(typeof readCommonGrant!=='function'||!Array.isArray(readPartGrants)||readPartGrants.length!==admission.common_device_installation.partitions.length||readPartGrants.some(x=>typeof x!=='function'))return null;
+  const c=admission.common_device_installation,scope={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject,installerActor='TEST_ONLY-device-installer-'+sha(c.installation_approval_ref).slice(0,16);
+  if(!scopeMatches(scope,c.scope)||actor_id!==c.actor_id)return null;
+  const pinned=[];
+  const readers=readPartGrants.map((read,i)=>()=>{const x=read(),expected=c.partitions.find(z=>z.kind===x?.kind);if(!expected||!exactFields(x,['kind','source_approval_ref','source_ref','source_sha256','grant'])||pinned[i]&&!isDeepStrictEqual(x,pinned[i])||x.source_approval_ref!==expected.source_approval_ref||x.source_ref!==expected.source_ref||x.source_sha256!==expected.source_sha256||!isDeepStrictEqual([...x.grant?.device_ids??[]].sort(),[...expected.device_ids].sort()))return null;
+   const roles=Object.values(x.grant.device_roles??{}).map(r=>r.role).sort();
+   if(!isDeepStrictEqual(roles,[...commonRoleKinds[x.kind]].sort())||!Object.values(x.grant.device_roles).every(r=>r.installation_actor_id===installerActor&&r.installation_approval_ref===c.installation_approval_ref))return null;
+   // compose already reads every independent partition twice. Pin a
+   // defensive exact copy on its first read instead of a third round.
+   if(!pinned[i])pinned[i]=structuredClone(x);
+   return x.grant;
+  });
+  const grant=composeManagerLocalDeviceConnectionGrantV1({readCommonGrant,readPartGrants:readers,clock})();
+  if(pinned.length!==c.partitions.length||new Set(pinned.map(x=>x?.kind)).size!==c.partitions.length||!grant||!scopeMatches(grant,scope)||grant.actor_id!==actor_id||grant.approval_ref!==c.connection_approval_ref||Date.parse(grant.valid_until)>c.valid_until_ms)return null;
+  const specs=grant.device_ids.map(device_id=>{const a=grant.device_roles[device_id],review=Object.hasOwn(SIMULATED_REVIEW_SOURCE_ROLES_V1,a.role),stock=['SEED_STOCK','N_STOCK','P_STOCK','WATER_RESERVOIR'].includes(a.role);
+   return {device_id,display_name:'TEST_ONLY 独立模拟 '+a.role,device_template:a.template_code,assigned_role:a.role,...(review||stock?{role:a.role,review,skill:review?'geox.simulated-review.'+a.role.toLowerCase():a.role==='WATER_RESERVOIR'?resourceSkill:'geox.simulated-resource.'+a.role.toLowerCase()}: {})};
+  });
+  return {grant,specs,installation_approval_ref:c.installation_approval_ref,resource_approval_ref:c.resource_approval_ref,installerActor};
+ }catch{return null;}
+}
 // Only the independently verified registered harvest provider may compose
 // this read-only installation grant with the existing admitted product owner.
 // It has no irrigation/preseason/work execution resource lane.
@@ -60,6 +154,25 @@ export function validManagerLocalHarvestReviewDeviceAdmissionV1(a,now=Date.now()
    !exact(route.source_approvals,names)||!isDeepStrictEqual(route.harvest_review_devices,d))return false;
   refs.push(...Object.values(route.source_approvals));
  }
+ return refs.every(did)&&new Set(refs).size===refs.length;
+}
+// One independently approved seed-stock model; no fertilizer, sensor or
+// irrigation is invented for an ordinary generic sowing-only plan.
+export function validManagerLocalGenericSowingDeviceAdmissionV1(a,now=Date.now()){
+ const d=a?.sowing_devices,w=a?.modeled_work,until=Date.parse(a?.expires_at),x=d?.seed,combined=w?.generic_capability_set_approval_ref!==undefined,band=w?.generic_spring_band_n_approval_ref!==undefined,joint=w?.generic_joint_side_band_p_approval_ref!==undefined,water=w?.generic_model_approval_ref!==undefined,n=d?.spring_band_n,ph=d?.side_band_p,pLimit=w?.work_limits?.find(z=>z.candidate_id==='P_BASE_REFERENCE'),seedLimit=w?.work_limits?.find(z=>z.candidate_id==='SOWING_REFERENCE'),nLimit=w?.work_limits?.find(z=>z.candidate_id==='N_BASE_REFERENCE');
+ if(!a||a.mode!=='TEST_ONLY'||a.status!=='ACTIVE'||a.reference_only!==false||a.isolated_database!==true||a.external_sources_disabled!==true||a.production_hold!==true||a.physical_execution!==false||
+  !Number.isSafeInteger(until)||until<=now||until-now>(combined?86400000:3600000)||!w||!did(w.generic_sowing_approval_ref)||!validGenericCapabilitySetPolicyV1(w)||
+  (water?(!combined||!did(w.generic_capability_set_approval_ref)||!did(w.generic_model_approval_ref)||!validGenericModeledIrrigationPolicyV1(w)||!Number.isSafeInteger(w.max_model_operations)||w.max_model_operations<1||w.max_model_operations>32||!positive(w.max_model_water_m3)):w.max_model_operations!==0||w.max_model_water_m3!==0||combined&&!band&&!joint&&!(w.generic_harvest_approval_ref&&validManagerLocalCommonInstallationAdmissionV1(a,now)))||
+  w.generic_harvest_approval_ref!==undefined&&!validManagerLocalCommonInstallationAdmissionV1(a,now)||w.preseason_work_approval_ref!==undefined||w.season_work_approval_ref!==undefined||w.purpose!==undefined||
+  !validProductGenericSowingWorkLimitsV1(w.work_limits,band,joint)||!seedLimit||seedLimit.kind!=='SOWING'||seedLimit.quantity_unit!=='SEEDS'||!Number.isSafeInteger(seedLimit.max_quantity)||
+  !d||Object.keys(d).length!==9+Number(band)+Number(joint)||d.purpose!=='FIELD_SIMULATED_SOWING_DEVICE_TEST_ONLY'||d.status!=='ACTIVE'||!Number.isSafeInteger(d.valid_until_ms)||d.valid_until_ms<=now||d.valid_until_ms>until||!x||
+  Object.keys(x).length!==10||!['lot_code','initial_stock','ready','unit_price','currency','throughput_seeds_per_h','duration_ms','max_age_ms','source_original_sha256','minimum_device_run_ms'].every(k=>Object.hasOwn(x,k))||
+  !validId(x.lot_code)||!Number.isSafeInteger(x.initial_stock)||x.initial_stock<0||typeof x.ready!=='boolean'||!nonneg(x.unit_price)||!['EUR','CNY'].includes(x.currency)||x.currency!==seedLimit.currency||
+  !positive(x.throughput_seeds_per_h)||x.throughput_seeds_per_h>1e9||!Number.isSafeInteger(x.minimum_device_run_ms)||x.minimum_device_run_ms<100||x.minimum_device_run_ms>300000||
+  !Number.isSafeInteger(x.duration_ms)||x.duration_ms<=x.minimum_device_run_ms||x.duration_ms>(joint?900000:600000)||!Number.isSafeInteger(x.max_age_ms)||x.max_age_ms<=x.duration_ms||x.max_age_ms>3600000||!/^([a-f0-9]{64})$/.test(x.source_original_sha256))return false;
+ if(band?(!n||!((v,ks)=>Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k)))(n,['device_id','approval_ref','source_approval_ref','resource_approval_ref','source_original_sha256','initial_stock_kg','unit_price','currency','ready','band_depth_cm','band_width_cm','band_spacing_cm','throughput_kg_h','duration_ms','max_age_ms','minimum_device_run_ms'])||!positive(n.initial_stock_kg)||!nonneg(n.unit_price)||n.currency!==nLimit?.currency||typeof n.ready!=='boolean'||![n.band_depth_cm,n.band_width_cm,n.band_spacing_cm,n.throughput_kg_h].every(positive)||n.band_width_cm>n.band_spacing_cm||!Number.isSafeInteger(n.minimum_device_run_ms)||n.minimum_device_run_ms<100||!Number.isSafeInteger(n.duration_ms)||n.duration_ms<=n.minimum_device_run_ms||n.duration_ms>600000||!Number.isSafeInteger(n.max_age_ms)||n.max_age_ms<=n.duration_ms||n.max_age_ms>3600000||!/^([a-f0-9]{64})$/.test(n.source_original_sha256)):n!==undefined)return false;
+ if(joint?(!ph||!((v,ks)=>Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k)))(ph,['device_id','approval_ref','source_approval_ref','resource_approval_ref','source_original_sha256','initial_stock_kg','unit_price','currency','ready','band_depth_cm','band_width_cm','band_spacing_cm','band_side_offset_cm','throughput_kg_h','duration_ms','max_age_ms','minimum_device_run_ms','joint_source_approval_ref'])||!nonneg(ph.initial_stock_kg)||!nonneg(ph.unit_price)||ph.currency!==pLimit?.currency||typeof ph.ready!=='boolean'||![ph.band_depth_cm,ph.band_width_cm,ph.band_spacing_cm,ph.band_side_offset_cm,ph.throughput_kg_h].every(positive)||ph.band_width_cm>ph.band_spacing_cm||ph.band_side_offset_cm<=ph.band_width_cm/2||ph.band_side_offset_cm+ph.band_width_cm/2>=ph.band_spacing_cm/2||!Number.isSafeInteger(ph.minimum_device_run_ms)||ph.minimum_device_run_ms<100||!Number.isSafeInteger(ph.duration_ms)||ph.duration_ms<=ph.minimum_device_run_ms||ph.duration_ms>900000||!Number.isSafeInteger(ph.max_age_ms)||ph.max_age_ms<=ph.duration_ms||ph.max_age_ms>3600000||!/^([a-f0-9]{64})$/.test(ph.source_original_sha256)):ph!==undefined)return false;
+ const refs=[a.approval_ref,w.generic_sowing_approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.source_approval_ref,d.seed_drill_id,...(combined?[w.generic_capability_set_approval_ref]:[]),...(water?[w.generic_model_approval_ref]:[]),...(band?[w.generic_spring_band_n_approval_ref,n.device_id,n.approval_ref,n.source_approval_ref,n.resource_approval_ref]:[]),...(joint?[w.generic_joint_side_band_p_approval_ref,ph.device_id,ph.approval_ref,ph.source_approval_ref,ph.resource_approval_ref,ph.joint_source_approval_ref]:[])];
  return refs.every(did)&&new Set(refs).size===refs.length;
 }
 const isoTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
@@ -250,12 +363,16 @@ export function createManagerLocalSingleFacilitySupportV1({consent,readAdmission
 // Absolute virtual state, reconstructed only from the original validated
 // product journal. A second receipt must be distinct, later, under the
 // exact independently approved two-cycle scope. No incremental deduction.
-export function projectManagerLocalSimulatedReservoirStateV1({item,consent:c,devices:d,resource_ref,binding_ref,expected=null,nTopEffectCurrent=false}){
- const max=c.max_model_operations??1,multi=max===2&&did(c.multi_cycle_approval_ref),generic=c.generic_model_approval_ref!==undefined;
- if(generic&&(!genericPolicy(c)||c.generic_model_approval_ref===c.owner_ref||c.generic_model_approval_ref===c.approval_ref||c.multi_cycle_approval_ref!==undefined||c.season_work_approval_ref!==undefined||c.preseason_work_approval_ref!==undefined||c.scenario_calendar||c.work_limits?.length||c.generic_model_currency!==d.water_price_currency))return null;
- if(max!==1&&!multi&&!generic||item?.model_pending)return null;
+export function projectManagerLocalSimulatedReservoirStateV1({item,consent:c,devices:d,resource_ref,binding_ref,expected=null,nTopEffectCurrent=false,sowingEffectProof=null}){
+ const max=c.max_model_operations??1,multi=max===2&&did(c.multi_cycle_approval_ref),generic=c.generic_model_approval_ref!==undefined,common=generic&&c.generic_capability_set_approval_ref!==undefined;
+ if(common&&(!validGenericCapabilitySetPolicyV1(c)||!validProductGenericSowingWorkLimitsV1(c.work_limits,c.generic_spring_band_n_approval_ref!==undefined,c.generic_joint_side_band_p_approval_ref!==undefined)||!item||typeof item.water_claim_pending!=='boolean'||typeof item.work_pending!=='boolean'||typeof item.harvest_pending!=='boolean'||!Array.isArray(item.water_effect_pending_receipt_ids)||item.water_claim_pending||item.work_pending||item.harvest_pending||
+  item.water_effect_pending_receipt_ids.some(x=>!validId(x))||new Set(item.water_effect_pending_receipt_ids).size!==item.water_effect_pending_receipt_ids.length||
+  item.water_effect_pending_receipt_ids.length>0&&(!expected||item.water_effect_pending_receipt_ids.length!==1||item.water_effect_pending_receipt_ids[0]!==expected.receipt_id)))return null;
+ if(generic&&(!genericPolicy(c)||c.generic_model_approval_ref===c.owner_ref||c.generic_model_approval_ref===c.approval_ref||c.multi_cycle_approval_ref!==undefined||c.season_work_approval_ref!==undefined||c.preseason_work_approval_ref!==undefined||c.scenario_calendar||!common&&c.work_limits?.length||c.generic_model_currency!==d.water_price_currency))return null;
+ if(max!==1&&!multi&&!generic||!common&&item?.model_pending)return null;
  const receipts=item?.receipts??(item?.receipt?[item.receipt]:[]);
  if(!Array.isArray(receipts)||receipts.length>max||expected&&!receipts.some(r=>r.receipt_id===expected.receipt_id&&isDeepStrictEqual(r,expected)))return null;
+ if(common&&(item.water_effect_pending_receipt_ids.some(id=>!receipts.some(r=>r.receipt_id===id))||receipts.length&&(!sowingEffectProof||receipts.some(r=>!validGenericSowingEffectRefV1(r.generic_sowing_effect_proof,r.cycle_proof)||!isDeepStrictEqual(r.generic_sowing_effect_proof,sowingEffectProof)))))return null;
  if(receipts.some(r=>r.approval_ref!==c.approval_ref||r.grant_ref!==d.work_approval_ref||r.resource_ref!==resource_ref||
    r.simulation?.declared_test_binding?.device_id!==d.reservoir_id||!nonneg(r.cost?.modeled_water_m3)))return null;
  if(multi||generic){
@@ -319,11 +436,11 @@ export function projectManagerLocalSimulatedReservoirStateV1({item,consent:c,dev
 // Read the original receipt commit and an actual complete reservoir sample
 // between that commit and the separately retained soil-effect claim. No new
 // fact/receipt is written or inferred from the model output.
-export async function verifyManagerLocalGenericReservoirEffectV1({pool,consent:c,devices:d,resource_ref,binding:b,item,receipt:r,zone_id}){
+export async function verifyManagerLocalGenericReservoirEffectV1({pool,consent:c,devices:d,resource_ref,binding:b,item,receipt:r,zone_id,sowingEffectProof=null}){
  try{
   const receipts=item?.receipts??(item?.receipt?[item.receipt]:[]),i=receipts.findIndex(x=>x.receipt_id===r.receipt_id&&isDeepStrictEqual(x,r));
-  if(!genericPolicy(c)||!validId(zone_id)||!b||b.device_id!==d.reservoir_id||i<0||!projectManagerLocalSimulatedReservoirStateV1({item,consent:c,devices:d,resource_ref,binding_ref:b.binding_fact_id,expected:r}))return false;
-  const prefix=receipts.slice(0,i+1),target=projectManagerLocalSimulatedReservoirStateV1({item:{...item,receipts:prefix,receipt:r},consent:c,devices:d,resource_ref,binding_ref:b.binding_fact_id,expected:r});
+  if(!genericPolicy(c)||!validId(zone_id)||!b||b.device_id!==d.reservoir_id||i<0||!projectManagerLocalSimulatedReservoirStateV1({item,consent:c,devices:d,resource_ref,binding_ref:b.binding_fact_id,expected:r,sowingEffectProof}))return false;
+  const prefix=receipts.slice(0,i+1),target=projectManagerLocalSimulatedReservoirStateV1({item:{...item,receipts:prefix,receipt:r},consent:c,devices:d,resource_ref,binding_ref:b.binding_fact_id,expected:r,sowingEffectProof});
   if(!target)return false;
   const s=c.scope,scopeKeys=[...keys,'season_id','program_id','program_fact_id'];
   const rows=(await pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
@@ -400,9 +517,18 @@ export async function readCurrentNativeHarvestReviewBindingRowsV1(client,scope,i
 // Shared native proof reader, used by the original isolated installer.
 // Explicit trusted installation pins, no registration/binding or permission
 // changes; the original resolver validates every current fact at each read.
-export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,d,installerActor,specs,installedResources,deviceIds,qualityDef,preseason=false,season=false,harvestReview=false,active,readConnectionGrant}){
- const resolveBinding=async(client,device,retained)=>{
-  const grant=readConnectionGrant();if(!grant?.device_ids.includes(device))return null;
+export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,d,installerActor,specs,installedResources,deviceIds,qualityDef,preseason=false,season=false,harvestReview=false,sowingOnly=false,shared=false,active,readConnectionGrant,readCurrentBindingGrant}){
+ // One original shared grant is pinned only for the lifetime of this
+ // READ operation. The original installer callback already proves all
+ // independent current owner/partition sources. External legacy callers
+ // must provide both their independent active and exact grant checks.
+ const currentSharedGrant=()=>{try{
+  const g=typeof readCurrentBindingGrant==='function'?readCurrentBindingGrant():active()?readConnectionGrant():null;
+  return g&&scopeMatches(g,scope)&&g.actor_id===actor_id&&g.approval_ref===d.approval_ref&&g.status==='ACTIVE'&&g.mode==='TEST_ONLY'&&Date.parse(g.valid_until)>Date.now()&&Array.isArray(g.device_ids)&&g.device_ids.length===deviceIds.length&&new Set(g.device_ids).size===deviceIds.length&&deviceIds.every(id=>g.device_ids.includes(id))&&g.device_roles&&Object.keys(g.device_roles).length===deviceIds.length&&specs.every(spec=>{const role=g.device_roles[spec.device_id];return role?.role===spec.assigned_role&&role.template_code===spec.device_template&&role.installation_actor_id===installerActor&&role.installation_approval_ref===d.installation_approval_ref;})?structuredClone(g):null;
+ }catch{return null;}};
+ const currentSharedGrantMatches=before=>{const now=currentSharedGrant();return !!now&&isDeepStrictEqual(now,before)&&Date.parse(now.valid_until)>Date.now();};
+ const resolveBinding=async(client,device,retained,pinnedGrant)=>{
+  const grant=pinnedGrant??readConnectionGrant();if(!grant?.device_ids.includes(device))return null;
   const bound=retained?retained.bounds:(await client.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device])).rows;
   const b=bound[0],bt=integer(b?.bound_ts_ms);if(bound.length!==1||b.field_id!==scope.field_id||!bt||bt>=Date.now())return null;
   const bindingId='bind_'+sha(['device_bound_to_field_v1',scope.tenant_id,device,scope.field_id].join('|'));
@@ -424,7 +550,7 @@ export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,
   const cred=cr[0],cp=cred?.record_json?.payload;
   if(cr.length!==1||cred.source!=='control'||cred.record_json.type!=='device_credential_issued_v1'||cp?.status!=='ACTIVE'||cp.issued_ts_ms!==issued||ts(cred.occurred_at)!==issued||
     cp.actor_id!==installerActor||cp.token_id!==d.installation_approval_ref)return null;
-  const stock=(preseason||season)&&[d.seed_drill_id,d.fertilizer_applicator_id].includes(device)?await readCurrentSimulatedStockCapabilityV1(client,scope,device):null;
+  const stock=(shared&&['SEED_STOCK','N_STOCK','P_STOCK'].includes(specs.find(x=>x.device_id===device)?.role)||(preseason||season||sowingOnly)&&[d.seed_drill_id,d.fertilizer_applicator_id,d.spring_band_n?.device_id,d.side_band_p?.device_id].includes(device))?await readCurrentSimulatedStockCapabilityV1(client,scope,device):null;
   const review=template==='simulated_review_source'?(retained?retained.capability:await readCurrentSimulatedReviewCapabilityV1(client,scope,device)):null;
   const caps=stock?[stock]:review?[review]:await resolveCurrentDeviceObservationCapabilitiesV1(client,scope,[device],[{device_id:device,bound_ts_ms:Math.max(bt,issued),device_mode:'simulator'}],'SIMULATED_TEST_ONLY',true);
   const cap=caps[0];
@@ -444,15 +570,28 @@ export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,
      bind[0].source!=='api/skill_registry/v1'||bind[0].record_json.payload.status!=='ACTIVE')return null;
    resourceProof={definition_fact_id:latest[0].fact_id,binding_fact_id:bind[0].fact_id};
   }
-  if(!active())return null;
+  if(!pinnedGrant&&!active())return null;
   const native_binding_sha256=digest({binding_fact_id:h.fact_id,binding_record:h.record_json,registration_fact_id:reg.fact_id,credential_fact_id:cred.fact_id,issued_ts_ms:issued,skill_refs:cap.skill_refs,resource_skill:resourceProof});
-  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(review?{role:review.role}:{}),...(resourceProof?{native_binding_sha256}: {})};
+  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(shared?{role:specs.find(x=>x.device_id===device)?.assigned_role}:review?{role:review.role}:sowingOnly&&stock?{role:stock.role}:{}),...(shared||resourceProof?{native_binding_sha256}: {})};
  };
  const readDeviceBinding=async(device=d.soil_probe_id,tx)=>{
+  if(shared){
+   if(!deviceIds.includes(device))return null;
+   const grant=currentSharedGrant();if(!grant||!grant.device_ids.includes(device))return null;
+   let client;
+   try{
+    if(tx!==undefined){if(typeof tx?.query!=='function')return null;const proof=await resolveBinding(tx,device,undefined,grant);return proof&&currentSharedGrantMatches(grant)?proof:null;}
+    client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const first=await resolveBinding(client,device,undefined,grant);await client.query('COMMIT');
+    if(!first)return null;
+    const current=await resolveBinding(client,device,undefined,grant);
+    return current&&isDeepStrictEqual(current,first)&&currentSharedGrantMatches(grant)?first:null;
+   }catch{await client?.query('ROLLBACK').catch(()=>{});return null;}finally{client?.release();}
+  }
   if(!active())return null;let client;
   // The existing native writer owns the supplied transaction. Read the
   // exact current binding/Skill/credential there; never start a nested tx.
-  if(tx!==undefined){try{return harvestReview&&typeof tx?.query==='function'&&active()?await resolveBinding(tx,device):null;}catch{return null;}}
+  if(tx!==undefined){try{return (shared||harvestReview||sowingOnly)&&typeof tx?.query==='function'&&active()?await resolveBinding(tx,device):null;}catch{return null;}}
   try{
    client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const first=await resolveBinding(client,device);await client.query('COMMIT');
@@ -464,24 +603,37 @@ export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,
  // Same original native binding validator; no fabricated rows or
  // cross-tick cache. Per-device bounded SQL queries are collected in one
  // actual statement, plus the original DEVICE role batch (two statements).
- const resolveBindingBatch=async(client,ids)=>{
-  if(!harvestReview||!active()||!Array.isArray(ids)||!ids.length||ids.length>deviceIds.length||new Set(ids).size!==ids.length||!ids.every(id=>deviceIds.includes(id)))return null;
+ const resolveBindingBatch=async(client,ids,pinnedGrant)=>{
+  if(!(harvestReview||shared)||!pinnedGrant&&!active()||!Array.isArray(ids)||!ids.length||ids.length>deviceIds.length||new Set(ids).size!==ids.length||!ids.every(id=>deviceIds.includes(id)))return null;
   const skills=ids.map(id=>installedResources.get(id)?.skill);
   if(!skills.every(validId))return null;
   const snapshot=await readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills);
-  if(!active()||!snapshot)return null;
+  if(!snapshot||!pinnedGrant&&!active())return null;
   const {rows,capabilities}=snapshot;
   const result=[];
   for(const device of ids){
    const retained=rows.find(r=>r.device_id===device),capability=capabilities.find(r=>r.device_id===device);
    if(!retained||!capability||!['bounds','history','registrations','credentials','definitions','bindings'].every(k=>Array.isArray(retained[k])))return null;
-   const proof=await resolveBinding(client,device,{...retained,capability});
+   const proof=await resolveBinding(client,device,{...retained,capability},pinnedGrant);
    if(!proof)return null;result.push(proof);
   }
-  return active()?result:null;
+  return pinnedGrant||active()?result:null;
  };
  const readDeviceBindings=async(ids,tx)=>{
-  if(!harvestReview||!active())return null;let client;
+  if(shared){
+   if(!Array.isArray(ids)||!ids.length||ids.length>deviceIds.length||new Set(ids).size!==ids.length||!ids.every(id=>deviceIds.includes(id)))return null;
+   const grant=currentSharedGrant();if(!grant||!ids.every(id=>grant.device_ids.includes(id)))return null;
+   let client;
+   try{
+    if(tx!==undefined){if(typeof tx?.query!=='function')return null;const proof=await resolveBindingBatch(tx,ids,grant);return proof&&currentSharedGrantMatches(grant)?proof:null;}
+    client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const first=await resolveBindingBatch(client,ids,grant);await client.query('COMMIT');
+    if(!first)return null;
+    const current=await resolveBindingBatch(client,ids,grant);
+    return current&&isDeepStrictEqual(current,first)&&currentSharedGrantMatches(grant)?first:null;
+   }catch{await client?.query('ROLLBACK').catch(()=>{});return null;}finally{client?.release();}
+  }
+  if(!(harvestReview||shared)||!active())return null;let client;
   try{
    if(tx!==undefined)return typeof tx?.query==='function'?await resolveBindingBatch(tx,ids):null;
    client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -496,44 +648,68 @@ export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,
 export function prepareManagerLocalPreseasonDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:true});}
 export function prepareManagerLocalSeasonDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,season:true});}
 export function prepareManagerLocalHarvestReviewDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:false,season:false,harvestReview:true});}
-export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,preseason=false,season=false,harvestReview=false}){
+export function prepareManagerLocalSowingDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:false,season:false,harvestReview:false,sowingOnly:true});}
+export function prepareManagerLocalCommonDevicesV1({pool,writerPool,installationPool,profile,readAdmission,readCommonGrant,readPartGrants,readCurrentSnapshot}){
+ return prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,sharedInstallation:{readCommonGrant,readPartGrants,readCurrentSnapshot}});
+}
+export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,preseason=false,season=false,harvestReview=false,sowingOnly=false,sharedInstallation=null}){
  must(process.env.NODE_ENV!=='production'&&[pool,writerPool,installationPool].every(p=>typeof p?.query==='function'&&typeof p?.connect==='function')&&
   pool!==writerPool&&pool!==installationPool&&writerPool!==installationPool&&typeof readAdmission==='function','ISOLATED_SIMULATED_DEVICES_REQUIRED');
- const initial=structuredClone(readAdmission()),d=harvestReview?initial?.harvest_review_devices:initial?.modeled_work?.devices,scope={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject;
- const validAdmission=harvestReview?validManagerLocalHarvestReviewDeviceAdmissionV1:season?validManagerLocalSeasonDeviceAdmissionV1:preseason?validManagerLocalPreseasonDeviceAdmissionV1:validManagerLocalSimulatedDeviceAdmissionV1;
+ const initial=structuredClone(readAdmission()),shared=sharedInstallation!==null,scope={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject;
+ const sharedRead=a=>shared?resolveManagerLocalCommonInstallationV1({admission:a,profile,...sharedInstallation}):null,sharedPlan=sharedRead(initial);
+ must(!shared||!preseason&&!season&&!harvestReview&&!sowingOnly&&!!sharedPlan,'ISOLATED_COMMON_SIMULATED_DEVICE_INSTALLATION_NOT_ADMITTED');
+ const d=shared?{...initial.sowing_devices,approval_ref:sharedPlan.grant.approval_ref,installation_approval_ref:sharedPlan.installation_approval_ref,resource_approval_ref:sharedPlan.resource_approval_ref}:harvestReview?initial?.harvest_review_devices:sowingOnly?initial?.sowing_devices:initial?.modeled_work?.devices;
+ const validAdmission=shared?a=>validManagerLocalGenericSowingDeviceAdmissionV1(a)&&isDeepStrictEqual(sharedRead(a),sharedPlan):harvestReview?validManagerLocalHarvestReviewDeviceAdmissionV1:sowingOnly?a=>a.common_device_installation===undefined&&validManagerLocalGenericSowingDeviceAdmissionV1(a):season?validManagerLocalSeasonDeviceAdmissionV1:preseason?validManagerLocalPreseasonDeviceAdmissionV1:validManagerLocalSimulatedDeviceAdmissionV1;
  must(validAdmission(initial)&&scopeMatches(scope,scope)&&validId(actor_id),'ISOLATED_SIMULATED_DEVICE_INSTALLATION_NOT_ADMITTED');
- const until=harvestReview&&initial.harvest_route_source_admission?Math.min(Date.parse(initial.expires_at),initial.harvest_route_source_admission.valid_until_ms):Date.parse(initial.expires_at),installerActor='TEST_ONLY-device-installer-'+sha(d.installation_approval_ref).slice(0,16);
+ const until=shared?Date.parse(sharedPlan.grant.valid_until):harvestReview&&initial.harvest_route_source_admission?Math.min(Date.parse(initial.expires_at),initial.harvest_route_source_admission.valid_until_ms):sowingOnly?Math.min(Date.parse(initial.expires_at),d.valid_until_ms):Date.parse(initial.expires_at),installerActor='TEST_ONLY-device-installer-'+sha(d.installation_approval_ref).slice(0,16);
  let closed=false,activeConsent=null;
  const active=()=>{try{const a=readAdmission();return !closed&&validAdmission(a)&&isDeepStrictEqual(a,initial);}catch{return false;}};
+ const startupAt=Date.now(),startupStage=(stage,completed,total)=>{if(shared)console.log('TEST_ONLY_COMMON_NATIVE_INSTALLATION_PROGRESS',JSON.stringify({stage,completed,total,at_ms:Date.now(),elapsed_ms:Date.now()-startupAt}));};
+ startupStage('SQL_ROLE_BOUNDARY',0,3);
  const roles=await Promise.all([verifyDeviceDb(pool),verifyDeviceDb(writerPool),verifyDeviceDb(installationPool)]);
  must(isDeepStrictEqual(roles,['geox_i1_isolated_manager_v1','geox_runtime_v1','geox_i1_isolated_installation_v1'])&&active(),'ISOLATED_DEVICE_SQL_ROLE_BOUNDARY_REQUIRED');
  must(!process.env.GEOX_TOKENS_JSON&&!process.env.GEOX_TOKENS_FILE&&!process.env.GEOX_TOKEN_SSOT_PATH&&(!process.env.GEOX_RUNTIME_ENV||['test','development'].includes(process.env.GEOX_RUNTIME_ENV)),'ISOLATED_DEVICE_INSTALLER_TOKEN_SOURCE_CONFLICT');
+ startupStage('SQL_ROLE_BOUNDARY',3,3);
  const definitions=async skill=>(await installationPool.query(`SELECT fact_id,source,record_json FROM public.facts
  WHERE record_json->>'type'='skill_definition_v1' AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
  AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill])).rows;
  const triple=Object.fromEntries(keys.slice(0,3).map(k=>[k,scope[k]]));
- const specs=harvestReview?Object.entries(harvestReviewDeviceRoles).map(([key,role])=>({device_id:d.devices[key],display_name:'TEST_ONLY 独立模拟 '+role,device_template:'simulated_review_source',role,review:true,skill:'geox.simulated-review.'+role.toLowerCase()})):[{device_id:d.soil_probe_id,display_name:'TEST_ONLY 独立模拟土壤探针',device_template:'soil_probe'},...((preseason||season)?[
+ const specs=shared?sharedPlan.specs:harvestReview?Object.entries(harvestReviewDeviceRoles).map(([key,role])=>({device_id:d.devices[key],display_name:'TEST_ONLY 独立模拟 '+role,device_template:'simulated_review_source',role,review:true,skill:'geox.simulated-review.'+role.toLowerCase()})):sowingOnly?[{device_id:d.seed_drill_id,display_name:'TEST_ONLY 独立模拟播种机',device_template:'simulated_seed_drill',role:'SEED_STOCK',skill:'geox.simulated-resource.seed_stock'},...(d.spring_band_n?[{device_id:d.spring_band_n.device_id,display_name:'TEST_ONLY 独立模拟春季条带施肥机',device_template:'simulated_fertilizer_applicator',role:'N_STOCK',skill:'geox.simulated-resource.n_stock'}]:[]),...(d.side_band_p?[{device_id:d.side_band_p.device_id,display_name:'TEST_ONLY 独立模拟播种同步侧条带磷肥机',device_template:'simulated_phosphorus_applicator',role:'P_STOCK',skill:'geox.simulated-resource.p_stock'}]:[])]:[{device_id:d.soil_probe_id,display_name:'TEST_ONLY 独立模拟土壤探针',device_template:'soil_probe'},...((preseason||season)?[
   {device_id:d.seed_drill_id,display_name:'TEST_ONLY 独立模拟播种机',device_template:'simulated_seed_drill',role:'SEED_STOCK',skill:'geox.simulated-resource.seed_stock'},
   {device_id:d.fertilizer_applicator_id,display_name:'TEST_ONLY 独立模拟施肥机',device_template:'simulated_fertilizer_applicator',role:'N_STOCK',skill:'geox.simulated-resource.n_stock'}
  ]:[]),...(!preseason?[{device_id:d.reservoir_id,display_name:'TEST_ONLY 独立模拟供水设备',device_template:'flow_meter',role:'WATER_RESERVOIR',skill:resourceSkill}]:[]),...(season?[
   {device_id:d.rootzone_probe_id,display_name:'TEST_ONLY 独立模拟根区探针',device_template:'soil_probe'},
   {device_id:d.weather_station_id,display_name:'TEST_ONLY 独立模拟气象站',device_template:'ambient_node'}
  ]:[]),...(season&&d.review_sources?Object.entries(reviewDeviceRoles).map(([key,role])=>({device_id:d.review_sources[key],display_name:'TEST_ONLY 独立模拟 '+role,device_template:'simulated_review_source',role,review:true,skill:'geox.simulated-review.'+role.toLowerCase()})):[])];
+ const needsQuality=shared?specs.some(x=>['soil_probe','ambient_node','flow_meter'].includes(x.device_template)):!harvestReview&&!sowingOnly;
  const deviceIds=specs.map(x=>x.device_id),resourceSpecs=specs.filter(x=>x.role),installedResources=new Map();
  const installed=await installationPool.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
- must(!installed.rows.length&&(harvestReview||!(await definitions(qualitySkill)).length)&&!(await Promise.all(resourceSpecs.map(x=>definitions(x.skill)))).some(x=>x.length)&&active(),'ISOLATED_DEVICE_INSTALLATION_NOT_FRESH');
+ must(!installed.rows.length&&(!(sowingOnly||shared)||!d.spring_band_n||!(await definitions('geox.simulated-band.spring')).length)&&(!(sowingOnly||shared)||!d.side_band_p||!(await definitions('geox.simulated-band.side')).length)&&(!needsQuality||!(await definitions(qualitySkill)).length)&&!(await Promise.all(resourceSpecs.map(x=>definitions(x.skill)))).some(x=>x.length)&&active(),'ISOLATED_DEVICE_INSTALLATION_NOT_FRESH');
  // Independent reviewed Skill installation. Same original registry write
  // contract, no generic manager Skill registration or control capability.
  // The built-in native device template binds the existing quality Skill.
  // No measurement support/calibration/field equivalence is granted here.
- const qualityDef=harvestReview?null:await appendSkillDefinitionFact(installationPool,{...triple,skill_id:qualitySkill,version:'v1',display_name:'TEST_ONLY existing sensor quality observation Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
+ const definitionTotal=Number(needsQuality)+resourceSpecs.length+Number((sowingOnly||shared)&&!!d.spring_band_n)+Number((sowingOnly||shared)&&!!d.side_band_p);let definitionCount=0;
+ startupStage('SKILL_DEFINITIONS',definitionCount,definitionTotal);
+ const qualityDef=!needsQuality?null:await appendSkillDefinitionFact(installationPool,{...triple,skill_id:qualitySkill,version:'v1',display_name:'TEST_ONLY existing sensor quality observation Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
   input_schema_digest:sha('existing-observation-physical-quality-v1'),output_schema_digest:sha('existing-observation-quality-v1'),enabled:true,capabilities:['sensor_quality_inference_v1']});
+ if(qualityDef)startupStage('SKILL_DEFINITIONS',++definitionCount,definitionTotal);
  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
  for(const x of resourceSpecs){
   must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
   const def=await appendSkillDefinitionFact(installationPool,{...triple,skill_id:x.skill,version:'v1',display_name:'TEST_ONLY existing synthetic '+(x.review?'review source':'resource')+' Skill '+x.role,category:'DEVICE',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
    input_schema_digest:sha(x.review?'TEST_ONLY-raw-review-source-v1':'TEST_ONLY-raw-resource-v1'),output_schema_digest:sha(x.review?'TEST_ONLY-review-observation-v1':'TEST_ONLY-available-resource-v1'),enabled:true,capabilities:[x.review?SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1:SIMULATED_RESOURCE_READ_CAPABILITY_V1],binding_conditions:{[x.review?'simulated_review_source_read_v1':'simulated_resource_read_v1']:{adapter:'DEVICE_SIMULATOR_V1',role:x.role}}});
-  installedResources.set(x.device_id,{def,skill:x.skill});
+  installedResources.set(x.device_id,{def,skill:x.skill});startupStage('SKILL_DEFINITIONS',++definitionCount,definitionTotal);
+ }
+ if((sowingOnly||shared)&&d.spring_band_n){
+  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
+  await appendSkillDefinitionFact(installationPool,{...triple,skill_id:'geox.simulated-band.spring',version:'v1',display_name:'TEST_ONLY independent model spring band geometry',category:'DEVICE',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',input_schema_digest:sha('TEST_ONLY-band-geometry-v1'),output_schema_digest:sha('TEST_ONLY-band-model-v1'),enabled:true,capabilities:[SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1],binding_conditions:{simulated_band_application_read_v1:{adapter:'DEVICE_SIMULATOR_V1',placement:'SPRING_BANDED_MODEL'}}});
+  startupStage('SKILL_DEFINITIONS',++definitionCount,definitionTotal);
+ }
+ if((sowingOnly||shared)&&d.side_band_p){
+  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
+  await appendSkillDefinitionFact(installationPool,{...triple,skill_id:'geox.simulated-band.side',version:'v1',display_name:'TEST_ONLY independent model side band geometry',category:'DEVICE',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',input_schema_digest:sha('TEST_ONLY-side-band-geometry-v1'),output_schema_digest:sha('TEST_ONLY-side-band-model-v1'),enabled:true,capabilities:[SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1],binding_conditions:{simulated_band_application_read_v1:{adapter:'DEVICE_SIMULATOR_V1',placement:'SIDE_BANDED_MODEL'}}});
+  startupStage('SKILL_DEFINITIONS',++definitionCount,definitionTotal);
  }
  // A private, unlistened native installer app; no operator route/token in
  // the normal manager host. No access to an existing credential file.
@@ -543,22 +719,37 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  try{
   process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...triple,token,token_id:d.installation_approval_ref,actor_id:installerActor,role:'admin',scopes:['devices.write','devices.read','skill.definition.write','skill.binding.write'],revoked:false}]});
   registerDevicesV1PrimaryRoutes(installer,installationPool);
+  let registeredCount=0;startupStage('NATIVE_DEVICE_REGISTRATION',registeredCount,specs.length);
   for(const {device_id,display_name,device_template} of specs){
    must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
    const r=await installer.inject({method:'POST',url:'/api/v1/devices/onboarding/register',headers:{authorization:'Bearer '+token},payload:{device_id,display_name,device_template,device_mode:'simulator'}});
    must(r.statusCode===200&&r.json().device_id===device_id,'NATIVE_SIMULATED_DEVICE_INSTALLATION_FAILED_'+r.statusCode);
+   startupStage('NATIVE_DEVICE_REGISTRATION',++registeredCount,specs.length);
    // Native simulator credential is intentionally not exposed/exported.
    must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
   }
  }finally{delete process.env.GEOX_TOKENS_JSON;await installer.close();}
+ const bindingTotal=definitionTotal-Number(needsQuality);let bindingCount=0;startupStage('NATIVE_SKILL_BINDINGS',bindingCount,bindingTotal);
  for(const x of resourceSpecs){
   must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
   const bound=await appendSkillBindingFact(installationPool,{...triple,skill_id:x.skill,version:'v1',category:'DEVICE',status:'ACTIVE',scope_type:'DEVICE',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',bind_target:x.device_id,changed_by_actor_id:installerActor,changed_by_token_id:d.installation_approval_ref,change_reason:'Independent owner approved isolated resource installer: '+d.resource_approval_ref});
-  installedResources.get(x.device_id).binding=bound;
+  installedResources.get(x.device_id).binding=bound;startupStage('NATIVE_SKILL_BINDINGS',++bindingCount,bindingTotal);
+ }
+ if((sowingOnly||shared)&&d.spring_band_n){
+  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
+  await appendSkillBindingFact(installationPool,{...triple,skill_id:'geox.simulated-band.spring',version:'v1',category:'DEVICE',status:'ACTIVE',scope_type:'DEVICE',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',bind_target:d.spring_band_n.device_id,changed_by_actor_id:installerActor,changed_by_token_id:d.installation_approval_ref,change_reason:'Independent owner approved virtual spring band source: '+d.spring_band_n.source_approval_ref});
+  startupStage('NATIVE_SKILL_BINDINGS',++bindingCount,bindingTotal);
+ }
+ if((sowingOnly||shared)&&d.side_band_p){
+  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
+  await appendSkillBindingFact(installationPool,{...triple,skill_id:'geox.simulated-band.side',version:'v1',category:'DEVICE',status:'ACTIVE',scope_type:'DEVICE',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',bind_target:d.side_band_p.device_id,changed_by_actor_id:installerActor,changed_by_token_id:d.installation_approval_ref,change_reason:'Independent owner approved virtual side band source: '+d.side_band_p.source_approval_ref});
+  startupStage('NATIVE_SKILL_BINDINGS',++bindingCount,bindingTotal);
  }
  const none=await installationPool.query('SELECT device_id FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
  must(!none.rows.length&&active(),'ISOLATED_DEVICE_INSTALLATION_MUST_REMAIN_UNBOUND');
- const readConnectionGrant=()=>active()?{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:harvestReview&&initial.harvest_route_source_admission?new Date(until).toISOString():initial.expires_at,device_ids:deviceIds,device_roles:Object.fromEntries(specs.map(x=>[x.device_id,{
+ startupStage('READBACK_UNBOUND_VERIFIED',specs.length,specs.length);
+ const installedDeviceConfig=d;
+ const readConnectionGrant=()=>active()?shared?structuredClone(sharedPlan.grant):{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:harvestReview&&initial.harvest_route_source_admission||sowingOnly?new Date(until).toISOString():initial.expires_at,device_ids:deviceIds,device_roles:Object.fromEntries(specs.map(x=>[x.device_id,{
   role:x.role??(x.device_id===d.weather_station_id?'WEATHER_STATION':x.device_id===d.rootzone_probe_id||!preseason&&!season?'ROOTZONE_PROBE':'SEEDBED_PROBE'),
   template_code:x.device_template,installation_actor_id:installerActor,installation_approval_ref:d.installation_approval_ref
  }]))}:null;
@@ -566,8 +757,8 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   resolveGrant(a){return a?.actor_id===actor_id&&a.action==='READ_FIELD_RESOURCES'&&scopeMatches(a,scope)&&a.valid_until_ms>Date.now()?readConnectionGrant():null;}});
  // Read-only exact native installation/current connection references. Grant
  // and active credential independently rechecked; no binding is written.
- const {readDeviceBinding,readDeviceBindings}=createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,d,installerActor,specs,installedResources,deviceIds,qualityDef,preseason,season,harvestReview,active,readConnectionGrant});
- if(harvestReview)return Object.freeze({simulatedDeviceConnection,device_ids:Object.freeze([...deviceIds]),readConnectionGrant,readDeviceBinding,readDeviceBindings,close(){closed=true;}});
+ const {readDeviceBinding,readDeviceBindings}=createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,d,installerActor,specs,installedResources,deviceIds,qualityDef,preseason,season,harvestReview,sowingOnly,shared,active,readConnectionGrant,...(shared?{readCurrentBindingGrant:readConnectionGrant}:{})});
+ if(shared||harvestReview||sowingOnly)return Object.freeze({simulatedDeviceConnection,device_ids:Object.freeze([...deviceIds]),readConnectionGrant,readDeviceBinding,...(harvestReview||shared?{readDeviceBindings}:{}),...(shared?{prepareWater:prepare}:{}),close(){closed=true;}});
  // Original native device/Skill/connection path; quantities and ordering
  // belong only to the current scientific plan and FOP.
  async function preparePreseason(consent,current,serviceCurrent,fieldSource,sharedJournal){
@@ -854,14 +1045,24 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  }
  async function prepare(consent,current,serviceCurrent,fieldSource){
   if(preseason)return preparePreseason(consent,current,serviceCurrent,fieldSource);
-  const exact=structuredClone(consent),p=exact.scope,generic=exact.generic_model_approval_ref!==undefined;
+  const exact=structuredClone(consent),p=exact.scope,generic=exact.generic_model_approval_ref!==undefined,readWater=shared?fieldSource?.readWaterAdmission:null;
+  const independentWater=shared&&typeof readWater==='function'?structuredClone(readWater()):shared?null:initial,d=shared?independentWater?.modeled_work?.devices:installedDeviceConfig;
+  const readSowing=shared?fieldSource?.readCurrentSowingEffectProof:null,actualJournal=shared?fieldSource?.journal:null;
+  // Shared native registration is not a water permit. The independently
+  // admitted original water provider remains exactly validated, separately
+  // from the full original FOP consent and its source/work bounds.
+  const waterPart=shared?initial.common_device_installation.partitions.find(x=>x.kind==='IRRIGATION'):null;
+  const sharedWaterCurrent=()=>{try{return !shared||!!independentWater&&!!waterPart&&waterPart.source_approval_ref===independentWater.modeled_work?.source?.approval_ref&&waterPart.source_sha256===digest(independentWater)&&validManagerLocalSimulatedDeviceAdmissionV1(independentWater)&&isDeepStrictEqual(readWater(),independentWater)&&independentWater.approval_ref===initial.approval_ref&&isDeepStrictEqual(genericPin(independentWater.modeled_work),genericPin(initial.modeled_work))&&independentWater.modeled_work.max_model_water_m3===initial.modeled_work.max_model_water_m3&&independentWater.modeled_work.max_model_operations===initial.modeled_work.max_model_operations&&![initial.common_device_installation.resource_approval_ref,...initial.common_device_installation.partitions.filter(x=>x.kind!=='IRRIGATION').map(x=>x.source_approval_ref),initial.sowing_devices.resource_approval_ref,initial.sowing_devices.spring_band_n?.resource_approval_ref,initial.sowing_devices.side_band_p?.resource_approval_ref,...[initial.modeled_work.generic_sowing_approval_ref,initial.modeled_work.generic_spring_band_n_approval_ref,initial.modeled_work.generic_joint_side_band_p_approval_ref,initial.modeled_work.generic_harvest_approval_ref].filter(Boolean)].some(ref=>[d.resource_approval_ref,d.work_approval_ref,d.efficiency_approval_ref,independentWater.modeled_work.science?.approval_ref].includes(ref)&&ref!==undefined)&&d.approval_ref===sharedPlan.grant.approval_ref&&d.installation_approval_ref===sharedPlan.installation_approval_ref&&sharedPlan.grant.device_roles[d.soil_probe_id]?.role==='ROOTZONE_PROBE'&&sharedPlan.grant.device_roles[d.reservoir_id]?.role==='WATER_RESERVOIR'&&Object.values(sharedPlan.grant.device_roles).some(x=>x.role==='WEATHER_STATION')&&exact.valid_until_ms<=Date.parse(independentWater.expires_at);}catch{return false;}};
+  const currentSowingEffect=async()=>{try{const r=await readSowing();return r&&Object.keys(r).sort().join(',')==='sowing_effect_ref,sowing_effect_retained_at_ms,sowing_effect_sha256,sowing_receipt_id'&&validId(r.sowing_receipt_id)&&validId(r.sowing_effect_ref)&&/^(sha256:)?[a-f0-9]{64}$/.test(r.sowing_effect_sha256)&&Number.isSafeInteger(r.sowing_effect_retained_at_ms)&&r.sowing_effect_retained_at_ms>=exact.created_at_ms&&r.sowing_effect_retained_at_ms<=Date.now()?r:null;}catch{return null;}};
+  const allCaps=['generic_capability_set_approval_ref','generic_capability_kinds','generic_sowing_approval_ref','generic_spring_band_n_approval_ref','generic_joint_side_band_p_approval_ref','generic_harvest_approval_ref','generic_harvest_observation_approval_ref','generic_harvest_world_ref','generic_harvest_max_operations','generic_harvest_max_total_kg','generic_harvest_cost_semantics','generic_model_combination_approval_ref','generic_model_combination_resource_policy','harvest_observation_limit','harvest_crop_code','work_limits'];
+  must(!shared||generic&&validGenericCapabilitySetPolicyV1(exact)&&allCaps.every(k=>isDeepStrictEqual(exact[k],initial.modeled_work[k]))&&typeof readSowing==='function'&&typeof actualJournal?.readWaterReceiptState==='function'&&sharedWaterCurrent(),'ISOLATED_COMMON_WATER_SOURCE_NOT_ADMITTED');
   must(typeof current==='function'&&current()&&active()&&scopeMatches(p,scope)&&validId(p.season_id)&&validId(p.program_id)&&validId(p.program_fact_id)&&
    exact.actor_id===actor_id&&exact.owner_ref===initial.approval_ref&&exact.test_only===true&&exact.production_hold===true&&exact.physical_execution===false&&
-   exact.reference_only!==true&&isDeepStrictEqual(genericPin(exact),genericPin(initial.modeled_work))&&(!generic||genericPolicy(exact)&&genericApproved(initial,Date.now())&&exact.generic_model_approval_ref!==exact.approval_ref)&&(!season||exact.season_work_approval_ref===initial.modeled_work.season_work_approval_ref&&exact.preseason_work_approval_ref===initial.modeled_work.preseason_work_approval_ref&&exact.n_top_work_approval_ref===initial.modeled_work.n_top_work_approval_ref&&isDeepStrictEqual(exact.work_limits,initial.modeled_work.work_limits)&&!!exact.scenario_calendar)&&exact.max_model_operations===initial.modeled_work.max_model_operations&&exact.multi_cycle_approval_ref===initial.modeled_work.multi_cycle_approval_ref&&exact.max_model_water_m3===initial.modeled_work.max_model_water_m3&&Number.isSafeInteger(exact.valid_until_ms)&&exact.valid_until_ms<=until&&exact.valid_until_ms>Date.now(),
+   exact.reference_only!==true&&isDeepStrictEqual(genericPin(exact),genericPin(initial.modeled_work))&&(!generic||genericPolicy(exact)&&genericApproved(independentWater,Date.now())&&exact.generic_model_approval_ref!==exact.approval_ref)&&(!season||exact.season_work_approval_ref===initial.modeled_work.season_work_approval_ref&&exact.preseason_work_approval_ref===initial.modeled_work.preseason_work_approval_ref&&exact.n_top_work_approval_ref===initial.modeled_work.n_top_work_approval_ref&&isDeepStrictEqual(exact.work_limits,initial.modeled_work.work_limits)&&!!exact.scenario_calendar)&&exact.max_model_operations===initial.modeled_work.max_model_operations&&exact.multi_cycle_approval_ref===initial.modeled_work.multi_cycle_approval_ref&&exact.max_model_water_m3===initial.modeled_work.max_model_water_m3&&Number.isSafeInteger(exact.valid_until_ms)&&exact.valid_until_ms<=until&&exact.valid_until_ms>Date.now(),
    'ISOLATED_DEVICE_WORLD_CONSENT_DENIED');
   must(activeConsent===null||activeConsent===exact.approval_ref,'ISOLATED_DEVICE_WORLD_NEW_CONSENT_REQUIRED');activeConsent=exact.approval_ref;
   let finished=false,serial=Promise.resolve();
-  const live=()=>!finished&&active()&&current()&&Date.now()<exact.valid_until_ms;
+  const live=()=>!finished&&active()&&sharedWaterCurrent()&&current()&&Date.now()<exact.valid_until_ms;
   const {program_fact_id,...seasonScope}=p;
   const resource_ref='TEST_ONLY-reservoir-resource-'+sha(d.resource_approval_ref).slice(0,24);
   // Full verified prior-work effects are an operation precondition. The
@@ -877,7 +1078,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    return live()&&await serviceCurrent()&&live();
   };
   const readPolicy=async()=>{
-   if(!live())return null;
+   if(!live()||shared&&!await currentSowingEffect())return null;
    const b=await readDeviceBinding(d.reservoir_id);if(!b||!live())return null;
    return {purpose:'FIELD_SIMULATED_IRRIGATION_TEST_ONLY',status:'ACTIVE',scope,actor_id,owner_ref:initial.approval_ref,grant_ref:d.work_approval_ref,
     valid_until_ms:exact.valid_until_ms,device_id:d.reservoir_id,resource_ref,binding_ref:b.binding_fact_id,valve_id:d.valve_id,facility_ref:d.facility_ref,max_area_m2:d.max_area_m2,max_depth_mm:d.max_depth_mm,
@@ -888,21 +1089,23 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    readCurrentDeviceIds:()=>live()?[d.reservoir_id]:null}}:null;
   const facilityPlanning=createManagerConnectedSimulatedResourcePlanningPortV1({db:pool,scope:seasonScope,program_fact_id,actor_id,consent_valid_until_ms:exact.valid_until_ms,
    grantCurrent:async()=>live()&&typeof serviceCurrent==='function'&&await serviceCurrent(),readConnectionGrant,readResourceAdmission});
-  const facility=createManagerLocalSingleFacilitySupportV1({consent:exact,readAdmission:()=>active()?initial:null,readBinding:readDeviceBinding,readResources:facilityPlanning.readSimulatedResources,resource_ref,current:live});
+  const facility=createManagerLocalSingleFacilitySupportV1({consent:exact,readAdmission:()=>active()&&sharedWaterCurrent()?independentWater:null,readBinding:readDeviceBinding,readResources:facilityPlanning.readSimulatedResources,resource_ref,current:live});
   // Read-only existing journal; producer never claims or writes a model
   // receipt. Absolute simulated stock derives from already committed model
   // receipts. No mutation or separate persistence subsystem is introduced.
-  const journal=createIsolatedAutonomousProductJournalV1({pool,scope:p,actor_id,approval_ref:exact.approval_ref,valid_until_ms:exact.valid_until_ms,max_model_water_m3:exact.max_model_water_m3,max_model_operations:exact.max_model_operations,...(generic?{generic_model_approval_ref:exact.generic_model_approval_ref,generic_model_allowed_kinds:exact.generic_model_allowed_kinds,generic_model_max_cost:exact.generic_model_max_cost,generic_model_currency:exact.generic_model_currency,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(exact.multi_cycle_approval_ref?{multi_cycle_approval_ref:exact.multi_cycle_approval_ref,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(season?{season_work_approval_ref:exact.season_work_approval_ref,preseason_work_approval_ref:exact.preseason_work_approval_ref,...(exact.n_top_work_approval_ref?{n_top_work_approval_ref:exact.n_top_work_approval_ref}:{}),work_limits:exact.work_limits,scenario_calendar:exact.scenario_calendar,scenario_not_before_ms:exact.created_at_ms,interval_ms:exact.interval_ms}:{}),
+  const journal=shared?actualJournal:createIsolatedAutonomousProductJournalV1({pool,scope:p,actor_id,approval_ref:exact.approval_ref,valid_until_ms:exact.valid_until_ms,max_model_water_m3:exact.max_model_water_m3,max_model_operations:exact.max_model_operations,...(generic?{generic_model_approval_ref:exact.generic_model_approval_ref,generic_model_allowed_kinds:exact.generic_model_allowed_kinds,generic_model_max_cost:exact.generic_model_max_cost,generic_model_currency:exact.generic_model_currency,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(exact.multi_cycle_approval_ref?{multi_cycle_approval_ref:exact.multi_cycle_approval_ref,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(season?{season_work_approval_ref:exact.season_work_approval_ref,preseason_work_approval_ref:exact.preseason_work_approval_ref,...(exact.n_top_work_approval_ref?{n_top_work_approval_ref:exact.n_top_work_approval_ref}:{}),work_limits:exact.work_limits,scenario_calendar:exact.scenario_calendar,scenario_not_before_ms:exact.created_at_ms,interval_ms:exact.interval_ms}:{}),
    require_product_consent_journal:true,grantCurrent:live,clock:Date.now,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+  const currentWaterJournal=()=>shared?journal.readWaterReceiptState({scope:p,actor_id}):journal.readPort.read({scope:p,actor_id});
   const stockLane=season?await preparePreseason(exact,current,serviceCurrent,fieldSource,journal):null;
   const state=async(bound,expected=null)=>{
-   if(!live()||!bound)return null;const item=await journal.readPort.read({scope:p,actor_id});
+   if(!live()||!bound)return null;const item=await currentWaterJournal(),sowingEffectProof=shared?await currentSowingEffect():null;
    // Unknown journal read after an earlier raw publication must never
    // reset absolute stock to its initial owner value.
+   if(shared&&!item)return null;
    if(generic&&!item){const raw=await readManagerLocalSimulatedRawV1(pool,scope,d.reservoir_id,'tank_volume');if(!raw?.absent)return null;}
    const needsTopEffect=season&&!!exact.n_top_work_approval_ref&&(item?.receipts?.length||item?.receipt)&&item?.work_receipts?.length===3;
    const nTopEffectCurrent=!!needsTopEffect&&await assertSeasonWorkEffectsCurrent();
-   const desired=projectManagerLocalSimulatedReservoirStateV1({item,consent:exact,devices:d,resource_ref,binding_ref:bound.binding_fact_id,expected,nTopEffectCurrent});
+   const desired=projectManagerLocalSimulatedReservoirStateV1({item,consent:exact,devices:d,resource_ref,binding_ref:bound.binding_fact_id,expected,nTopEffectCurrent,sowingEffectProof});
    return live()?desired:null;
   };
   const metricUnits={tank_volume:'m3',pump_flow:'m3/h',pump_ready:'bool'};
@@ -948,12 +1151,12 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   };
   const confirmResourceEffect=async receipt=>{
    if(!generic||!live()||typeof serviceCurrent!=='function'||!await serviceCurrent())return false;
-   const bound=await readDeviceBinding(d.reservoir_id),item=await journal.readPort.read({scope:p,actor_id});
+   const bound=await readDeviceBinding(d.reservoir_id),item=await currentWaterJournal(),sowingEffectProof=shared?await currentSowingEffect():null;
    if(!bound||!item||!live())return false;
-   const desired=projectManagerLocalSimulatedReservoirStateV1({item,consent:exact,devices:d,resource_ref,binding_ref:bound.binding_fact_id,expected:receipt});
+   const desired=projectManagerLocalSimulatedReservoirStateV1({item,consent:exact,devices:d,resource_ref,binding_ref:bound.binding_fact_id,expected:receipt,sowingEffectProof});
    if(!desired)return false;
    const currentRaw=await latestRaw(bound,desired);
-   return currentRaw.ok&&Date.now()-currentRaw.first<d.max_age_ms&&await verifyManagerLocalGenericReservoirEffectV1({pool,consent:exact,devices:d,resource_ref,binding:bound,item,receipt,zone_id:initial.modeled_work.source?.zone_id})&&
+   return currentRaw.ok&&Date.now()-currentRaw.first<d.max_age_ms&&await verifyManagerLocalGenericReservoirEffectV1({pool,consent:exact,devices:d,resource_ref,binding:bound,item,receipt,zone_id:independentWater.modeled_work.source?.zone_id,sowingEffectProof})&&
     isDeepStrictEqual(await readDeviceBinding(d.reservoir_id),bound)&&await serviceCurrent()&&live();
   };
   return Object.freeze({...(stockLane?{planning:stockLane.planning,fieldWork:stockLane.fieldWork,assertSeasonWorkEffectsCurrent}:{}),readPolicy,readResourceAdmission,readConnectionGrant,readSingleFacilitySupport:facility.readSingleFacilitySupport,assertSingleFacilitySupportCurrent:facility.assertSingleFacilitySupportCurrent,readCurrentSingleFacilitySupport:facility.readCurrentSingleFacilitySupport,

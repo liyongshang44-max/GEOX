@@ -73,6 +73,10 @@ export async function bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword,c
  CREATE POLICY isolated_manager_write ON public.facts FOR INSERT TO geox_i1_isolated_manager_v1 WITH CHECK(
  (source='control' AND record_json->>'type' IN ('field_created_v1','field_updated_v1','field_season_upserted_v1','device_bound_to_field_v1'))
  OR (source='manager/field-program/v1' AND record_json->>'type'='field_program_v1')
+ OR (source='manager/field-program-intent/v1' AND record_json->>'type'='field_program_intent_only_v1'
+     AND record_json->'payload' @> '{"status":"INTENT_ONLY","test_only":true,"action_authority":false,"production_eligible":false}'::jsonb
+     AND record_json->'payload' ?& ARRAY['tenant_id','project_id','group_id','field_id','actor_id','program_id','request_id']
+     AND NOT (record_json->'payload' ?| ARRAY['season_id','start_date','end_date','manager_reported_sowing','manager_reported_stage','execution_policy']))
  OR (source='manager/production-inputs/v1' AND record_json->>'type'='manager_production_inputs_v1')
  OR (source='manager/shared-resource-inputs/v1' AND record_json->>'type'='manager_shared_resource_inputs_v1')
  OR (source='fop/autonomous/product-consent/test-only/v1' AND record_json->>'type'='fop_autonomous_product_consent_test_only_v1')
@@ -99,7 +103,18 @@ export async function bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword,c
   await lock.query('SAVEPOINT denied_identity_change');
   await assert.rejects(()=>lock.query("UPDATE public.device_index_v1 SET device_id=device_id WHERE tenant_id='TEST_ONLY-preflight' AND device_id='TEST_ONLY-lock-row'"),e=>e.code==='42501');
   await lock.query('ROLLBACK TO SAVEPOINT denied_identity_change');
+  // Ordinary pending intent is a distinct original fact type, never a
+  // season or execution grant. Verify the dedicated TEST_ONLY role can
+  // append this exact type, rejects unsafe variants, and rolls back proof.
+  const intentPayload={tenant_id:'TEST_ONLY-preflight',project_id:'TEST_ONLY-preflight',group_id:'TEST_ONLY-preflight',field_id:'TEST_ONLY-preflight',actor_id:'TEST_ONLY-preflight',program_id:'TEST_ONLY-preflight',request_id:'TEST_ONLY-preflight',status:'INTENT_ONLY',test_only:true,action_authority:false,production_eligible:false};
+  const intentInsert=(id,payload)=>lock.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),'manager/field-program-intent/v1',$2::jsonb)",[id,JSON.stringify({type:'field_program_intent_only_v1',payload})]);
+  assert.equal((await intentInsert('TEST_ONLY-preflight-intent',intentPayload)).rowCount,1);
+  for(const bad of [{action_authority:true},{test_only:false},{production_eligible:true},{season_id:'TEST_ONLY-forbidden'},{status:'DRAFT'}]){
+   await lock.query('SAVEPOINT denied_intent');await assert.rejects(()=>intentInsert('TEST_ONLY-preflight-denied-intent',{...intentPayload,...bad}),e=>e.code==='42501');await lock.query('ROLLBACK TO SAVEPOINT denied_intent');await lock.query('RELEASE SAVEPOINT denied_intent');
+  }
   await lock.query('ROLLBACK');
+  assert.equal((await lock.query("SELECT count(*)::int n FROM public.facts WHERE fact_id LIKE 'TEST_ONLY-preflight%intent'")).rows[0].n,0);
+  console.log('D91_MANAGER_INTENT_ONLY_RLS_PASS',JSON.stringify({exact_intent_insert:true,unsafe_variants_denied:5,temporary_facts_rolled_back:true}));
   assert.equal((await lock.query("SELECT count(*)::int n FROM public.device_index_v1 WHERE tenant_id='TEST_ONLY-preflight'")).rows[0].n,0);
   console.log('D23_MANAGER_DEVICE_ROW_LOCK_ONLY_PASS',JSON.stringify({lock:true,actual_update_denied:true,temporary_row_rolled_back:true,no_fact:true}));
  }finally{await lock.query('ROLLBACK').catch(()=>{});lock.release();}

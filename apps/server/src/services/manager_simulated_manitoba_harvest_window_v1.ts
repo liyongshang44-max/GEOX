@@ -20,6 +20,10 @@ export const MANITOBA_GRAIN_HARVEST_SOURCE_V1=Object.freeze({
 } as const);
 export const MANITOBA_GRAIN_HARVEST_SOURCE_DIGEST_V1=digest(MANITOBA_GRAIN_HARVEST_SOURCE_V1);
 type OriginalBytes={source:Uint8Array;copyright:Uint8Array;rights:Uint8Array};
+export const MANITOBA_DIRECT_MATURITY_ORIGINAL_SHA256_V1='d97f99709fa5db8c6b2b49f1420c9b8d57de4af9aed677576b61ba84edaa99e2';
+export function verifyManitobaDirectMaturityOriginalV1(b:Uint8Array):boolean{
+ try{return b.byteLength>0&&createHash('sha256').update(b).digest('hex')===MANITOBA_DIRECT_MATURITY_ORIGINAL_SHA256_V1;}catch{return false;}
+}
 // A reader must retain/re-read exact authorized original bytes, not a digest
 // claimed by an Owner fixture. Unit tests can inject that trusted read seam.
 export function verifyManitobaHarvestOriginalsV1(b:OriginalBytes):boolean{
@@ -37,6 +41,11 @@ export const MANITOBA_HARVEST_RAW_ROLE_METRICS_V1={
  reception:[['harvest_wet_receiving_available_kg','kg']],
  drying:[['harvest_dryer_accept_available_kg','kg'],['harvest_dryer_safe_route_ready','bool'],['harvest_dryer_target_moisture_pct','percent']],
  storage:[['harvest_dry_storage_available_kg','kg'],['harvest_dry_storage_safe_ready','bool']]
+} as const;
+// A-only direct maturity observations. The existing B metric set and
+// legacy technical reference are unchanged.
+export const MANITOBA_A_HARVEST_RAW_ROLE_METRICS_V1={...MANITOBA_HARVEST_RAW_ROLE_METRICS_V1,
+ phenology:[...PREHARVEST.phenology,['preharvest_no_premature_frost','bool'],['preharvest_no_premature_disease','bool'],['preharvest_no_premature_death','bool']]
 } as const;
 type Role=keyof typeof MANITOBA_HARVEST_RAW_ROLE_METRICS_V1;
 type Scope=SimulatedScenarioCalendarV1['scope'];
@@ -57,15 +66,16 @@ type Permit=typeof flags&{scope:Scope;program_fact_id:string;region:'CA-MB';crop
  devices:Record<Role,string>;content_sha256:string};
 type CurrentIdentity={scope:Scope;program_fact_id:string;region:string;crop_code:string;product_type:string;cultivar_id:string;boundary_sha256:string};
 export type ManitobaExternalHarvestOriginV1={semantics:'EXTERNAL_OBSERVED_B_ORIGIN_TEST_ONLY';thermal_input:Parameters<typeof projectExternalObservedManagerThermalSourceV1>[0]};
+export type ManitobaSettledHarvestOriginV1={semantics:'ORIGINAL_SETTLED_A_MODEL_CHRONOLOGY_TEST_ONLY_NOT_ACTUAL';scope:Scope&{program_fact_id:string};consent_ref:string;region:'CA-MB';crop_code:'CORN';product_type:'GRAIN_MAIZE';cultivar_id:string;boundary_sha256:string;sowing_receipt_id:string;sowing_receipt_sha256:string;seed_effect_sha256:string;p_effect_sha256:string;settlement_sha256:string;model_sowing_day:string;model_calendar_sha256:string;retained_sowing_source_ref:string;retained_sowing_source_sha256:string;source_context_sha256:string;thermal_history_sha256:string;logical_as_of:string;settlement_retained_at_ms:number;latest_thermal_retained_at_ms:number;valid_until_ms:number;test_only:true;production_hold:true;physical_execution:false;action_authority:false;formal_eligible:false;actual_sowing_established:false;modeled_maturity_established:false;harvest_decision_established:false;content_sha256:string};
 export type ManitobaHarvestWindowInputV1={
  calendar:SimulatedScenarioCalendarV1;history:SimulatedScenarioHistoryV1;window:SimulatedScenarioWallWindowV1;
  permit:Permit;current_identity:CurrentIdentity;logical_as_of:string;now_ms:number;
- rows:SimulatedScenarioRawRowV1[];bindings:Binding[];external_origin?:ManitobaExternalHarvestOriginV1;
+ rows:SimulatedScenarioRawRowV1[];bindings:Binding[];external_origin?:ManitobaExternalHarvestOriginV1;settled_origin?:ManitobaSettledHarvestOriginV1;
 };
 type Ports={
  // Caller binds these to independently admitted rights and exact current
  // scientific/engineering policy, current program/boundary and raw custody.
- externalOriginCurrent?:(origin:ManitobaExternalHarvestOriginV1)=>boolean;verifyOriginals:()=>boolean;permitCurrent:(p:Permit)=>boolean;identityCurrent:(i:CurrentIdentity)=>boolean;grantCurrent:()=>boolean;rawCurrent:(history_sha256:string)=>boolean;
+ verifyDirectMaturityOriginals?:()=>boolean;settledOriginCurrent?:(origin:ManitobaSettledHarvestOriginV1)=>boolean;externalOriginCurrent?:(origin:ManitobaExternalHarvestOriginV1)=>boolean;verifyOriginals:()=>boolean;permitCurrent:(p:Permit)=>boolean;identityCurrent:(i:CurrentIdentity)=>boolean;grantCurrent:()=>boolean;rawCurrent:(history_sha256:string)=>boolean;
 };
 export function projectManitobaSimulatedHarvestWindowV1(i:ManitobaHarvestWindowInputV1,p:Ports){
  try{
@@ -83,7 +93,18 @@ export function projectManitobaSimulatedHarvestWindowV1(i:ManitobaHarvestWindowI
    q.kernel_support!=='INDEPENDENT_REPRESENTATIVE_WET_BASIS_PREHARVEST'||q.phenology_support!=='INDEPENDENT_REPRESENTATIVE_BLACK_LAYER_PREHARVEST')return hold('MANITOBA_HARVEST_SCOPE_METHOD_ADMISSION_INVALID');
   const originalSow=h.admissions.find(a=>a.kind==='SOWING_RECEIPT');
   let externalOriginReference:{semantics:'EXTERNAL_OBSERVED_B_ORIGIN_TEST_ONLY';source_data_class:'VIRTUAL_EXTERNAL_DEVICE_TEST_ONLY';event_id:string;proof_sha256:string;thermal_result_sha256:string;source_context_sha256:string;modeled_stage:'R6_OR_LATER_MODEL_ESTIMATE';sowing_receipt_id:null;actual_sowing_established:false;valid_until_ms:number}|null=null;
-  if(i.external_origin!==undefined){
+  const settled=i.settled_origin;
+  if(settled!==undefined){
+   const {content_sha256,...originBody}=settled;
+   // A actual retained placement and independent chronological evidence;
+   // not an externally observed B event or a fabricated scenario SOW receipt.
+   if(i.external_origin!==undefined||originalSow||p.verifyDirectMaturityOriginals?.()!==true||p.settledOriginCurrent?.(settled)!==true||!hex(content_sha256)||digest(originBody)!==content_sha256||
+    settled.semantics!=='ORIGINAL_SETTLED_A_MODEL_CHRONOLOGY_TEST_ONLY_NOT_ACTUAL'||settled.test_only!==true||settled.production_hold!==true||settled.physical_execution!==false||settled.action_authority!==false||settled.formal_eligible!==false||settled.actual_sowing_established!==false||settled.modeled_maturity_established!==false||settled.harvest_decision_established!==false||
+    !same(settled.scope,c.scope)||settled.scope.program_fact_id!==c.program_fact_id||settled.region!==s.region||settled.crop_code!==s.crop_code||settled.product_type!==s.product_type||settled.cultivar_id!==s.cultivar_id||settled.boundary_sha256!==s.boundary_sha256||
+    !id(settled.consent_ref)||!id(settled.sowing_receipt_id)||!id(settled.retained_sowing_source_ref)||![settled.sowing_receipt_sha256,settled.seed_effect_sha256,settled.p_effect_sha256,settled.settlement_sha256,settled.model_calendar_sha256,settled.retained_sowing_source_sha256,settled.source_context_sha256,settled.thermal_history_sha256].every(hex)||
+    settled.logical_as_of!==logical||!/^\d{4}-\d{2}-\d{2}$/.test(settled.model_sowing_day)||settled.model_sowing_day< c.start_day||settled.model_sowing_day>=logical.slice(0,10)||!ms(settled.settlement_retained_at_ms)||!ms(settled.latest_thermal_retained_at_ms)||settled.latest_thermal_retained_at_ms<=settled.settlement_retained_at_ms||settled.latest_thermal_retained_at_ms>now||
+    !ms(settled.valid_until_ms)||now>=settled.valid_until_ms||w.not_before_ms<settled.latest_thermal_retained_at_ms)return hold('MANITOBA_A_SETTLED_ORIGIN_NOT_CURRENT');
+  }else if(i.external_origin!==undefined){
    const o=i.external_origin,t=o.thermal_input,proof=t?.source?.external_observed_sowing;
    if(originalSow||o.semantics!=='EXTERNAL_OBSERVED_B_ORIGIN_TEST_ONLY'||p.externalOriginCurrent?.(o)!==true||!proof||proof.source_data_class!=='VIRTUAL_EXTERNAL_DEVICE_TEST_ONLY'||proof.region_id!=='CA-MB'||proof.crop_code!==s.crop_code||proof.cultivar_id!==s.cultivar_id||proof.scope.boundary_sha256!==s.boundary_sha256||!same(proof.scope,c.scope)||proof.scope.program_fact_id!==c.program_fact_id||!keys.filter(k=>k!=='program_id').every(k=>t.scope[k as keyof typeof t.scope]===c.scope[k])||t.scope.program_fact_id!==c.program_fact_id||t.crop_code!==s.crop_code||t.cultivar_id!==s.cultivar_id||t.scope.boundary_sha256!==s.boundary_sha256||!instant(t.as_of)||Date.parse(t.as_of)!==now||localDate(Date.parse(t.as_of),proof.local_time_zone)!==logical.slice(0,10)||localDate(Date.parse(logical),proof.local_time_zone)!==logical.slice(0,10)||proof.latest_date>=logical.slice(0,10)||t.season_start!==c.start_day||t.season_end!==c.end_day||Date.parse(proof.valid_until)<=now)return hold('MANITOBA_EXTERNAL_SOWING_ORIGIN_NOT_CURRENT');
    // The thermal source is a verified independent B reference, NOT an old
@@ -94,12 +115,13 @@ export function projectManitobaSimulatedHarvestWindowV1(i:ManitobaHarvestWindowI
    if(thermal.status!=='THERMAL_REFERENCE_ONLY'||!stage||stage.resolved_biological_stage!=='R6_OR_LATER_MODEL_ESTIMATE'||stage.candidate_biological_stages.length!==1||stage.epistemic_class!=='THERMAL_MODEL_DERIVED'||stage.observed_biological_stage_claimed!==false||thermal.science_authority!==false||thermal.action_authority!==false||thermal.production_eligible!==false||!('external_observed_sowing_reference' in thermal)||thermal.external_observed_sowing_reference?.proof_sha256!==proof.proof_sha256||!hex(t.source.admitted_context_sha256)||!('display_valid_until' in thermal)||!instant(thermal.display_valid_until)||Date.parse(thermal.display_valid_until)<=now)return hold('MANITOBA_EXTERNAL_MATURITY_MODEL_NOT_QUALIFIED');
    externalOriginReference={semantics:o.semantics,source_data_class:proof.source_data_class,event_id:proof.event_id,proof_sha256:proof.proof_sha256,thermal_result_sha256:digest(thermal),source_context_sha256:t.source.admitted_context_sha256,modeled_stage:'R6_OR_LATER_MODEL_ESTIMATE',sowing_receipt_id:null,actual_sowing_established:false,valid_until_ms:Math.min(Date.parse(proof.valid_until),Date.parse(thermal.display_valid_until))};
   }else if(!originalSow||originalSow.modeled_day>=logical.slice(0,10))return hold('MANITOBA_HARVEST_SOWING_NOT_ADMITTED');
-  const names=Object.keys(MANITOBA_HARVEST_RAW_ROLE_METRICS_V1) as Role[],devices=names.map(n=>q.devices?.[n]);
+  const metricsByRole=settled?MANITOBA_A_HARVEST_RAW_ROLE_METRICS_V1:MANITOBA_HARVEST_RAW_ROLE_METRICS_V1;
+  const names=Object.keys(metricsByRole) as Role[],devices=names.map(n=>q.devices?.[n]);
   if(!devices.every(id)||new Set(devices).size!==names.length)return hold('MANITOBA_HARVEST_DISTINCT_DEVICE_SUPPORT_REQUIRED');
   const rows=new Map(i.rows.map(r=>[r.fact_id,r]));if(rows.size!==i.rows.length)return hold('MANITOBA_HARVEST_RAW_ROWS_AMBIGUOUS');
-  const values={} as Record<Role,Record<string,unknown>[]>,refs:string[]=[];let until=Math.min(q.valid_until_ms,w.valid_until_ms,externalOriginReference?.valid_until_ms??Infinity);
+  const values={} as Record<Role,Record<string,unknown>[]>,refs:string[]=[];let until=Math.min(q.valid_until_ms,w.valid_until_ms,externalOriginReference?.valid_until_ms??Infinity,settled?.valid_until_ms??Infinity);
   for(const n of names){
-   const metrics=MANITOBA_HARVEST_RAW_ROLE_METRICS_V1[n],bs=c.bindings.filter(b=>metrics.every(([metric,unit])=>b.observations.some(x=>x.metric===metric&&x.unit===unit)));
+   const metrics=metricsByRole[n],bs=c.bindings.filter(b=>metrics.every(([metric,unit])=>b.observations.some(x=>x.metric===metric&&x.unit===unit)));
    if(bs.length!==1||bs[0].device_id!==q.devices[n])return hold('MANITOBA_HARVEST_DEVICE_CAPABILITY_MISMATCH');
    const b=bs[0],bindings=i.bindings.filter(x=>x.device_id===b.device_id);
    if(bindings.length!==1)return hold('MANITOBA_HARVEST_DEVICE_BINDING_UNKNOWN');
@@ -107,7 +129,7 @@ export function projectManitobaSimulatedHarvestWindowV1(i:ManitobaHarvestWindowI
    const selected=n==='kernel'?a:a.slice(-1);values[n]=[];
    if(!selected.length||selected.length>256)return hold('MANITOBA_HARVEST_CURRENT_RAW_ROLE_REQUIRED');
    for(const event of selected){
-    if(event.approval_ref!==w.approval_ref||event.wall_observed_at_ms<q.valid_from_ms||now-event.wall_observed_at_ms>=b.max_age_ms)return hold('MANITOBA_HARVEST_RAW_ROLE_STALE');
+    if(event.approval_ref!==w.approval_ref||event.wall_observed_at_ms<q.valid_from_ms||settled&&event.wall_observed_at_ms<=settled.latest_thermal_retained_at_ms||now-event.wall_observed_at_ms>=b.max_age_ms)return hold('MANITOBA_HARVEST_RAW_ROLE_STALE');
     const raw=event.raw_refs.map(r=>rows.get(r.split(':')[0]));
     if(raw.some(r=>!r))return hold('MANITOBA_HARVEST_RAW_ROLE_BYTES_REQUIRED');
     const prefix=h.admissions.slice(0,h.admissions.indexOf(event)),prior={calendar_sha256:h.calendar_sha256,admissions:prefix,history_sha256:digest([h.calendar_sha256,prefix])};
@@ -130,7 +152,7 @@ export function projectManitobaSimulatedHarvestWindowV1(i:ManitobaHarvestWindowI
   if(new Set(kernel.map(x=>x.preharvest_kernel_sample_id)).size!==kernel.length||kernel.some(x=>!pct(x.preharvest_kernel_moisture)||!pct(x.preharvest_kernel_uncertainty)))return hold('MANITOBA_HARVEST_KERNEL_SAMPLE_INVALID');
   const upper=Math.max(...kernel.map(x=>Number(x.preharvest_kernel_moisture)+Number(x.preharvest_kernel_uncertainty)));
   if(upper>=30)return hold('MANITOBA_HARVEST_MOISTURE_UPPER_NOT_BELOW_30');
-  if(values.phenology[0].preharvest_black_layer!==true)return hold('MANITOBA_HARVEST_INDEPENDENT_MATURITY_REQUIRED');
+  if(values.phenology[0].preharvest_black_layer!==true||settled&&['preharvest_no_premature_frost','preharvest_no_premature_disease','preharvest_no_premature_death'].some(k=>values.phenology[0][k]!==true))return hold('MANITOBA_HARVEST_INDEPENDENT_MATURITY_REQUIRED');
   if(values.access[0].harvest_field_trafficable!==true||values.weather[0].harvest_weather_access!==true||values.equipment[0].harvest_combine_ready!==true||values.calibration[0].harvest_combine_calibrated!==true||values.calibration[0].harvest_calibrated_combine_id!==q.devices.equipment||Object.values(values.risk[0]).some(v=>v!==true))return hold('MANITOBA_HARVEST_ACCESS_EQUIPMENT_OR_RISK_NOT_READY');
   const wx=values.weather[0],eq=values.equipment[0],starts=[wx.harvest_weather_start,eq.harvest_combine_start],ends=[wx.harvest_weather_end,eq.harvest_combine_end];
   const dayEnd=new Date(Date.parse(logical.slice(0,10)+'T00:00:00.000Z')+86400000).toISOString();
@@ -140,9 +162,9 @@ export function projectManitobaSimulatedHarvestWindowV1(i:ManitobaHarvestWindowI
   const quantities=[values.transport[0].harvest_transport_available_kg,values.reception[0].harvest_wet_receiving_available_kg,values.drying[0].harvest_dryer_accept_available_kg,values.storage[0].harvest_dry_storage_available_kg];
   const target=values.drying[0].harvest_dryer_target_moisture_pct;
   if(!quantities.every(x=>num(x)&&x>0)||!pct(target)||target>15||values.drying[0].harvest_dryer_safe_route_ready!==true||values.storage[0].harvest_dry_storage_safe_ready!==true)return hold('MANITOBA_HARVEST_WET_GRAIN_ROUTE_NOT_READY');
-  if(now>=until||p.grantCurrent()!==true||p.permitCurrent(q)!==true||p.identityCurrent(s)!==true||p.rawCurrent(h.history_sha256)!==true||i.external_origin&&p.externalOriginCurrent?.(i.external_origin)!==true)return hold('MANITOBA_HARVEST_EVIDENCE_CHANGED');
+  if(now>=until||p.grantCurrent()!==true||p.permitCurrent(q)!==true||p.identityCurrent(s)!==true||p.rawCurrent(h.history_sha256)!==true||i.external_origin&&p.externalOriginCurrent?.(i.external_origin)!==true||settled&&p.settledOriginCurrent?.(settled)!==true)return hold('MANITOBA_HARVEST_EVIDENCE_CHANGED');
   const result={...flags,status:'TEST_ONLY_CONDITIONAL_HARVEST_WINDOW' as const,qualification:q.qualification,scope:structuredClone(c.scope),program_fact_id:c.program_fact_id,region:q.region,crop_code:q.crop_code,product_type:q.product_type,cultivar_id:q.cultivar_id,boundary_sha256:q.boundary_sha256,calendar_sha256:h.calendar_sha256,history_sha256:h.history_sha256,source_digest:q.source_digest,permit_sha256:q.content_sha256,
-    ...(externalOriginReference?{external_observed_origin:externalOriginReference}:{}),moisture_upper_bound_pct:upper,logical_window:{start,end},logical_as_of:logical,wall_as_of_ms:now,valid_until_ms:until,admission_sha256_refs:refs,
+    ...(externalOriginReference?{external_observed_origin:externalOriginReference}:{}),...(settled?{original_settled_origin_sha256:settled.content_sha256,original_sowing_receipt_id:settled.sowing_receipt_id,direct_maturity_source_sha256:MANITOBA_DIRECT_MATURITY_ORIGINAL_SHA256_V1,independent_direct_maturity_semantics:'REPRESENTATIVE_BLACK_LAYER_WITH_NO_PREMATURE_TERMINATION_TEST_ONLY'}:{}),moisture_upper_bound_pct:upper,logical_window:{start,end},logical_as_of:logical,wall_as_of_ms:now,valid_until_ms:until,admission_sha256_refs:refs,
     equipment_device_id:q.devices.equipment,transport_device_id:q.devices.transport,wet_receiving_device_id:q.devices.reception,dryer_device_id:q.devices.drying,dry_storage_device_id:q.devices.storage,
     transport_capacity_kg:quantities[0] as number,wet_receiving_capacity_kg:quantities[1] as number,dryer_capacity_kg:quantities[2] as number,dry_storage_capacity_kg:quantities[3] as number,
     wet_route_capacity_kg:Math.min(...quantities as number[]),modeled_harvest_mass_kg:null,actual_harvest_mass_kg:null,modeled_harvest_effect_established:false,optimal_harvest_timing_established:false};

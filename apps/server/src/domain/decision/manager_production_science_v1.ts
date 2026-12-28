@@ -1,6 +1,7 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
 import {legacyProductionAdapterV1,resolveManagerProductionScienceAdapterV1} from "./manager_reviewed_production_adapters_v1.js";
+import {MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1,MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1} from "../agronomy/manitoba-grain-maize-nutrient-profile-v1.mjs";
 import {MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1} from "../agronomy/manitoba-grain-maize-sowing-source-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
@@ -79,6 +80,18 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
  }else if(refs.some(r=>r.role==='sowing.population_reference'))fail();
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
+ const mbNutrient=refs.filter(r=>r.role==="independent.manitoba_nutrient_source_manifest");
+ const mbNutrientSites=[i.nitrogen?.site,i.phosphorus_potassium?.site].filter(s=>s?.region==="CA-MB");
+ if(mbNutrientSites.length){
+  if(mbNutrient.length!==1||mbNutrient[0].ref!=="sha256:"+MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1||!sameHash(mbNutrient[0].sha256,MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1)||mbNutrientSites.some(s=>s?.source_manifest_sha256!==MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1))fail();
+ }else if(mbNutrient.length)fail();
+ const mbMicro=refs.filter(r=>r.role==="independent.manitoba_micronutrient_diagnostic_profile");
+ const microSite=i.phosphorus_potassium?.site;
+ if(microSite?.region==="CA-MB"&&microSite?.micronutrient_review_version!==undefined){
+  if(microSite.micronutrient_review_version!=="MANITOBA_LIMITED_PRE_SOWING_PRECONDITIONS_V1"||microSite.micronutrient_profile_sha256!==MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1||mbMicro.length!==1||mbMicro[0].ref!=="sha256:"+MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1||!sameHash(mbMicro[0].sha256,MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1))fail();
+ }else if(mbMicro.length)fail();
+
+
  for(const k of ["site","soil","inputs","grain_analysis","p_fertilizer"] as const)selected(refs,"phosphorus_potassium."+k,i.phosphorus_potassium?.[k]);
  const pdfLabelPins=refs.filter(x=>x.role===reviewedPhosphorusPdfLabelRole);
  if(pdfLabelPins.length===1){const pin=pdfLabelPins[0],label=i.phosphorus_potassium?.p_fertilizer;if(!label||pin.ref!=='sha256:'+pin.sha256||!isIssuedReviewedPhosphorusPdfLabelV1(label,pin.sha256))fail();}else if(pdfLabelPins.length>1)fail();
@@ -195,7 +208,7 @@ export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1
  };
 }
 
-export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void){
+export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void,onCurrentNitrogenInputs?:(inputs:Inputs['nitrogen'])=>void,onCurrentWorkInputs?:(inputs:Pick<Inputs,'nitrogen'|'sowing'|'phosphorus_potassium'>)=>void){
  // Never replace an old missing-source snapshot with a new source on replay.
  // A publication pin belongs to Basis, not to the external field-data reader.
  const publicationRole="adr.cbgv.table36";
@@ -255,5 +268,9 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  const saved={selection,input_sha256,result,result_sha256:digest(result),
   ...(regionalSoilContext?{regional_soil_context:regionalSoilContext,regional_soil_context_sha256:digest(regionalSoilContext)}:{})};
  resolved?.assertCurrent();
+ // Private current service callback only. Never append raw source inputs to
+ // the returned/persisted Basis or ordinary manager preview.
+ if(mode==='CURRENT'&&onCurrentNitrogenInputs&&resolved)onCurrentNitrogenInputs(structuredClone(inputs.nitrogen));
+ if(mode==='CURRENT'&&onCurrentWorkInputs&&resolved)onCurrentWorkInputs(structuredClone({nitrogen:inputs.nitrogen,sowing:inputs.sowing,phosphorus_potassium:inputs.phosphorus_potassium}));
  return saved;
 }

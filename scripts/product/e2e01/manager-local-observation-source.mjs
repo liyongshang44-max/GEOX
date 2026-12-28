@@ -36,7 +36,7 @@ export function validateIsolatedObservationAdmissionV1(a,owner,now=Date.now()){
    Array.isArray(updates)&&updates.length>=1&&updates.length<=8&&updates.every((r,i)=>exact(r,['available_at_ms','seedbed_fine'])&&ms(r.available_at_ms)&&r.available_at_ms<f.start_at_ms&&(r.seedbed_fine===null||typeof r.seedbed_fine==='boolean')&&(!i||r.available_at_ms>updates[i-1].available_at_ms))&&(!Object.hasOwn(a,'manual_sowing')||validateIsolatedManualSowingAdmissionV1(a.manual_sowing,a,owner,now));
  }catch{return false;}
 }
-export async function prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader}){
+export async function prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader,registeredManualEffectProvider}){
  const a=structuredClone(readAdmission()?.observation_reference),scope=structuredClone(consent.scope),actor='fdw_'+profile.subject;
  if(process.env.NODE_ENV==='production'||!validateIsolatedObservationAdmissionV1(a,consent.owner_ref)||a.approval_ref!==consent.manual_work_request_approval_ref||a.approval_ref===consent.approval_ref||a.source.approval_ref===consent.approval_ref||a.valid_until_ms<consent.valid_until_ms||
     consent.reference_only!==true||consent.continuous_reference!==true||consent.max_model_operations!==0||consent.max_model_water_m3!==0||consent.test_only!==true||consent.production_hold!==true||consent.physical_execution!==false||consent.actor_id!==actor||
@@ -159,7 +159,7 @@ export async function prepareManagerLocalObservationSourceV1({pool,profile,conse
    return validEntry()&&!!readPermit()&&checks?.length===1&&checks[0].reasons?.length===1&&checks[0].reasons[0]==='SEEDBED_UNKNOWN'&&currentSeedbedObservationDependencyV1(result.result,q,Date.now(),true);
   }catch{return false;}
  };
- let modeled=null;try{if(a.manual_sowing)modeled=await prepareManagerLocalManualSowingSourceV1({pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority});}catch(error){closed=true;clearInterval(timer);entry=null;await busy;throw error;}
+ let modeled=null;try{if(a.manual_sowing)modeled=await prepareManagerLocalManualSowingSourceV1({pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority,registeredManualEffectProvider});}catch(error){closed=true;clearInterval(timer);entry=null;await busy;throw error;}
  // This port runs behind the original manager route's own auth/read checks;
  // the independent signed service still verifies each exact source. No
  // manager token is minted/reused as service authority and no CAPTURE access.
@@ -167,6 +167,6 @@ export async function prepareManagerLocalObservationSourceV1({pool,profile,conse
   if(!modeled||!same(g,scope,fieldKeys)||g.actor_id!==actor||g.action!=='READ_DECISION_BASIS'||!Number.isSafeInteger(g.valid_until_ms)||g.valid_until_ms<=Date.now()||!current())return null;
   const bg=await readGrant('READ_DECISION_BASIS');return readInputs(pool,bg,p,e,trace,mode,selection);
  }
- return {manualRequest:{authority:manualAuthority,readCurrentQualifications:modeled?modeled.readCurrentQualifications:async()=>[],...(modeled?{readCurrentSowingRelease:modeled.readCurrentSowingRelease}:{readCurrentObservationQualifications:qualify})},...(modeled?{planning:modeled.planning,manualWorkRequestCurrent:modeled.manualWorkRequestCurrent,managerScienceRead}:{}),readProductionScienceInputsInTransaction:readInputs,readRetainedDecisionCutoff,observationCurrent,
+ return {manualRequest:{authority:manualAuthority,readCurrentQualifications:modeled?modeled.readCurrentQualifications:async()=>[],...(modeled?{readCurrentSowingRelease:modeled.readCurrentSowingRelease,...(modeled.effectVerification?{effectVerification:modeled.effectVerification}:{})}:{readCurrentObservationQualifications:qualify})},...(modeled?{planning:modeled.planning,manualWorkRequestCurrent:modeled.manualWorkRequestCurrent,managerScienceRead}:{}),readProductionScienceInputsInTransaction:readInputs,readRetainedDecisionCutoff,observationCurrent,
   async close(){closed=true;clearInterval(timer);entry=null;await busy;await modeled?.close();}};
 }

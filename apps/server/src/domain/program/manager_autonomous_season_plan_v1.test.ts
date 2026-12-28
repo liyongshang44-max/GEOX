@@ -78,3 +78,19 @@ test('opt-in independently qualified modeled N top uses current resource once, n
  assert(!validProductPreseasonWorkLimitsV1([base,sow,limit]));
  assert(!validProductSeasonNTopWorkLimitsV1([base,sow,{...limit,candidate_id:'TEST_ONLY_HARVEST_WORK',kind:'HARVEST_SIMULATION',quantity_unit:'KG_HARVEST_CAPACITY'}]));
 });
+
+test('coupled current observed release uses retained arrangement and exact paired resources; old forecast alone is not current',async()=>{
+ const {digest}=await import('../field/soil_csv_p2_v1.js');
+ const resources={...res,rows:res.rows.map(x=>x.candidate_id==='P_BASE_REFERENCE'?{...x,duration_ms:600000,windows:[win]}:x)};
+ const prior=projectManagerAutonomousSeasonPlanV1({...input,resources});
+ const at=win.start_ms+1000,p=prior.lines.find(x=>x.candidate_id==='P_BASE_REFERENCE')!,s=prior.lines.find(x=>x.candidate_id==='SOWING_REFERENCE')!;
+ const depBody={candidate_id:'P_BASE_REFERENCE',anchor_candidate_id:'SOWING_REFERENCE',relation:'SAME_OPERATION',timing:'AT_SOWING_SIDE_BANDED_REFERENCE',placement:'SIDE_BAND_REFERENCE_ONLY',scope,program_fact_id:input.program_fact_id,source_science_sha256:preview.input_sha256,source_result_sha256:'d'.repeat(64),aggregate_result_sha256:'e'.repeat(64),measure_sha256:digest(p.measure),decision_cutoff:new Date(at).toISOString(),semantics:'SCIENCE_WORK_DEPENDENCY_REFERENCE_NOT_EXECUTION',test_only:true,action_authority:false,physical_execution:false};
+ const current={...input,now_ms:at,resources,preview:{...preview,decision_time:new Date(at).toISOString(),sowing_window_reference:{...preview.sowing_window_reference,sowing_readiness:'WAIT_OR_CHECK',candidate_windows:[]},work_dependency_references:[{...depBody,content_sha256:digest(depBody)}]}};
+ const body={scope:{...scope,program_fact_id:input.program_fact_id},program_fact_id:input.program_fact_id,prior_plan_semantic_sha256:prior.semantic_sha256,resource_source_ref:resources.source_ref,sowing_candidate_id:'SOWING_REFERENCE',p_candidate_id:'P_BASE_REFERENCE',sowing_quantity_unit:'SEEDS',p_quantity_unit:'KG_PRODUCT',sowing_quantity:s.required_quantity,p_quantity:p.required_quantity,sowing_measure:s.measure,p_measure:p.measure,p_source_result_sha256:depBody.source_result_sha256,seed_resource_ref:'seed',p_resource_ref:'p',source_event_ref:'current-source',minimum_joint_execution_budget_ms:300000,minimum_joint_device_run_ms:200000,window:s.proposed_window,valid_until_ms:win.end_ms,semantics:'INDEPENDENT_CURRENT_COUPLED_MODEL_REFERENCE_NOT_WORK_OR_REAL_QUALIFICATION',other_prerequisites:'NO_UNRESOLVED_REQUIRED_PRE_SOWING_CONDITIONS_EXCEPT_EXACT_CURRENT_COUPLED_SIDE_BAND_P',test_only:true,production_hold:true,physical_execution:false,action_authority:false,real_method_qualification:false,scientific_qualification:'NOT_ESTABLISHED'};
+ const release={prior_checkpoint_revision:11,prior_checkpoint_sha256:'a'.repeat(64),prior_plan:prior,current_evaluator_result_sha256:'c'.repeat(64),reference:{...body,reference_sha256:digest(body)}};
+ const line=(x:any)=>projectManagerAutonomousSeasonPlanV1(x,prior).lines.find(v=>v.candidate_id==='SOWING_REFERENCE')!;
+ assert.equal(line(current).status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(line({...current,current_coupled_sowing_release:release}).reason,'CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION');
+ assert.equal(line({...current,current_coupled_sowing_release:{...release,reference:{...release.reference,p_quantity:1}}}).status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(line({...current,now_ms:win.start_ms+400000,current_coupled_sowing_release:release}).status,'AWAIT_SCIENCE_WINDOW');
+});

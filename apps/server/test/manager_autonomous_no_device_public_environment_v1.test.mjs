@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {dirname} from 'node:path';
-import {customerWorkspaceProfile,customerWorkspaceWeatherSelection} from '../../../scripts/product/e2e01/contract.mjs';
+import {createManagerAuthorizerV1} from '../src/auth/manager_authority_v1.ts';
+import {customerWorkspaceDirectory,issuer,customerWorkspaceProfile,customerWorkspaceWeatherSelection} from '../../../scripts/product/e2e01/contract.mjs';
 import {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows} from '../../../scripts/product/e2e01/customer-field-weather-readers.mjs';
 import {registerManagerAutonomousProductTrialV1} from '../src/routes/manager_autonomous_product_trial_v1.ts';
 import {fieldWeatherLocationFromReaderV1} from '../src/routes/manager_field_observe_context_v1.ts';
@@ -13,7 +14,7 @@ import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_a
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,continuous=process.env.GEOX_TEST_CONTINUOUS_REFERENCE==='1';
-test('normal no-device product trial autonomously reads refreshed retained weather and clears it on source withdrawal', {skip:!pg,timeout:60000}, async t=>{
+async function noDeviceTrial(t,leaseVariant=null){
  const {PGlite}=await import(pg),db=new PGlite(),app=Fastify();
  t.after(async()=>{await app.close();await db.close();});
  // Advance only the isolated provider cadence clock. All retrieved-at
@@ -54,10 +55,23 @@ test('normal no-device product trial autonomously reads refreshed retained weath
  const timer=setInterval(async()=>{if(closed||working)return;working=true;try{const status=await loop.tick();if(status!=='NOT_DUE')scheduledTicks.push(status);}catch(e){hostError=e;}finally{working=false;}},100);
  t.after(()=>{closed=true;clearInterval(timer);loop.stop();});
  let service=null;
+ let managerClock=Date.now(),managerCredentialSuffix='a',managerReadRevoked=false;
+ const authCounts={READ_FIELD_PROGRAM:0,WRITE_FIELD_PROGRAM:0};let firstReadGrant=null,originalWriteGrant=null,durableStartBeforeLeaseLoss=false;
+
  const composition={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,
   resolve(s,a){if(digest(s)!==digest(exact)||a!==actor)return null;return {scope:exact,actor_id:actor,owner_ref:owner.approval_ref,valid_until_ms:expiry,max_runtime_ms:35*60000,interval_ms:1000,reference_only:true,...(continuous?{continuous_reference:true}:{}),max_model_water_m3:0,max_model_operations:0,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};},
   async prepare(consent,current){
    preparations++;
+   if(leaseVariant){
+    const n=(await query("SELECT count(*)::int AS n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;
+    assert.equal(n,1);durableStartBeforeLeaseLoss=true;
+    // Exercise the original 15-second manager directory lease clock only;
+    // service/production clock, current owner consent and actual DB are real.
+    managerClock+=16000;
+    if(leaseVariant==='changed')managerCredentialSuffix='b';
+    if(leaseVariant==='revoked')managerReadRevoked=true;
+   }
+
    const delegation={scope,approval_ref:consent.approval_ref,principal_kind:'SERVICE',service_id:'TEST_ONLY-no-device-scheduler',delegated_actor_id:actor,owner_subject:subject,mapping_version:'fdw-local-mapping-v1',test_only:true,production_hold:true,status:'ACTIVE',valid_until_ms:consent.valid_until_ms,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
    const basis={select:()=>null,retained:()=>[]};
    service=createNativeAutonomousReaderFixture({pool,scope,programFactId:program_fact_id,delegation,readOwner:()=>({...owner,autonomous_service_grant:{...delegation,status:current()?'ACTIVE':'REVOKED'}}),sources:basis,profile});
@@ -73,8 +87,11 @@ test('normal no-device product trial autonomously reads refreshed retained weath
     subscribe(){return ()=>{};},onOutcome(){throw Error('NO_MODEL_OUTCOME_ADMITTED');},onError(e){hostError=e;}}};
   }};
  const manager={...profile.scope,field_id:A,actor_id:actor,credential_ref:'TEST_ONLY-no-device-manager',mapping_version:'fdw-local-mapping-v1'},credential='TEST_ONLY-no-device-manager-session';
- const managerAuth={async authorize(token,field,action){assert.equal(token,credential);assert.equal(field,A);assert(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'].includes(action));return {...manager,action};},
+ const legacyManagerAuth={async authorize(token,field,action){assert.equal(token,credential);assert.equal(field,A);assert(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'].includes(action));return {...manager,action};},
   assertCurrent(g,field,action){assert.equal(g.actor_id,actor);assert.equal(g.credential_ref,manager.credential_ref);assert.equal(field,A);assert.equal(g.action,action);assert.equal(owner.status,'ACTIVE');}};
+ const nativeDirectory=customerWorkspaceDirectory(()=>owner,profile,async()=>true,()=>managerClock);
+ const nativeManagerAuth=createManagerAuthorizerV1({identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){assert.equal(token,credential);if(managerReadRevoked)throw Error('TEST_MANAGER_REVOKED');return token;},authorize(){return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:managerCredentialSuffix.repeat(64),valid_until:new Date(expiry).toISOString()};},authorizeResource(){},invalidate(){}},canonicalTenantRef:profile.tenantRef,issuer,resolveLandGrant:nativeDirectory.resolveLandGrant,clock:()=>managerClock});
+ const managerAuth=leaseVariant?{async authorize(token,field,action){authCounts[action]++;const g=await nativeManagerAuth.authorize(token,field,action);if(action==='READ_FIELD_PROGRAM'&&!firstReadGrant)firstReadGrant=g;if(action==='WRITE_FIELD_PROGRAM')originalWriteGrant=g;return g;},assertCurrent: nativeManagerAuth.assertCurrent}:legacyManagerAuth;
  const ledger=createManagerBusinessInterventionLedgerV1({scenario:continuous?'TEST_ONLY-D31-continuous-reference-route':'TEST_ONLY-C-retained-reference-route'});
  ledger.recordEnvironmentPrerequisite('ISOLATED_EXISTING_PLAN_BOUNDARY_AND_INDEPENDENT_WEATHER_AND_SERVICE_GRANTS');
  ledger.installServerObserver(app,{isManagerRequest:req=>req.headers.authorization==='Bearer '+credential});
@@ -82,6 +99,16 @@ test('normal no-device product trial autonomously reads refreshed retained weath
  const url='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
  const call=async(method,payload)=>{const r=await app.inject({method,url,headers:{authorization:'Bearer '+credential},...(payload?{payload}:{})});assert.equal(r.statusCode,200,r.body);return r.json().item;};
  ledger.recordManagerInputAction('START_AUTHORIZATION',{channel:'TEST_DRIVER_DIRECT_MANAGER_API'});
+ if(leaseVariant){
+  const r=await app.inject({method:'POST',url,headers:{authorization:'Bearer '+credential},payload:{action:'START',program_fact_id,confirm_simulation:true}});
+  assert(durableStartBeforeLeaseLoss);assert.equal(preparations,1);assert.equal(authCounts.READ_FIELD_PROGRAM,2);assert.equal(authCounts.WRITE_FIELD_PROGRAM,1);
+  assert.throws(()=>nativeManagerAuth.assertCurrent(firstReadGrant,A,'READ_FIELD_PROGRAM'));
+  assert.throws(()=>nativeManagerAuth.assertCurrent(originalWriteGrant,A,'WRITE_FIELD_PROGRAM'));
+  if(leaseVariant==='same'){assert.equal(r.statusCode,200,r.body);assert.equal(r.json().item.program_fact_id,program_fact_id);assert.equal(r.json().item.state,'RUNNING');}
+  else{assert.equal(r.statusCode,403,r.body);assert.equal(r.json().error,leaseVariant==='changed'?'TRIAL_RESPONSE_READ_AUTHORITY_CHANGED':'MANAGER_AUTHORITY_DENIED');}
+  const n=(await query("SELECT count(*)::int AS n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(n,1);assert.equal(modelInputs,0);assert.equal(modelEffects,0);return;
+ }
+
  const started=await call('POST',{action:'START',program_fact_id,confirm_simulation:true});assert.equal(started.state,'RUNNING');assert.equal(started.continuous_reference,continuous);
  const model=async()=>{const rows=(await query("SELECT record_json#>'{payload,body,event,checkpoint}' AS checkpoint FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 1")).rows;return rows[0]?.checkpoint??null;};
  const wait=async predicate=>{for(let i=0;i<120;i++){if(hostError)throw hostError;const value=await model();if(value&&predicate(value))return value;await new Promise(ok=>setTimeout(ok,100));}
@@ -118,4 +145,6 @@ test('normal no-device product trial autonomously reads refreshed retained weath
   initial:initial.environment_reference.status,first_reference:a,successor_reference:second.environment_reference.trace,withdrawn:withdrawn.environment_reference,terminal_state:stopped.state,test_only:true,production_hold:true,physical_execution:false,actual_customer_acceptance:false};
  if(process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT){const output=process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT;await mkdir(dirname(output),{recursive:true});await writeFile(output,JSON.stringify(evidence,null,2));}
  console.log(JSON.stringify(evidence));
-});
+}
+test('normal no-device product trial autonomously reads refreshed retained weather and clears it on source withdrawal',{skip:!pg,timeout:60000},t=>noDeviceTrial(t));
+for(const variant of ['same','changed','revoked'])test('durable ordinary START response after expired native short read/write lease: '+variant,{skip:!pg,timeout:60000},t=>noDeviceTrial(t,variant));

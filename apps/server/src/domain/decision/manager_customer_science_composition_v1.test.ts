@@ -110,7 +110,12 @@ test('existing calculators reevaluate native water and nutrition on the original
  await assert.rejects(evaluateProductionScienceV1(authority,plan,e,native,reader),/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
  methods='ABSENT';
  generation=2;
- const fresh=await evaluateProductionScienceV1(authority,plan,e,native,reader);
+ let exactCurrent:any=null,privateCalls=0;
+ const fresh=await evaluateProductionScienceV1(authority,plan,e,native,reader,undefined,'CURRENT',undefined,inputs=>{privateCalls++;exactCurrent=inputs;});
+ assert.equal(privateCalls,1);assert.equal(exactCurrent.soil.value,60);assert.equal(exactCurrent.soil.fact_id,'nsoil-2');assert.equal(exactCurrent.stage.phase,'PRE_SOWING');assert.equal((fresh as any).nitrogen,undefined);assert.equal((fresh as any).inputs,undefined);
+ const sourcePin=fresh.selection?.find(x=>x.role==='nitrogen.soil');assert.equal(sourcePin?.sha256,exactCurrent.soil.content_sha256);
+ assert.equal((await evaluateProductionScienceV1(authority,plan,e,native,reader,fresh,'REPLAY',undefined,()=>{privateCalls++;})).result_sha256,fresh.result_sha256);assert.equal(privateCalls,1);
+ const revoked:ProductionScienceReaderV1=async(...args)=>{const result=await reader(...args);return result?{...result,assertCurrent(){throw Error('CURRENT_SOURCE_REVOKED');}}:null;};await assert.rejects(evaluateProductionScienceV1(authority,plan,e,native,revoked,undefined,'CURRENT',undefined,()=>{privateCalls++;}),/CURRENT_SOURCE_REVOKED/);assert.equal(privateCalls,1);
  assert.equal(fresh.result.program_fact_id,'original');
  assert.equal(fresh.result.results.irrigation.candidate_work.length,0);
  assert.equal(first.result.results.nitrogen.candidate.effective_n_kg_ha,110);

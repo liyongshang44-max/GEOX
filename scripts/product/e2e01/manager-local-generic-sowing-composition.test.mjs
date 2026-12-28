@@ -1,0 +1,79 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';import {join} from 'node:path';import {tmpdir} from 'node:os';
+import {customerWorkspaceProfile} from './contract.mjs';
+import {composeLocalCustomerAutonomousTrialV1,validLocalGenericSowingPolicyV1} from './manager-local-customer-host.mjs';
+import {readIsolatedManagerAdmissionV1} from './manager-local-isolated-infrastructure.mjs';
+import {createHash} from 'node:crypto';
+import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1} from './manager-local-isolated-sowing-work.mjs';
+const now=Date.now(),expiry=new Date(now+1800000).toISOString(),subject='33333333-3333-3333-3333-333333333333';
+const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY generic sowing',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-owner',expires_at:expiry,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_RESOURCES','WRITE_FIELD_PROGRAM']};
+const profile=customerWorkspaceProfile(owner,subject),field={...profile.scope,field_id:profile.field_id},scope={...field,season_id:'saved-season',program_id:'saved-plan',program_fact_id:'saved-actual-plan-fact'};
+const flags={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};
+const policy={generic_sowing_approval_ref:'TEST_ONLY-independent-sowing',work_limits:[{candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:100000,currency:'EUR',max_cost:20000}],max_model_water_m3:0,max_model_operations:0};
+const admission={schema:'geox.manager.local-isolated-autonomy.v1',...flags,status:'ACTIVE',approval_ref:owner.approval_ref,expires_at:expiry,max_runtime_ms:1800000,farm_name:owner.farm_name,reference_only:false,simulated_weather:false,modeled_work:policy};
+test('normal owner parser admits only separately bounded generic whole-seed work and no opaque source/device config',async t=>{
+ const d=await mkdtemp(join(tmpdir(),'geox-sowing-policy-'));t.after(()=>rm(d,{recursive:true,force:true}));const path=join(d,'owner.json'),write=a=>writeFile(path,JSON.stringify(a),{mode:0o600});
+ await write(admission);assert.deepEqual(readIsolatedManagerAdmissionV1(path).a.modeled_work,policy);
+ for(const bad of [{generic_sowing_approval_ref:owner.approval_ref},{generic_model_approval_ref:'TEST_ONLY-water'},{generic_harvest_approval_ref:'TEST_ONLY-harvest'},{scenario_calendar:{}},{max_model_water_m3:1},{max_model_operations:1},{source:{}},{devices:{}},{work_limits:[{...policy.work_limits[0],max_quantity:1.5}]},{work_limits:[...policy.work_limits,{...policy.work_limits[0],kind:'BASE_FERTILIZATION'}]}]){
+  await write({...admission,modeled_work:{...policy,...bad}});assert.throws(()=>readIsolatedManagerAdmissionV1(path),/ADMISSION_REQUIRED|ADMISSION_DENIED/);
+ }
+ await write({...admission,sowing_devices:{}});assert.throws(()=>readIsolatedManagerAdmissionV1(path),/ADMISSION_DENIED/);
+ const absent=await prepareManagerLocalIsolatedSowingWorkV1({infrastructure:{},profile,readPolicy:()=>owner,readAdmission:()=>admission});assert.equal(absent.genericModelRuntime.readGrant(),null);assert.equal(absent.additionalAllowed('POST','/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections/batch'),false);
+});
+test('same common trial resolver preserves exact independently scoped generic sowing cap and refuses mixed or foreign consent',async()=>{
+ let grant={...flags,...policy,scope:field,actor_id:'fdw_'+subject,owner_ref:owner.approval_ref,valid_until_ms:now+1800000,max_runtime_ms:1800000,interval_ms:5000,status:'ACTIVE',action_authority:false};
+ const runtime={...flags,readGrant:()=>grant,async prepareModel(c,current){assert(current());return {reader:{planning:{}},fieldWork:{},close(){}};}};
+ const trial=composeLocalCustomerAutonomousTrialV1({customer:profile,pool:{},readPolicy:()=>owner,genericModelRuntime:runtime});
+ assert(validLocalGenericSowingPolicyV1(grant,owner.approval_ref));assert.equal(trial.resolve({...scope,field_id:'foreign'},grant.actor_id),null);assert.equal(trial.resolve(scope,'foreign'),null);
+ const exact=trial.resolve(scope,grant.actor_id);assert.deepEqual(exact.work_limits,policy.work_limits);assert.equal(exact.max_model_water_m3,0);assert.equal(exact.generic_sowing_approval_ref,policy.generic_sowing_approval_ref);
+ const c={scope,actor_id:grant.actor_id,owner_ref:owner.approval_ref,approval_ref:'trial-exact',created_at_ms:now,valid_until_ms:now+1200000,interval_ms:5000,...policy,test_only:true,production_hold:true,physical_execution:false};
+ for(const bad of [{work_limits:[{...policy.work_limits[0],max_quantity:100001}]},{generic_model_approval_ref:'TEST_ONLY-water'},{generic_harvest_approval_ref:'TEST_ONLY-harvest'},{scenario_calendar:{}},{preseason_work_approval_ref:'TEST_ONLY-preseason'},{physical_execution:true}])await assert.rejects(()=>trial.prepare({...c,...bad},()=>true),/CONSENT_DENIED/);
+ await (await trial.prepare(c,()=>true)).close();grant={...grant,work_limits:[{...policy.work_limits[0],max_quantity:99999}]};await assert.rejects(()=>trial.prepare(c,()=>true),/CONSENT_DENIED/);
+});
+
+test('trusted seeder registration requires distinct source approvals, same independently retained lot and different model original bytes',()=>{
+ const bytes=Buffer.from('TEST_ONLY independent modeled machine resource'),originalHash=createHash('sha256').update(bytes).digest('hex');
+ const source={source_approval_refs:['TEST_ONLY-reference','TEST_ONLY-region','TEST_ONLY-lot','TEST_ONLY-temp','TEST_ONLY-calendar'],lot_code:'TEST_ONLY-lot-code',seed_label_sha256:'a'.repeat(64)};
+ let devices={purpose:'FIELD_SIMULATED_SOWING_DEVICE_TEST_ONLY',status:'ACTIVE',approval_ref:'TEST_ONLY-device',installation_approval_ref:'TEST_ONLY-install',resource_approval_ref:'TEST_ONLY-stock',source_approval_ref:'TEST_ONLY-device-model',valid_until_ms:now+1200000,seed_drill_id:'TEST_ONLY-seeder',
+  seed:{lot_code:source.lot_code,initial_stock:150000,ready:true,unit_price:.2,currency:'EUR',throughput_seeds_per_h:400000,duration_ms:300000,max_age_ms:500000,minimum_device_run_ms:100,source_original_sha256:originalHash}};
+ let original=bytes,sourceLive=source,originalReads=0;
+ const referenceProvider={...flags,source_lane:'SIMULATED_DEV_ONLY',modeledGrantCurrent:()=>true,readIndependentModeledSourceIdentity:()=>sourceLive,prepareModeledSources(){throw Error('no actual execution in source registration')}}
+ const provider=createManagerLocalRegisteredSowingProviderV1({referenceProvider,readIndependentSowingDevices:()=>devices,readRetainedDeviceModelOriginal:()=>{originalReads++;return original;}});
+ assert(provider.grantCurrent(admission));const exact=structuredClone(devices);originalReads=0;assert.deepEqual(readCurrentRegisteredSowingDevicesV1(provider,admission),exact);assert.equal(originalReads,1);assert.equal(readCurrentRegisteredSowingDevicesV1({...provider,grantCurrent:()=>false},admission),null);assert.equal(originalReads,2);
+ for(const bad of [{source_approval_ref:source.source_approval_refs[0]},{installation_approval_ref:source.source_approval_refs[2]},{seed:{...exact.seed,lot_code:'foreign-lot'}},{seed:{...exact.seed,source_original_sha256:source.seed_label_sha256}}]){devices={...exact,...bad};assert.equal(provider.grantCurrent(admission),false);}
+ devices=exact;original=Buffer.from('tampered');assert.equal(provider.grantCurrent(admission),false);original=bytes;assert(readCurrentRegisteredSowingDevicesV1(provider,admission));sourceLive=null;assert.equal(provider.grantCurrent(admission),false);assert.equal(readCurrentRegisteredSowingDevicesV1(provider,admission),null);
+});
+
+test('same native retained sources keep composite identity through wall-clock window clipping, changed material or raw source changes identity',()=>{
+ const part=(candidate_id,resource_ref,quantity_unit,available_quantity,source_ref)=>({source_ref,observed_at_ms:100,valid_until_ms:10000,rows:[{candidate_id,resource_ref,quantity_unit,available_quantity,duration_ms:1000,simulated_flow_m3_h:null,windows:[{start_ms:200,end_ms:9000}]}]});
+ const parts=[part('N_BASE_REFERENCE','n-stock','KG_PRODUCT',150,'native-n-source'),part('SOWING_REFERENCE','seed-stock','SEEDS',150000,'native-seed-source')],later=structuredClone(parts);
+ later[0].rows[0].windows[0].start_ms=250;later[1].rows[0].windows[0].start_ms=270;
+ assert.equal(combinedNativeBandSeedResourceIdentityV1(parts),combinedNativeBandSeedResourceIdentityV1(later.reverse()));
+ for(const change of [x=>x[0].source_ref='different-raw-source',x=>x[0].rows[0].available_quantity-=1,x=>x[0].rows[0].resource_ref='other-stock',x=>x[0].valid_until_ms-=1000]){const changed=structuredClone(parts);change(changed);assert.notEqual(combinedNativeBandSeedResourceIdentityV1(parts),combinedNativeBandSeedResourceIdentityV1(changed));}
+});
+
+test('normal no-water joint policy admits only same set independent N, sowing and synchronized P caps, never standalone P or foreign policy',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-joint-policy-'));t.after(()=>rm(dir,{recursive:true,force:true}));const path=join(dir,'owner.json'),write=a=>writeFile(path,JSON.stringify(a),{mode:0o600});
+ const q={...policy,generic_capability_set_approval_ref:'TEST_ONLY-joint-caps',generic_capability_kinds:['SOWING','SPRING_BAND_N','P_SIDE_BAND_SYNC'],generic_spring_band_n_approval_ref:'TEST_ONLY-n-work',generic_joint_side_band_p_approval_ref:'TEST_ONLY-p-joint-work',work_limits:[...policy.work_limits,{candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:150,currency:'EUR',max_cost:500},{candidate_id:'P_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:100,currency:'EUR',max_cost:500}]};
+ await write({...admission,modeled_work:q});assert.deepEqual(readIsolatedManagerAdmissionV1(path).a.modeled_work,q);
+ for(const bad of [{generic_joint_side_band_p_approval_ref:q.generic_spring_band_n_approval_ref},{generic_joint_side_band_p_approval_ref:owner.approval_ref},{generic_joint_side_band_p_approval_ref:undefined},{generic_capability_kinds:['SOWING','P_SIDE_BAND_SYNC']},{generic_capability_kinds:['SOWING','SPRING_BAND_N','P_SIDE_BAND_SYNC','IRRIGATION']},{work_limits:q.work_limits.filter(z=>z.candidate_id!=='N_BASE_REFERENCE')},{work_limits:q.work_limits.filter(z=>z.candidate_id!=='P_BASE_REFERENCE')},{max_model_water_m3:1},{generic_model_approval_ref:'TEST_ONLY-water'}]){await write({...admission,modeled_work:{...q,...bad}});assert.throws(()=>readIsolatedManagerAdmissionV1(path),/ADMISSION_REQUIRED|ADMISSION_DENIED/);}
+ const absent=await prepareManagerLocalIsolatedSowingWorkV1({infrastructure:{},profile,readPolicy:()=>owner,readAdmission:()=>({...admission,modeled_work:q})});assert.equal(absent.genericModelRuntime.readGrant(),null);
+ assert(validLocalGenericSowingPolicyV1(q,owner.approval_ref));assert(validLocalGenericSowingPolicyV1(policy,owner.approval_ref));
+});
+
+test('same normal owner admits exact independently scoped sowing/water/harvest set, without per-phase source data or physical authority',async t=>{
+ const d=await mkdtemp(join(tmpdir(),'geox-common-set-'));t.after(()=>rm(d,{recursive:true,force:true}));const path=join(d,'owner.json'),write=a=>writeFile(path,JSON.stringify(a),{mode:0o600});
+ const p={...policy,generic_capability_set_approval_ref:'TEST_ONLY-common-set',generic_capability_kinds:['SOWING','SPRING_BAND_N','P_SIDE_BAND_SYNC','IRRIGATION','HARVEST'],generic_spring_band_n_approval_ref:'TEST_ONLY-independent-n',generic_joint_side_band_p_approval_ref:'TEST_ONLY-independent-p',generic_model_approval_ref:'TEST_ONLY-independent-water',generic_model_allowed_kinds:['IRRIGATION'],generic_model_max_cost:100,generic_model_currency:'EUR',max_model_water_m3:100,max_model_operations:3,generic_harvest_approval_ref:'TEST_ONLY-independent-harvest',generic_harvest_observation_approval_ref:'TEST_ONLY-independent-harvest-observe',generic_harvest_world_ref:'TEST_ONLY-independent-harvest-world',generic_harvest_max_operations:3,generic_harvest_max_total_kg:10000,generic_harvest_cost_semantics:'UNKNOWN_TEST_ONLY_NO_FINANCIAL_AUTHORITY',harvest_observation_limit:3,harvest_crop_code:'CORN',generic_model_combination_approval_ref:'TEST_ONLY-independent-partition',generic_model_combination_resource_policy:'SERIAL_EXACT_CURRENT_RESOURCE_PARTITION_TEST_ONLY',work_limits:[...policy.work_limits,{candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:120,max_cost:500,currency:'EUR'},{candidate_id:'P_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:100,max_cost:500,currency:'EUR'}]};
+ await write({...admission,modeled_work:p});assert.deepEqual(readIsolatedManagerAdmissionV1(path).a.modeled_work,p);
+ // A capability set does not assert that N is scientifically required.
+ const jointOnly={...policy,generic_capability_set_approval_ref:p.generic_capability_set_approval_ref,generic_capability_kinds:['SOWING','P_SIDE_BAND_SYNC'],generic_joint_side_band_p_approval_ref:p.generic_joint_side_band_p_approval_ref,work_limits:[policy.work_limits[0],p.work_limits[2]]};
+ await write({...admission,modeled_work:jointOnly});assert.deepEqual(readIsolatedManagerAdmissionV1(path).a.modeled_work,jointOnly);
+ await write({...admission,modeled_work:{...jointOnly,generic_capability_kinds:['SOWING','P_SIDE_BAND_SYNC','SPRING_BAND_N']}});assert.throws(()=>readIsolatedManagerAdmissionV1(path),/ADMISSION_REQUIRED|ADMISSION_DENIED/);
+
+ const badCases=[{generic_model_combination_approval_ref:undefined},{generic_model_combination_resource_policy:'UNKNOWN'},{generic_model_combination_approval_ref:p.generic_harvest_approval_ref},{generic_harvest_world_ref:owner.approval_ref},{generic_capability_set_approval_ref:undefined},{generic_capability_kinds:['SOWING','HARVEST']},{generic_spring_band_n_approval_ref:undefined},{max_model_operations:0},{max_model_water_m3:0},{source:{}},{science:{}},{devices:{}},{scenario_calendar:{}},{generic_harvest_max_operations:17}];
+ for(const bad of badCases){await write({...admission,modeled_work:{...p,...bad}});assert.throws(()=>readIsolatedManagerAdmissionV1(path),/ADMISSION_REQUIRED|ADMISSION_DENIED/);}
+ let g={...flags,...p,scope:field,actor_id:'fdw_'+subject,owner_ref:owner.approval_ref,valid_until_ms:now+1800000,max_runtime_ms:1800000,interval_ms:5000,status:'ACTIVE',action_authority:false};
+ const runtime={...flags,readGrant:()=>g,async prepareModel(){throw Error('NO_TEST_PROVIDER_DISPATCH');}},trial=composeLocalCustomerAutonomousTrialV1({customer:profile,pool:{},readPolicy:()=>owner,genericModelRuntime:runtime});
+ const accepted=trial.resolve(scope,g.actor_id);assert(accepted);assert.equal(accepted.generic_model_combination_approval_ref,p.generic_model_combination_approval_ref);assert.equal(accepted.generic_harvest_world_ref,p.generic_harvest_world_ref);assert.equal(accepted.max_model_operations,p.max_model_operations);assert.deepEqual(accepted.generic_capability_kinds,p.generic_capability_kinds);assert.equal(accepted.physical_execution,false);
+ assert.equal(trial.resolve({...scope,field_id:'foreign'},g.actor_id),null);g={...g,generic_harvest_observation_approval_ref:p.generic_model_approval_ref};assert.equal(trial.resolve(scope,g.actor_id),null);
+});
