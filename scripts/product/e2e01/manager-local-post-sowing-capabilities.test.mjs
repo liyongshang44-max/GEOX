@@ -88,3 +88,19 @@ test('single current common installation snapshot brackets complete original sou
  for(const v of ['COMMON','PART','ORIGINAL']){reads={owner:0,original:0,common:0,part:0};change=v;assert.equal(p.readCurrentSnapshot(args),null,v);}
  change=null;reads={owner:0,original:0,common:0,part:0};assert(p.readCurrentSnapshot(args));assert.deepEqual(reads,{owner:2,original:12,common:2,part:12});
 });
+
+test('normal combined admission reuses only its exact synchronous provider read, and never a prior source or altered result',()=>{
+ const body={schema:'geox.local-owner-common-native-device-installation.v1',status:'ACTIVE',...flags,action_authority:false,scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id},actor_id:'fdw_TEST_ONLY-snapshot',owner_ref:'TEST_ONLY-owner',capability_set_approval_ref:policy.generic_capability_set_approval_ref,valid_until_ms:Date.now()+60000,partitions:[]};
+ const local={scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id},field_id:scope.field_id,subject:'TEST_ONLY-snapshot'},originals=new Map();
+ for(const kind of ['SOWING','SPRING_BAND_N','P_SIDE_BAND_SYNC','IRRIGATION','IRRIGATION_PHENOLOGY','HARVEST_A']){
+  const bytes=Buffer.from(kind),source_ref='TEST_ONLY-source-'+kind;originals.set(source_ref,bytes);body.partitions.push({kind,source_ref,source_approval_ref:'TEST_ONLY-approval-'+kind,source_sha256:createHash('sha256').update(bytes).digest('hex'),device_ids:['TEST_ONLY-device-'+kind]});
+ }
+ const c={...body,content_sha256:digest(body)},grant={device_ids:body.partitions.flatMap(x=>x.device_ids)};let reads=0,ownerCalls=0,change=null,retained=null;
+ const p=createManagerLocalRegisteredCommonDeviceProviderV1({readInstallationAdmission:()=>c,readNativeConnectionGrant:()=>grant,readIndependentPartitionOriginal:ref=>{reads++;return change==='ORIGINAL'&&reads===7?Buffer.from('tampered'):originals.get(ref);},readIndependentPartitionGrant:({partition})=>({kind:partition.kind,source_ref:partition.source_ref,source_approval_ref:partition.source_approval_ref,source_sha256:partition.source_sha256,grant:{device_ids:partition.device_ids}})});
+ const args={profile:local,readAdmission:()=>{ownerCalls++;const r=change==='STALE'?retained:p.readAdmission({profile:local,policy});if(change==='MUTATE'&&r)r.owner_ref='foreign';if(!r)return null;retained=r;return {approval_ref:body.owner_ref,modeled_work:policy,common_device_installation:change==='CLONE'?structuredClone(r):r};}};
+ assert(p.readCurrentSnapshot(args));assert.equal(reads,12);assert.equal(ownerCalls,2);
+ reads=0;change='CLONE';assert(p.readCurrentSnapshot(args));assert.equal(reads,24);
+ reads=0;change='STALE';originals.set(body.partitions[0].source_ref,Buffer.from('changed'));assert.equal(p.readCurrentSnapshot(args),null);assert.equal(reads,1);originals.set(body.partitions[0].source_ref,Buffer.from('SOWING'));
+ for(const mode of ['ORIGINAL','MUTATE']){reads=0;change=mode;assert.equal(p.readCurrentSnapshot(args),null,mode);}
+ reads=0;change=null;assert(p.readCurrentSnapshot(args));assert.equal(reads,12);
+});

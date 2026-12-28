@@ -4,7 +4,7 @@ import {customerWorkspaceProfile} from './contract.mjs';
 import {composeLocalCustomerAutonomousTrialV1,validLocalGenericSowingPolicyV1} from './manager-local-customer-host.mjs';
 import {readIsolatedManagerAdmissionV1} from './manager-local-isolated-infrastructure.mjs';
 import {createHash} from 'node:crypto';
-import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1} from './manager-local-isolated-sowing-work.mjs';
+import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1,refreshCurrentSowingLaneNotificationsV1} from './manager-local-isolated-sowing-work.mjs';
 const now=Date.now(),expiry=new Date(now+1800000).toISOString(),subject='33333333-3333-3333-3333-333333333333';
 const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY generic sowing',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-owner',expires_at:expiry,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_RESOURCES','WRITE_FIELD_PROGRAM']};
 const profile=customerWorkspaceProfile(owner,subject),field={...profile.scope,field_id:profile.field_id},scope={...field,season_id:'saved-season',program_id:'saved-plan',program_fact_id:'saved-actual-plan-fact'};
@@ -76,4 +76,12 @@ test('same normal owner admits exact independently scoped sowing/water/harvest s
  const runtime={...flags,readGrant:()=>g,async prepareModel(){throw Error('NO_TEST_PROVIDER_DISPATCH');}},trial=composeLocalCustomerAutonomousTrialV1({customer:profile,pool:{},readPolicy:()=>owner,genericModelRuntime:runtime});
  const accepted=trial.resolve(scope,g.actor_id);assert(accepted);assert.equal(accepted.generic_model_combination_approval_ref,p.generic_model_combination_approval_ref);assert.equal(accepted.generic_harvest_world_ref,p.generic_harvest_world_ref);assert.equal(accepted.max_model_operations,p.max_model_operations);assert.deepEqual(accepted.generic_capability_kinds,p.generic_capability_kinds);assert.equal(accepted.physical_execution,false);
  assert.equal(trial.resolve({...scope,field_id:'foreign'},g.actor_id),null);g={...g,generic_harvest_observation_approval_ref:p.generic_model_approval_ref};assert.equal(trial.resolve(scope,g.actor_id),null);
+});
+
+test('notification uses the existing refresh proof without a second read or invented stock',async()=>{
+ const actions=[],n={capability:{fact_id:'n-original'}},p={capability:{fact_id:'p-original'}};
+ const asset=(kind,x)=>({async refreshResourceState(){actions.push(kind+'-actual-proof');return x;},readCurrentBandSourceEvidence(){throw Error('redundant native proof read');}});
+ const r=await refreshCurrentSowingLaneNotificationsV1({band:asset('n',n),pAsset:asset('p',p),refreshBandAdmission:async()=>actions.push('n-admission'),refreshP:async()=>actions.push('p-admission')});
+ assert.deepEqual(actions,['n-admission','n-actual-proof','p-admission','p-actual-proof']);assert.equal(r.bandStock,n);assert.equal(r.pStock,p);
+ assert.deepEqual(await refreshCurrentSowingLaneNotificationsV1({band:asset('empty',null),refreshBandAdmission:async()=>{}}),{bandStock:null,pStock:null});
 });

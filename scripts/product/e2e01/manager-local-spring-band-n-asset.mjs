@@ -2,8 +2,7 @@
 // operation or control grant is created by the resource/receipt adapter.
 import {createHash} from 'node:crypto';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
-import {readCurrentModeledBandApplicationResourceV1} from '../../../apps/server/src/services/manager_simulated_band_application_resource_v1.ts';
-import {createManagerConnectedSimulatedResourcePlanningPortV1} from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
+import {readCurrentModeledBandApplicationResourceProofV1} from '../../../apps/server/src/services/manager_simulated_band_application_resource_v1.ts';
 import {validModeledSpringBandNQualificationV1} from '../../../apps/server/src/domain/program/manager_autonomous_season_plan_v1.ts';
 import {validGenericCapabilitySetPolicyV1,validProductGenericSowingWorkLimitsV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1,validModeledSpringBandNRunProofV1,retainedModeledSpringBandNProofV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
@@ -49,12 +48,14 @@ export function prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installat
  async function retain(ref,src,type,payload,t){await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[ref,new Date(t).toISOString(),src,JSON.stringify({type,payload})]);const r=await fact(pool,ref);return r&&r.source===src&&at(r.occurred_at)===t&&eq(r.record_json,{type,payload})?envelope(r):null;}
  async function readCurrentBandSourceEvidence(){try{
   if(!await authorized())return null;const a=admission();if(!a||!await assertAdmission(a))return null;
-  const [b,cap,lot,s]=await Promise.all([readBinding(),readCurrentModeledBandApplicationResourceV1({db:pool,readAdmission:admission,assertSourceCurrent:assertAdmission,readConnectionGrant:installation.readConnectionGrant}),fact(pool,a.product_lot_ref),load(a)]);
-  if(!b||cap.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg||!eq(await readBinding(),b)||!await assertAdmission(a))return null;
+  const [b,proof,lot,s]=await Promise.all([readBinding(),readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:assertAdmission,readConnectionGrant:installation.readConnectionGrant}),fact(pool,a.product_lot_ref),load(a)]),cap=proof.capability;
+  if(!b||cap.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return null;
   // A fresh current resource projection is still mandatory on every read.
   // Identical immutable already-retained proof need not be INSERTed again.
   const ref='model-band-resource-'+digest(cap),stored=await fact(pool,ref),snapshot=stored?(stored.source===capSource&&at(stored.occurred_at)===cap.observed_at_ms&&eq(stored.record_json,{type:'modeled_band_resource_snapshot_v1',payload:cap})?envelope(stored):null):await retain(ref,capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
-  return snapshot&&{capability:snapshot,admission:structuredClone(a),lot:envelope(lot),product_lot_sha256:a.product_lot_sha256,product_label:a.product_label,windows:structuredClone(a.windows),device_bound_at_ms:b.field_bound_ts_ms};
+  // Final post-retention recheck from the original native binding and raw ledger.
+  const [finalBinding,finalStock]=await Promise.all([readBinding(),load(a)]);
+  return snapshot&&proof.snapshot&&eq(finalBinding,b)&&eq(finalStock,s)&&await assertAdmission(a)&&Date.now()<Math.min(cap.valid_until_ms,proof.snapshot.valid_until_ms)?{resource_snapshot:proof.snapshot,capability:snapshot,admission:structuredClone(a),lot:envelope(lot),product_lot_sha256:a.product_lot_sha256,product_label:a.product_label,windows:structuredClone(a.windows),device_bound_at_ms:b.field_bound_ts_ms}:null;
  }catch{return null;}}
  async function refresh(){const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return null;const old=await load(a);if(!old)return null;if(!old.absent)return readCurrentBandSourceEvidence();
   const row=await journal.readWorkReceiptState({scope:p,actor_id:c.actor_id});if(row?.work_pending||row?.work_receipts?.some(r=>r.prepared?.candidate_id===candidate_id))return null;
@@ -64,8 +65,7 @@ export function prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installat
   const t=Date.now();if(t<=b.field_bound_ts_ms||!(await raw('receipt_token'))?.absent||!(await raw('receipt_quantity'))?.absent)return null;
   for(const [m,u,v] of metrics(a,x.initial_stock_kg))await ingest(m,u,v,t);return readCurrentBandSourceEvidence();
  }
- const native=createManagerConnectedSimulatedResourcePlanningPortV1({db:pool,scope,program_fact_id,actor_id:c.actor_id,consent_valid_until_ms:c.valid_until_ms,grantCurrent:authorized,readConnectionGrant:installation.readConnectionGrant,readResourceAdmission:()=>{const a=admission();return a?{actor_id:c.actor_id,admission:{scope,program_fact_id,source,valid_until_ms:a.valid_until_ms,roles:{N_STOCK:{resource_ref,max_age_ms:a.max_age_ms,duration_ms:a.duration_ms,windows:a.windows}},readCurrentDeviceIds:()=>[device]}}:null;}});
- const planning={mode:'TEST_ONLY',async readSimulatedResources(req){if(!same(req.scope,scope,keys.slice(0,6))||req.program_fact_id!==program_fact_id||!req.candidate_ids.includes(candidate_id))return null;const evidence=await readCurrentBandSourceEvidence();if(!evidence)return null;const r=await native.readSimulatedResources({...req,candidate_ids:[candidate_id]}),cap=evidence.capability.record_json.payload;return r?.source_ref===cap.resource_source_ref&&r.rows.length===1?{...r,valid_until_ms:Math.min(r.valid_until_ms,cap.valid_until_ms)}:null;}};
+ const planning={mode:'TEST_ONLY',async readSimulatedResources(req){if(!same(req.scope,scope,keys.slice(0,6))||req.program_fact_id!==program_fact_id||!req.candidate_ids.includes(candidate_id))return null;const evidence=await readCurrentBandSourceEvidence();if(!evidence)return null;const r=evidence.resource_snapshot,cap=evidence.capability.record_json.payload;if(r?.source_ref!==cap.resource_source_ref||r.rows.length!==1||!await authorized())return null;const now=Date.now(),until=Math.min(r.valid_until_ms,cap.valid_until_ms);return now<until?{...r,valid_until_ms:until,rows:r.rows.map(row=>({...row,windows:row.windows.map(w=>({start_ms:Math.max(now,w.start_ms),end_ms:Math.min(until,w.end_ms)})).filter(w=>w.start_ms<w.end_ms)}))}:null;}};
  const resources=readCombinedResources??planning.readSimulatedResources;
  async function currentQualification(q){if(!validModeledSpringBandNQualificationV1(q,scope,program_fact_id,Date.now())||q.model_work_approval_ref!==approval||q.consent_ref!==c.approval_ref||q.device_id!==device||q.minimum_device_run_ms!==minimumModeledBandRunMsV1(x,q.quantity))return false;
   const [evidence,retained,sourceCurrent]=await Promise.all([readCurrentBandSourceEvidence(),retainedModeledSpringBandNProofV1(pool,q),fieldSource.assertSourceCurrent(q.source_event_ref)]),cap=evidence?.capability.record_json.payload;

@@ -7,7 +7,7 @@ import {registerManagerSimulatedDeviceConnectionV1} from '../src/routes/fields_v
 import {createManagerSimulatedDeviceConnectionFixtureV1} from './manager_simulated_device_connection_fixture.mjs';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../src/domain/skill_registry/facts.ts';
 import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1,readCurrentSimulatedBandApplicationCapabilityV1} from '../src/services/manager_simulated_device_resource_reader_v1.ts';
-import {readCurrentModeledBandApplicationResourceV1} from '../src/services/manager_simulated_band_application_resource_v1.ts';
+import {readCurrentModeledBandApplicationResourceV1,readCurrentModeledBandApplicationResourceProofV1} from '../src/services/manager_simulated_band_application_resource_v1.ts';
 import {lockDeviceTemplateForRegistrationV1} from '../src/domain/device_templates/registered_device_template_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
@@ -55,12 +55,13 @@ test('separate current N/P stock and native band DEVICE capability; independent 
  const n=await readCurrentModeledBandApplicationResourceV1(config('N')),p=await readCurrentModeledBandApplicationResourceV1(config('P'));
  assert.equal(n.status,'READ_ONLY_MODELED_BAND_RESOURCE_CURRENT',JSON.stringify(n));assert.equal(p.status,'READ_ONLY_MODELED_BAND_RESOURCE_CURRENT',JSON.stringify(p));assert.equal(n.available_modeled_product_kg,150);assert.equal(p.available_modeled_product_kg,75);assert.notEqual(n.resource_ref,p.resource_ref);
  assert.equal(n.method_reference,'SPRING_BANDED_REFERENCE_ONLY');assert.equal(p.method_reference,'SIDE_BAND_REFERENCE_ONLY');assert.equal(p.placement_effect_established,false);assert.equal(p.application_quantity,null);assert.equal(p.action_authority,false);
- pathLive=false;assert.equal((await readCurrentModeledBandApplicationResourceV1(config('P'))).status,'HOLD');pathLive=true;
+ for(const [k,cap] of [['N',n],['P',p]]){const proof=await readCurrentModeledBandApplicationResourceProofV1(config(k));assert.deepEqual(proof.capability,cap);assert.equal(proof.snapshot.source_ref,cap.resource_source_ref);assert.equal(proof.snapshot.rows[0].available_quantity,cap.available_modeled_product_kg);assert.equal(proof.snapshot.rows.length,1);}
+ pathLive=false;assert.equal((await readCurrentModeledBandApplicationResourceV1(config('P'))).status,'HOLD');assert.equal((await readCurrentModeledBandApplicationResourceProofV1(config('P'))).snapshot,null);pathLive=true;
  await db.exec('BEGIN');
  await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id:'TEST_ONLY-P',metric:'band_depth',unit:'m',value:8,ts_ms:Date.now()},{source:'device_simulator_v1',...triple,field_id:'A',quality_flags:['OK','SIMULATED_DEV_ONLY'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});
  assert.equal((await readCurrentModeledBandApplicationResourceV1(config('P'))).status,'HOLD');await db.exec('ROLLBACK');
 
- live=false;assert.equal((await readCurrentModeledBandApplicationResourceV1(config('N'))).status,'HOLD');live=true;
+ live=false;assert.equal((await readCurrentModeledBandApplicationResourceV1(config('N'))).status,'HOLD');assert.equal((await readCurrentModeledBandApplicationResourceProofV1(config('N'))).snapshot,null);live=true;
  // Real native current role mismatch and credential revocation cannot fall
  // back to the old generic broadcast/stock capability.
  await appendSkillBindingFact(pool,{...triple,skill_id:'band-n',version:'v1',category:'DEVICE',scope_type:'DEVICE',bind_target:'TEST_ONLY-N',status:'DISABLED',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',changed_by_actor_id:'TEST_ONLY-synthetic-device-admin',changed_by_token_id:'TEST_ONLY-synthetic-device-admin',change_reason:'Independent withdrawal'});

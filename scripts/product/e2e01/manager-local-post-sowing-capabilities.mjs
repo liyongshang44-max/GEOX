@@ -37,15 +37,29 @@ const fn=(x,k)=>typeof x?.[k]==='function',deny=async()=>null,notCurrent=()=>fal
 // union/subgrant/native actor and original linked DEVICE Skill validation.
 export function createManagerLocalRegisteredCommonDeviceProviderV1({readInstallationAdmission,readNativeConnectionGrant,readIndependentPartitionGrant,readIndependentPartitionOriginal,clock=Date.now}={}){
  if(process.env.NODE_ENV==='production'||![readInstallationAdmission,readNativeConnectionGrant,readIndependentPartitionGrant,readIndependentPartitionOriginal,clock].every(x=>typeof x==='function'))throw Error('LOCAL_COMMON_INDEPENDENT_DEVICE_PROVIDER_REQUIRED');
+ // The normal host's synchronous readAdmission already calls this exact
+ // provider's read() while constructing its combined admission. Capture
+ // that exact verified result only inside the current admitted() invocation.
+ // A caller returning a clone, old object, different profile/policy or a
+ // mutated result must still perform the original full independent reread.
+ let inAdmission=null;
  const rawHash=x=>Buffer.isBuffer(x)&&x.length?createHash('sha256').update(x).digest('hex'):null;
  const read=({profile,policy})=>{try{
   const c=readInstallationAdmission({profile,policy:structuredClone(policy)}),sc={...profile.scope,field_id:profile.field_id},{content_sha256,...body}=c??{};
   const current=c?.schema==='geox.local-owner-common-native-device-installation.v1'&&c.status==='ACTIVE'&&c.mode==='TEST_ONLY'&&c.isolated_database===true&&c.external_sources_disabled===true&&c.production_hold===true&&c.physical_execution===false&&c.action_authority===false&&eq(c.scope,sc)&&c.actor_id==='fdw_'+profile.subject&&c.capability_set_approval_ref===policy.generic_capability_set_approval_ref&&Number.isSafeInteger(c.valid_until_ms)&&clock()<c.valid_until_ms&&digest(body)===content_sha256&&Array.isArray(c.partitions)&&!!c.partitions.length&&new Set(c.partitions.map(p=>p.kind)).size===c.partitions.length;
   if(!current)return null;
   if(c.partitions.some(p=>typeof p.source_ref!=='string'||rawHash(readIndependentPartitionOriginal(p.source_ref,p.source_sha256))!==p.source_sha256))return null;
-  return structuredClone(c);
+  const result=structuredClone(c);
+  if(inAdmission)inAdmission.push({result,pin:structuredClone(result),profile:structuredClone(profile),policy:structuredClone(policy)});
+  return result;
  }catch{return null;}};
- const admitted=({profile,readAdmission})=>{try{const a=readAdmission(),c=read({profile,policy:a?.modeled_work});return c&&c.owner_ref===a.approval_ref&&eq(c,a.common_device_installation)?{a,c}:null;}catch{return null;}};
+ const admitted=({profile,readAdmission})=>{try{
+  const captures=[],outer=inAdmission;let a;inAdmission=captures;
+  try{a=readAdmission();}finally{inAdmission=outer;}
+  const exact=captures.find(x=>x.result===a?.common_device_installation&&eq(x.pin,x.result)&&eq(x.profile,profile)&&eq(x.policy,a?.modeled_work));
+  const c=exact&&clock()<exact.pin.valid_until_ms?exact.pin:read({profile,policy:a?.modeled_work});
+  return c&&c.owner_ref===a.approval_ref&&eq(c,a.common_device_installation)?{a,c}:null;
+ }catch{return null;}};
  // One synchronous, bracketed native installation read. No cached source,
  // owner, grant, or expiry survives this invocation. All six original
  // source bytes and their scoped owner admission are reread at both ends;

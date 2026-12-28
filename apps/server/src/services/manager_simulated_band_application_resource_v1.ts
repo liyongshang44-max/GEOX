@@ -44,29 +44,36 @@ type Config={
 };
 const absent=(reason:string)=>({...flags,status:'HOLD' as const,reason,actual_quantity:null,real_method_qualification:false,placement_effect_established:false});
 const validWindow=(w:Window)=>ms(w?.start_ms)&&ms(w?.end_ms)&&w.start_ms<w.end_ms;
+// The public capability digest is unchanged. The second, independently
+// revalidated native snapshot is returned only to the same invocation, never
+// cached or used across a separate work/qualification/receipt check.
 export async function readCurrentModeledBandApplicationResourceV1(cfg:Config){
+ return (await readCurrentModeledBandApplicationResourceProofV1(cfg)).capability;
+}
+export async function readCurrentModeledBandApplicationResourceProofV1(cfg:Config){
+ const hold=(reason:string)=>({capability:absent(reason),snapshot:null});
  try{
  const {db}=cfg,clock=cfg.clock??Date.now,a=structuredClone(cfg.readAdmission()),now=clock();
  if(!a||!same(a.scope,a.scope)||!safe(a)||a.status!=='ACTIVE'||a.semantics!=='INDEPENDENT_MODELED_BAND_MECHANICAL_SOURCE_NOT_REAL_METHOD_QUALIFICATION'||a.source!=='device_simulator_v1'||!Object.hasOwn(modes,a.candidate_id)||
  ![a.program_fact_id,a.actor_id,a.approval_ref,a.connection_approval_ref,a.device_id,a.resource_ref,a.product_lot_ref].every(id)||typeof a.product_label!=='string'||!a.product_label.trim()||a.product_label.length>200||a.approval_ref===a.connection_approval_ref||!hex(a.source_original_sha256)||!hex(a.product_lot_sha256)||!hex(a.content_sha256)||
  !ms(now)||!ms(a.valid_until_ms)||now>=a.valid_until_ms||!ms(a.max_age_ms)||!a.max_age_ms||a.max_age_ms>3600000||!ms(a.duration_ms)||!a.duration_ms||a.duration_ms>=a.max_age_ms||
- !Array.isArray(a.windows)||!a.windows.length||a.windows.length>32||!a.windows.every(validWindow))return absent('INDEPENDENT_MODELED_BAND_ADMISSION_REQUIRED');
- const {content_sha256,...body}=a;if(digest(body)!==content_sha256)return absent('INDEPENDENT_MODELED_BAND_ADMISSION_CHANGED');
+ !Array.isArray(a.windows)||!a.windows.length||a.windows.length>32||!a.windows.every(validWindow))return hold('INDEPENDENT_MODELED_BAND_ADMISSION_REQUIRED');
+ const {content_sha256,...body}=a;if(digest(body)!==content_sha256)return hold('INDEPENDENT_MODELED_BAND_ADMISSION_CHANGED');
  const s=a.scope,role=modes[a.candidate_id],side=a.candidate_id==='P_BASE_REFERENCE';
- if(side?(!id(a.seed_path_ref)||!hex(a.seed_path_sha256)||typeof cfg.assertSeedPathCurrent!=='function'):a.seed_path_ref!==undefined||a.seed_path_sha256!==undefined)return absent('INDEPENDENT_MODELED_SEED_PATH_REQUIRED');
+ if(side?(!id(a.seed_path_ref)||!hex(a.seed_path_sha256)||typeof cfg.assertSeedPathCurrent!=='function'):a.seed_path_ref!==undefined||a.seed_path_sha256!==undefined)return hold('INDEPENDENT_MODELED_SEED_PATH_REQUIRED');
  const live=async()=>clock()<a.valid_until_ms&&digest(cfg.readAdmission())===digest(a)&&await cfg.assertSourceCurrent(a)===true;
- if(!await live())return absent('INDEPENDENT_MODELED_BAND_SOURCE_REVOKED');
+ if(!await live())return hold('INDEPENDENT_MODELED_BAND_SOURCE_REVOKED');
  const grant=await cfg.readConnectionGrant();
- if(!grant||grant.status!=='ACTIVE'||grant.mode!=='TEST_ONLY'||grant.actor_id!==a.actor_id||grant.approval_ref!==a.connection_approval_ref||keys.slice(0,4).some(k=>grant[k as keyof SimulatedDeviceConnectionGrantV1]!==s[k])||!grant.device_ids.includes(a.device_id)||Date.parse(grant.valid_until)<=now)return absent('INDEPENDENT_MODELED_BAND_CONNECTION_REQUIRED');
+ if(!grant||grant.status!=='ACTIVE'||grant.mode!=='TEST_ONLY'||grant.actor_id!==a.actor_id||grant.approval_ref!==a.connection_approval_ref||keys.slice(0,4).some(k=>grant[k as keyof SimulatedDeviceConnectionGrantV1]!==s[k])||!grant.device_ids.includes(a.device_id)||Date.parse(grant.valid_until)<=now)return hold('INDEPENDENT_MODELED_BAND_CONNECTION_REQUIRED');
  const planner=createManagerConnectedSimulatedResourcePlanningPortV1({db,scope:s,program_fact_id:a.program_fact_id,actor_id:a.actor_id,consent_valid_until_ms:a.valid_until_ms,grantCurrent:live,readConnectionGrant:cfg.readConnectionGrant,
   readResourceAdmission:()=>({actor_id:a.actor_id,admission:{scope:s,program_fact_id:a.program_fact_id,source:a.source,valid_until_ms:a.valid_until_ms,roles:{[role.stock]:{resource_ref:a.resource_ref,max_age_ms:a.max_age_ms,duration_ms:a.duration_ms,windows:a.windows}},readCurrentDeviceIds:()=>[a.device_id]}}),now_ms:clock});
  const req={scope:s,program_fact_id:a.program_fact_id,candidate_ids:[a.candidate_id]};
  // These are independent read-only current proofs. Collect them in
  // parallel; the same final live source/stock/band/raw checks remain below.
  const [snapshot,stock,band]=await Promise.all([planner.readSimulatedResources(req),readCurrentSimulatedStockCapabilityV1(db,s,a.device_id,clock()),readCurrentSimulatedBandApplicationCapabilityV1(db,s,a.device_id,clock())]),r=snapshot?.rows[0];
- if(!snapshot||snapshot.rows.length!==1||!r||r.candidate_id!==a.candidate_id||r.resource_ref!==a.resource_ref||r.quantity_unit!=='KG_PRODUCT'||!num(r.available_quantity)||!stock||stock.role!==role.stock||stock.template_code!==role.template||!band||band.role!==role.mode||band.template_code!==role.template||band.registration_fact_id!==stock.registration_fact_id)return absent('CURRENT_NATIVE_STOCK_OR_BAND_SKILL_REQUIRED');
+ if(!snapshot||snapshot.rows.length!==1||!r||r.candidate_id!==a.candidate_id||r.resource_ref!==a.resource_ref||r.quantity_unit!=='KG_PRODUCT'||!num(r.available_quantity)||!stock||stock.role!==role.stock||stock.template_code!==role.template||!band||band.role!==role.mode||band.template_code!==role.template||band.registration_fact_id!==stock.registration_fact_id)return hold('CURRENT_NATIVE_STOCK_OR_BAND_SKILL_REQUIRED');
  const b=(await db.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[s.tenant_id,a.device_id])).rows;
- const bound=Number(b[0]?.bound_ts_ms);if(b.length!==1||b[0].field_id!==s.field_id||!ms(bound)||bound>=clock())return absent('CURRENT_NATIVE_BAND_BINDING_REQUIRED');
+ const bound=Number(b[0]?.bound_ts_ms);if(b.length!==1||b[0].field_id!==s.field_id||!ms(bound)||bound>=clock())return hold('CURRENT_NATIVE_BAND_BINDING_REQUIRED');
  const descriptors=[...band.metrics,{metric:'stock_quantity',unit:'kg'},{metric:'ready',unit:'bool'},{metric:'model_band_source_sha256',unit:'sha256'},{metric:'product_lot_ref',unit:'id'},{metric:'product_lot_sha256',unit:'sha256'}];
  const readRaw=async()=>{
   const raw=(await db.query(`SELECT DISTINCT ON(record_json#>>'{payload,metric}') fact_id,occurred_at,source,record_json,count(*) OVER(PARTITION BY record_json#>>'{payload,metric}',occurred_at) AS same_time_count
@@ -82,28 +89,28 @@ export async function readCurrentModeledBandApplicationResourceV1(cfg:Config){
  const [raw,lotResult]=await Promise.all([readRaw(),db.query('SELECT source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[a.product_lot_ref])]);
  if(!raw||raw.placement_mode.value!==role.mode||raw.model_band_source_sha256.value!==a.source_original_sha256||raw.product_lot_ref.value!==a.product_lot_ref||raw.product_lot_sha256.value!==a.product_lot_sha256||
   raw.stock_quantity.value!==r.available_quantity||![true,1].includes(raw.ready.value)||![raw.band_depth.value,raw.band_width.value,raw.band_spacing.value,raw.application_throughput.value].every(pos)||
-  raw.band_width.value>raw.band_spacing.value||raw.application_duration.value!==a.duration_ms)return absent('CURRENT_MECHANICAL_BAND_GEOMETRY_OR_RESOURCE_UNKNOWN');
+  raw.band_width.value>raw.band_spacing.value||raw.application_duration.value!==a.duration_ms)return hold('CURRENT_MECHANICAL_BAND_GEOMETRY_OR_RESOURCE_UNKNOWN');
  // Exact independently retained product identity; a manager's transcription
  // cannot supply the source-current callback or be substituted here.
  const lot=lotResult.rows,q=lot[0]?.record_json?.payload;
- if(lot.length!==1||lot[0].source!=='test-only/independent-modeled-fertilizer-lot/v1'||lot[0].record_json?.type!=='modeled_fertilizer_lot_v1'||digest(lot[0].record_json)!==a.product_lot_sha256||!safe(q)||!same(q.scope,s)||q.program_fact_id!==a.program_fact_id||q.product_label!==a.product_label||q.stock_role!==role.stock||!id(q.approval_ref)||[a.approval_ref,a.connection_approval_ref].includes(q.approval_ref)||!ms(q.observed_at_ms)||q.observed_at_ms>clock()||ts(lot[0].occurred_at)!==q.observed_at_ms||!ms(q.valid_until_ms)||clock()>=q.valid_until_ms)return absent('CURRENT_INDEPENDENT_FERTILIZER_LOT_REQUIRED');
+ if(lot.length!==1||lot[0].source!=='test-only/independent-modeled-fertilizer-lot/v1'||lot[0].record_json?.type!=='modeled_fertilizer_lot_v1'||digest(lot[0].record_json)!==a.product_lot_sha256||!safe(q)||!same(q.scope,s)||q.program_fact_id!==a.program_fact_id||q.product_label!==a.product_label||q.stock_role!==role.stock||!id(q.approval_ref)||[a.approval_ref,a.connection_approval_ref].includes(q.approval_ref)||!ms(q.observed_at_ms)||q.observed_at_ms>clock()||ts(lot[0].occurred_at)!==q.observed_at_ms||!ms(q.valid_until_ms)||clock()>=q.valid_until_ms)return hold('CURRENT_INDEPENDENT_FERTILIZER_LOT_REQUIRED');
  let path:ModeledSeedPathSupportV1|null=null;
  if(side){
-  if(raw.seed_path_ref.value!==a.seed_path_ref||raw.seed_path_sha256.value!==a.seed_path_sha256||!pos(raw.seed_row_side_offset.value))return absent('CURRENT_INDEPENDENT_SEED_PATH_GEOMETRY_REQUIRED');
+  if(raw.seed_path_ref.value!==a.seed_path_ref||raw.seed_path_sha256.value!==a.seed_path_sha256||!pos(raw.seed_row_side_offset.value))return hold('CURRENT_INDEPENDENT_SEED_PATH_GEOMETRY_REQUIRED');
   const z=(await db.query('SELECT source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[a.seed_path_ref])).rows;path=z[0]?.record_json?.payload;
   if(z.length!==1||z[0].source!=='test-only/independent-modeled-seed-path/v1'||z[0].record_json?.type!=='modeled_seed_path_geometry_test_only_v1'||digest(z[0].record_json)!==a.seed_path_sha256||!path||!safe(path)||!same(path.scope,s)||path.program_fact_id!==a.program_fact_id||path.semantics!=='INDEPENDENT_MODELED_SEED_PATH_GEOMETRY_NOT_EXECUTION'||
    !id(path.device_id)||path.device_id===a.device_id||!id(path.approval_ref)||path.approval_ref===a.approval_ref||!ms(path.observed_at_ms)||path.observed_at_ms>clock()||ts(z[0].occurred_at)!==path.observed_at_ms||!ms(path.valid_until_ms)||clock()>=path.valid_until_ms||
    !pos(path.row_spacing_cm)||!pos(path.seed_depth_cm)||raw.band_spacing.value!==path.row_spacing_cm||raw.band_depth.value<=path.seed_depth_cm||raw.seed_row_side_offset.value+raw.band_width.value/2>=path.row_spacing_cm/2||raw.seed_row_side_offset.value<=raw.band_width.value/2||
-   path.content_sha256!==digest(Object.fromEntries(Object.entries(path).filter(([k])=>k!=='content_sha256')))||await cfg.assertSeedPathCurrent!(path)!==true)return absent('CURRENT_INDEPENDENT_SEED_PATH_GEOMETRY_REQUIRED');
+   path.content_sha256!==digest(Object.fromEntries(Object.entries(path).filter(([k])=>k!=='content_sha256')))||await cfg.assertSeedPathCurrent!(path)!==true)return hold('CURRENT_INDEPENDENT_SEED_PATH_GEOMETRY_REQUIRED');
  }
  const expiry=Math.min(a.valid_until_ms,snapshot.valid_until_ms,raw.placement_mode.at+a.max_age_ms,q.valid_until_ms,path?.valid_until_ms??Infinity);
  const [again,nextBand,nextRaw]=await Promise.all([planner.readSimulatedResources(req),readCurrentSimulatedBandApplicationCapabilityV1(db,s,a.device_id,clock()),readRaw()]);
- if(!again||again.source_ref!==snapshot.source_ref||digest(nextBand)!==digest(band)||digest(nextRaw)!==digest(raw)||clock()>=expiry||path&&await cfg.assertSeedPathCurrent!(path)!==true||!await live())return absent('CURRENT_MODELED_BAND_EVIDENCE_CHANGED');
+ if(!again||again.source_ref!==snapshot.source_ref||digest(nextBand)!==digest(band)||digest(nextRaw)!==digest(raw)||clock()>=Math.min(expiry,again.valid_until_ms)||path&&await cfg.assertSeedPathCurrent!(path)!==true||!await live())return hold('CURRENT_MODELED_BAND_EVIDENCE_CHANGED');
  // Mechanical geometry and stock only. No quantity to apply, execution
  // slot, synchronized sowing assertion, or agronomic acceptance is issued.
- return {...flags,status:'READ_ONLY_MODELED_BAND_RESOURCE_CURRENT' as const,scope:s,program_fact_id:a.program_fact_id,candidate_id:a.candidate_id,method_reference:role.reference,modeled_capability:role.mode,
+ return {snapshot:again,capability:{...flags,status:'READ_ONLY_MODELED_BAND_RESOURCE_CURRENT' as const,scope:s,program_fact_id:a.program_fact_id,candidate_id:a.candidate_id,method_reference:role.reference,modeled_capability:role.mode,
   resource_ref:a.resource_ref,resource_source_ref:snapshot.source_ref,available_modeled_product_kg:r.available_quantity,observed_at_ms:raw.placement_mode.at,valid_until_ms:expiry,
   device_id:a.device_id,product_lot_ref:a.product_lot_ref,geometry:{band_depth_cm:raw.band_depth.value,band_width_cm:raw.band_width.value,band_spacing_cm:raw.band_spacing.value,side_offset_cm:side?raw.seed_row_side_offset.value:null,seed_path_ref:side?a.seed_path_ref:null},
-  modeled_throughput_kg_h:raw.application_throughput.value,source_evidence_sha256:digest([a.content_sha256,stock,band,raw,snapshot.source_ref,path]),actual_quantity:null,real_method_qualification:false,placement_effect_established:false,application_quantity:null};
- }catch{return absent('CURRENT_MODELED_BAND_RESOURCE_UNKNOWN');}
+  modeled_throughput_kg_h:raw.application_throughput.value,source_evidence_sha256:digest([a.content_sha256,stock,band,raw,snapshot.source_ref,path]),actual_quantity:null,real_method_qualification:false,placement_effect_established:false,application_quantity:null}};
+ }catch{return hold('CURRENT_MODELED_BAND_RESOURCE_UNKNOWN');}
 }
