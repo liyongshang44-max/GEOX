@@ -87,6 +87,6 @@ export async function prepareManagerLocalIsolatedPreseasonWorkV1({infrastructure
   }catch(e){await close();throw e;}
  }};
  return {composition,productPorts:{simulatedDeviceConnection:devices.simulatedDeviceConnection},
-  additionalAllowed(method,path){const a=live(),b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections';return !!a&&(method==='GET'&&path===b||method==='POST'&&[a.modeled_work.devices.soil_probe_id,a.modeled_work.devices.seed_drill_id,a.modeled_work.devices.fertilizer_applicator_id].some(d=>id(d)&&path===b+'/'+d));},
+  additionalAllowed(method,path){const a=live(),b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections';return !!a&&(method==='GET'&&path===b||method==='POST'&&path===b+'/batch'||method==='POST'&&[a.modeled_work.devices.soil_probe_id,a.modeled_work.devices.seed_drill_id,a.modeled_work.devices.fertilizer_applicator_id].some(d=>id(d)&&path===b+'/'+d));},
   start(){},async close(){closed=true;await devices.close?.();}};
 }

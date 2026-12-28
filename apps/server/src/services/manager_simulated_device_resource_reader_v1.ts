@@ -172,11 +172,15 @@ function reviewRole(p:any):ReviewRole|null{
 // templates, using the same current DEVICE Skill role as the resource reader.
 export const readCurrentSimulatedStockCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false);
 export const readCurrentSimulatedReviewCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,true);
-async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean){
+// A reservoir keeps its existing native flow-meter observation capability;
+// the independently bound water resource DEVICE Skill is additionally required
+// for a grouped role assignment. No type or stock role is synthesized.
+export const readCurrentSimulatedWaterCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false,true);
+async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean,water=false){
  if(!id(device)||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
  const regs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
  AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
- const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=t?.simulated_resource_role;
+ const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=water&&template==='flow_meter'?'WATER_RESERVOIR':t?.simulated_resource_role;
  if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||(review?t?.simulated_review_source!==true:!role||!Object.hasOwn(schemas,role))||timestamp(r.occurred_at)>now)return null;
  const bindings=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_binding_v1'
  AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
@@ -195,7 +199,8 @@ async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope
  if(matches.length!==1||(!review&&matches[0].role!==role)||!ms(matches[0].since)||matches[0].since>now)return null;
  const m=matches[0],descriptors:readonly (readonly [string,string,string])[]=review?SIMULATED_REVIEW_SOURCE_ROLES_V1[m.role as ReviewRole]:[];
  const metrics:{metric:string;unit:string;label:string;group:string}[]=review?descriptors.map(([metric,unit,label])=>({metric,unit,label,group:'other'})):
-  [{metric:schemas[role!].quantity.metric,label:role==='SEED_STOCK'?'可用模拟种子':'可用模拟肥料',unit:schemas[role!].quantity.unit,group:'other'}];
+  [{metric:schemas[role!].quantity.metric,label:role==='SEED_STOCK'?'可用模拟种子':role==='WATER_RESERVOIR'?'可用模拟蓄水':'可用模拟肥料',unit:schemas[role!].quantity.unit,group:'other'}];
+ if(water)metrics.push({metric:'pump_flow',unit:'m3/h',label:'模拟泵流量',group:'water'},{metric:'pump_ready',unit:'bool',label:'模拟泵可用',group:'water'});
  return {device_id:device,template_code:template,registration_fact_id:r.fact_id,admitted_since_ms:m.since,role:m.role,
   skill_refs:[{skill_id:m.skill_id,version:m.version,binding_fact_id:m.binding_fact_id,definition_fact_id:m.definition_fact_id}],metrics};
 }

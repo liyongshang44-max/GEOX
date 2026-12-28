@@ -185,6 +185,6 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
   }catch(e){await close();throw e;}
  }};
  return {composition,productPorts:{simulatedDeviceConnection:devices.simulatedDeviceConnection},
-  additionalAllowed(method,path){const a=live(),b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',d=a?.modeled_work?.devices;return !!d&&(method==='GET'&&path===b||method==='POST'&&[d.soil_probe_id,d.rootzone_probe_id,d.weather_station_id,d.seed_drill_id,d.fertilizer_applicator_id,d.reservoir_id,...Object.entries(d.review_sources??{}).filter(([k])=>k.endsWith('_id')).map(([,v])=>v)].some(v=>id(v)&&path===b+'/'+v));},
+  additionalAllowed(method,path){const a=live(),b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',d=a?.modeled_work?.devices;return !!d&&(method==='GET'&&path===b||method==='POST'&&path===b+'/batch'||method==='POST'&&[d.soil_probe_id,d.rootzone_probe_id,d.weather_station_id,d.seed_drill_id,d.fertilizer_applicator_id,d.reservoir_id,...Object.entries(d.review_sources??{}).filter(([k])=>k.endsWith('_id')).map(([,v])=>v)].some(v=>id(v)&&path===b+'/'+v));},
   start(){},async close(){closed=true;await devices.close?.();}};
 }

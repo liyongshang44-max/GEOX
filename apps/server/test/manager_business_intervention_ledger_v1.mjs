@@ -24,13 +24,14 @@ function classify(method,path,body){
  if(/\/decision-bases$/.test(p))return {kind:'DECISION_BASIS_REQUEST_TRIGGER_UNRESOLVED',business:true};
  if(/\/(?:production-measures|soil-work|work-records)(?:\/[^/]+\/feedback)?$/.test(p))return {kind:'MANUAL_WORK_OR_FEEDBACK',business:true};
  if(/\/operating-records$/.test(p))return {kind:'MANUAL_OPERATING_RECORD',business:true};
+ if(method==='POST'&&/\/resources\/device-connections\/batch$/.test(p))return {kind:'DEVICE_CONNECTION_COLLECTION_CONFIRMATION',business:true};
  if(/\/simulated-device-connection$/.test(p)||(method==='POST'&&/\/resources\/device-connections\/[^/]+$/.test(p)))return {kind:'DEVICE_CONNECTION_CONFIRMATION',business:true};
  return {kind:'UNCLASSIFIED_MANAGER_MUTATION',business:true};
 }
 function pathPattern(path){
  // Retain the route shape, not actual field ids, queries, tokens, source
  // values, GPS coordinates, or attached photos/documents.
- return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/device-connections\/)[^/]+/g,'$1:device');
+ return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/device-connections\/)(?!batch$)[^/]+/g,'$1:device');
 }
 function bodyOf(req){try{return req.postDataJSON()??null;}catch{return null;}}
 export function createManagerBusinessInterventionLedgerV1({scenario}){
@@ -44,7 +45,7 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
  function complete(key,status,bodyOverride=undefined){
   const r=pending.get(key);if(!r)return;pending.delete(key);
   const body=bodyOverride===undefined?r.body:bodyOverride,c=classify(r.method,r.path,body);if(!c)return;
-  events.push({sequence:r.sequence,at_ms:r.started_at_ms,finished_at_ms:Date.now(),phase:r.phase,kind:c.kind,category:'HTTP_REQUEST',actor:r.actor,trigger:r.trigger,method:r.method,route:pathPattern(r.path),business:c.business,status:typeof status==='number'?status:null,outcome:typeof status==='number'?(status>=200&&status<300?'HTTP_SUCCESS':'HTTP_REJECTED'):'TRANSPORT_UNCONFIRMED',...(typeof body?.request_id==='string'?{intent_sha256:sha(body.request_id)}:{})});
+  events.push({sequence:r.sequence,at_ms:r.started_at_ms,finished_at_ms:Date.now(),phase:r.phase,kind:c.kind,category:'HTTP_REQUEST',actor:r.actor,trigger:r.trigger,method:r.method,route:pathPattern(r.path),business:c.business,status:typeof status==='number'?status:null,outcome:typeof status==='number'?(status>=200&&status<300?'HTTP_SUCCESS':'HTTP_REJECTED'):'TRANSPORT_UNCONFIRMED',...(typeof body?.request_id==='string'?{intent_sha256:sha(body.request_id)}:{}),...(c.kind==='DEVICE_CONNECTION_COLLECTION_CONFIRMATION'?{collection_device_count:Array.isArray(body?.device_ids)&&body.device_ids.length<=32?body.device_ids.length:null,...(typeof body?.proposal_sha256==='string'&&/^[a-f0-9]{64}$/.test(body.proposal_sha256)?{collection_intent_sha256:sha(body.proposal_sha256)}:{})}:{})});
  }
  const installServerObserver=(app,{isManagerRequest})=>{
   if(observer)throw Error('INTERVENTION_OBSERVER_ALREADY_ATTACHED');observer='SERVER_REQUEST_RESPONSE_HOOKS';
@@ -88,9 +89,10 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
   const inputActions=ordered.filter(e=>e.category==='OBSERVED_TEST_MANAGER_BUSINESS_INPUT');
   const start=count('START_AUTHORIZATION',success);
   const failed=business.filter(e=>e.outcome!=='HTTP_SUCCESS');
+  const collections=business.filter(e=>e.kind==='DEVICE_CONNECTION_COLLECTION_CONFIRMATION'),collectionIntents=collections.filter(e=>e.collection_intent_sha256).map(e=>e.collection_intent_sha256);
   const stats={observer,observed_business_scope,actual_business_complete,business_completion_status:'INCOMPLETE_ACTUAL_BUSINESS',business_stage_status,full_business_required_human_interventions:null,full_business_required_count_status:'NOT_ESTABLISHED',metric_semantics:'OBSERVED_MANAGER_ORIGIN_BUSINESS_REQUEST_ATTEMPTS_IN_TEST_NOT_NECESSARY_HUMAN_CLICKS_OR_CUSTOMER_COMPLETION',
    observed_test_manager_ui_business_inputs:inputActions.filter(e=>e.channel==='BROWSER_UI').length,observed_test_manager_direct_api_business_inputs:inputActions.filter(e=>e.channel==='TEST_DRIVER_DIRECT_MANAGER_API').length,observed_test_manager_direct_authority_actions:business.filter(e=>e.category==='DIRECT_MANAGER_AUTHORITY_ACTION').length,observed_test_manager_business_inputs_during_background:inputActions.filter(e=>e.phase==='BACKGROUND').length,input_action_semantics:'EXPLICIT_TEST_DRIVER_OBSERVED_INPUTS_NOT_EVERY_CLICK_OR_KEYSTROKE_NOT_NECESSITY',
-   manager_business_request_attempts:business.length,manager_business_http_success:success.length,manager_business_rejected_or_unconfirmed:failed.length,initial_setup_business_attempts:business.filter(e=>e.phase==='INITIAL_SETUP').length,
+   device_connection_collection_attempts:collections.length,device_connection_collection_http_success:collections.filter(e=>e.outcome==='HTTP_SUCCESS').length,device_connection_collection_failed_or_unconfirmed:collections.filter(e=>e.outcome!=='HTTP_SUCCESS').length,device_connection_collection_repeated_exact_proposal_attempts:collectionIntents.length-new Set(collectionIntents).size,observed_device_connection_collection_ui_inputs:inputActions.filter(e=>e.kind==='DEVICE_CONNECTION_COLLECTION_CONFIRMATION'&&e.channel==='BROWSER_UI').length,manager_business_request_attempts:business.length,manager_business_http_success:success.length,manager_business_rejected_or_unconfirmed:failed.length,initial_setup_business_attempts:business.filter(e=>e.phase==='INITIAL_SETUP').length,
    manager_actions_during_background:backgroundMeasured?bg.length:null,background_measurement_status:backgroundMeasured?'OBSERVED_SERVER_WINDOW_COMPLETE':observedWindow?'OBSERVED_BROWSER_CONTEXTS_ONLY_SERVER_SCOPE_UNKNOWN':'UNKNOWN_OR_INCOMPLETE_WINDOW',observed_browser_business_requests_during_background:observedWindow&&observer==='BROWSER_REQUEST_RESPONSE_EVENTS'?bg.length:null,background_browser_closed:backgroundStart?.browser_closed??null,background_session_logged_out:backgroundStart?.session_logged_out??null,
    review_and_stop_business_attempts:business.filter(e=>e.phase==='REVIEW_AND_STOP').length,user_start_authorizations:start,user_stop_authorizations:count('STOP_AUTHORIZATION',success),seed_confirmations:count('SEED_CONFIRMATION',success),
    manual_correction_attempts:business.filter(e=>e.kind.endsWith('_CORRECTION')).length,unclassified_manager_mutations:unclassified.length,unattributed_mutation_attempts:unattributed.length,pending_mutation_requests:pendingMutations,

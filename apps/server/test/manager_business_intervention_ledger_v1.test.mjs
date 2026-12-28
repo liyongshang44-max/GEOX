@@ -46,3 +46,20 @@ test('incomplete observer and unattributed requests do not fabricate zero; brows
  assert.equal(b.summarize().summary.manager_actions_during_background,null);
  assert.equal(b.summarize().summary.observed_browser_business_requests_during_background,0);
 });
+
+test('a collection request is one observed business authorization regardless of devices; failures and exact proposal repetition remain counted',async t=>{
+ const app=Fastify();t.after(()=>app.close());const l=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_DEVICE_COLLECTION_MEASUREMENT'});
+ l.installServerObserver(app,{isManagerRequest:()=>true});
+ const endpoint='/api/v1/manager/fields/field-private/resources/device-connections/batch';
+ let count=0;app.post(endpoint,(_req,reply)=>++count===2?reply.code(503).send({ok:false}):{ok:true});
+ const a='1'.repeat(64),b='2'.repeat(64);
+ for(const [n,proposal_sha256] of [[6,a],[15,b],[15,b]]){
+  l.recordManagerInputAction('DEVICE_CONNECTION_COLLECTION_CONFIRMATION',{detail:{device_count:n}});
+  await app.inject({method:'POST',url:endpoint,payload:{proposal_sha256,device_ids:Array.from({length:n},(_,i)=>'private-device-'+i)}});
+ }
+ const s=l.summarize();
+ assert.equal(s.summary.device_connection_collection_attempts,3);assert.equal(s.summary.device_connection_collection_http_success,2);assert.equal(s.summary.device_connection_collection_failed_or_unconfirmed,1);assert.equal(s.summary.device_connection_collection_repeated_exact_proposal_attempts,1);assert.equal(s.summary.observed_device_connection_collection_ui_inputs,3);
+ assert.equal(s.summary.manager_business_request_attempts,3);assert.equal(s.summary.full_business_required_human_interventions,null);
+ const rows=s.events.filter(x=>x.category==='HTTP_REQUEST'&&x.business);assert.deepEqual(rows.map(x=>x.collection_device_count),[6,15,15]);assert(rows.every(x=>x.route.endsWith('/device-connections/batch')));
+ assert(!JSON.stringify(s.events).includes('private-device-'));assert(!JSON.stringify(s.events).includes(a));assert(!JSON.stringify(s.events).includes(b));
+});

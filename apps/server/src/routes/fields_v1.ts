@@ -31,7 +31,7 @@ import type { Pool, PoolClient } from "pg"; // Postgres pool type.
 import { requireAoActScopeV0 } from "../auth/ao_act_authz_v0.js"; // Token/scope auth helper.
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
 import {simulatedConnectionActionV1,simulatedConnectionIdV1,simulatedConnectionResponseFlagsV1,simulatedConnectionDeniedV1,
- sameSimulatedConnectionAuthorityV1,sameSimulatedConnectionGrantV1,simulatedConnectionGrantCurrentV1,readSimulatedConnectionCandidateV1,
+ sameSimulatedConnectionAuthorityV1,sameSimulatedConnectionGrantV1,simulatedConnectionGrantCurrentV1,readSimulatedConnectionCandidateV1,readSimulatedConnectionProposalV1,
  type SimulatedConnectionCandidateV1,type ManagerSimulatedDeviceConnectionV1} from './manager_simulated_device_connection_v1.js';
 import type { AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js"; // Auth context type.
 import { STAGE1_REFRESH_SEMANTICS, STAGE1_RUNTIME_DIAGNOSTIC_BOUNDARY } from "../domain/sensing/stage1_sensing_contract_v1.js";
@@ -1672,17 +1672,19 @@ export function registerManagerSimulatedDeviceConnectionV1(app:FastifyInstance,p
  const action=simulatedConnectionActionV1,id=simulatedConnectionIdV1,common=simulatedConnectionResponseFlagsV1,
  denied=simulatedConnectionDeniedV1,sameAuth=sameSimulatedConnectionAuthorityV1,equalGrant=sameSimulatedConnectionGrantV1,
  grantCurrent=simulatedConnectionGrantCurrentV1,readCandidate=readSimulatedConnectionCandidateV1;
- async function handle(req:any,reply:any,connect:boolean){
+ async function handle(req:any,reply:any,connect:boolean,batch=false){
   reply.header('cache-control','no-store');
   const field=req.params?.field_id,device=req.params?.device_id;
-  if(!id(field)||connect&&!id(device)||Object.keys(req.query??{}).length||connect&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||Object.keys(req.body).length))return reply.code(400).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_REQUEST_INVALID'});
+  const ids=batch?req.body?.device_ids:undefined,proposal=batch?req.body?.proposal_sha256:undefined;
+  if(!id(field)||connect&&!batch&&!id(device)||Object.keys(req.query??{}).length||connect&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||(!batch&&Object.keys(req.body).length))||
+     batch&&(Object.keys(req.body??{}).length!==2||typeof proposal!=='string'||!/^[a-f0-9]{64}$/.test(proposal)||!Array.isArray(ids)||!ids.length||ids.length>32||!ids.every(id)||new Set(ids).size!==ids.length||JSON.stringify(ids)!==JSON.stringify([...ids].sort())))return reply.code(400).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_REQUEST_INVALID'});
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
   if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
   let c:PoolClient|undefined,inTransaction=false;
   try{
    const a=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);
    const g=structuredClone(await config.resolveGrant(a));
-   if(!grantCurrent(g,a)||connect&&!g.device_ids.includes(device))throw denied();
+   if(!grantCurrent(g,a)||connect&&(batch?(!g.device_roles||ids.some((d:string)=>!g.device_ids.includes(d))):!g.device_ids.includes(device)))throw denied();
    const recheck=async()=>{
     const current=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
     const live=structuredClone(await config.resolveGrant(current));
@@ -1692,17 +1694,48 @@ export function registerManagerSimulatedDeviceConnectionV1(app:FastifyInstance,p
    const fieldRow=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[a.tenant_id,a.project_id,a.group_id,field]);
    if(fieldRow.rows.length!==1)throw denied();
    if(connect){
-    const read=()=>readCandidate(c!,a,g,device);
-    if(!await read())throw denied();
-    await writeRegisteredDeviceFieldBindingV1(c,{tenant_id:a.tenant_id,device_id:device,field_id:field,actor_id:a.actor_id,mode:'TEST_ONLY_UNBOUND',approval_ref:g.approval_ref,credential_ref:a.credential_ref},async()=>{
-     await recheck();if(!await read())throw denied();
-    });
-    // Still the exact independently admitted source and binding; if the
-    // owner revokes permission during the write, rollback atomically.
-    if((await read())?.status!=='CONNECTED')throw denied();await recheck();
+    const selected:string[]=batch?ids:[device];
+    if(batch){
+     // Lock the complete authorized candidate set in a deterministic order.
+     // Existing native writer still owns every actual fact/index mutation.
+     const locked=await c.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[]) ORDER BY device_id FOR UPDATE',[a.tenant_id,selected]);
+     if(locked.rows.length!==selected.length)throw denied();
+     if((await readSimulatedConnectionProposalV1(c,a,g,selected)).connection_proposal?.proposal_sha256!==proposal)throw denied();
+    }
+    for(const target of selected){
+     // A caller cannot bypass an unresolved explicit role assignment by
+     // changing to the older per-device URL. Role-less independent grants
+     // retain their existing native single-device behavior.
+     const grouped=!!g.device_roles;
+     const read=()=>grouped&&(!g.device_roles?.[target]||g.device_ids.filter(x=>g.device_roles?.[x]?.role===g.device_roles?.[target]?.role).length!==1)?Promise.resolve(null):readCandidate(c!,a,g,target,grouped);
+     if(!batch&&!await read())throw denied();
+     await writeRegisteredDeviceFieldBindingV1(c,{tenant_id:a.tenant_id,device_id:target,field_id:field,actor_id:a.actor_id,mode:'TEST_ONLY_UNBOUND',approval_ref:g.approval_ref,credential_ref:a.credential_ref},async()=>{
+      await recheck();if(!await read())throw denied();
+     });
+     if(!batch&&(await read())?.status!=='CONNECTED')throw denied();
+    }
+    // Fresh entire exact proposal, approval and readback before commit; any
+    // mixed-invalid member, stale role/identity or withdrawal rolls all back.
+    if(batch){
+     const final=(await readSimulatedConnectionProposalV1(c,a,g,selected)).connection_proposal;
+     if(!final||final.proposal_sha256!==proposal||final.devices.some(r=>r.status!=='CONNECTED'))throw denied();
+    }
+    await recheck();
     await c.query('COMMIT');inTransaction=false;c.release();c=undefined;
     await recheck();
-    return reply.send({ok:true,field_id:field,device_id:device,status:'CONNECTED',...common});
+    return reply.send({ok:true,field_id:field,...(batch?{device_ids:selected}:{device_id:device}),status:'CONNECTED',...common});
+   }
+   if(g.device_roles){
+    // Use one exact strict role/capability snapshot and fresh readback.
+    // The legacy directory has a narrower generic flow-meter descriptor;
+    // mixing it with resource Skill descriptors invalidates the proposal.
+    const first=await readSimulatedConnectionProposalV1(c,a,g);
+    await recheck();await c.query('COMMIT');inTransaction=false;
+    const {directory_devices:devices,...grouped}=await readSimulatedConnectionProposalV1(c,a,g,undefined,true);
+    if(first.connection_proposal?.proposal_sha256!==grouped.connection_proposal?.proposal_sha256||
+       JSON.stringify(first.connection_issues)!==JSON.stringify(grouped.connection_issues)||
+       JSON.stringify(first.directory_devices.map(x=>[x.device_id,x.status,x.role,x.metrics]))!==JSON.stringify(devices.map(x=>[x.device_id,x.status,x.role,x.metrics])))throw denied();
+    await recheck();return reply.send({ok:true,field_id:field,devices,...grouped,...common});
    }
    const first: (SimulatedConnectionCandidateV1|null)[]=[];for(const d of g.device_ids)first.push(await readCandidate(c,a,g,d));
    await recheck();await c.query('COMMIT');inTransaction=false;
@@ -1721,5 +1754,6 @@ export function registerManagerSimulatedDeviceConnectionV1(app:FastifyInstance,p
   }finally{c?.release();}
  }
  app.get(path,(req,reply)=>handle(req,reply,false));
+ app.post(path+'/batch',(req,reply)=>handle(req,reply,true,true));
  app.post(path+'/:device_id',(req,reply)=>handle(req,reply,true));
 }

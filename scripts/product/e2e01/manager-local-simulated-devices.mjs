@@ -278,7 +278,10 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  }
  const none=await installationPool.query('SELECT device_id FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
  must(!none.rows.length&&active(),'ISOLATED_DEVICE_INSTALLATION_MUST_REMAIN_UNBOUND');
- const readConnectionGrant=()=>active()?{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:initial.expires_at,device_ids:deviceIds}:null;
+ const readConnectionGrant=()=>active()?{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:initial.expires_at,device_ids:deviceIds,device_roles:Object.fromEntries(specs.map(x=>[x.device_id,{
+  role:x.role??(x.device_id===d.weather_station_id?'WEATHER_STATION':x.device_id===d.rootzone_probe_id||!preseason&&!season?'ROOTZONE_PROBE':'SEEDBED_PROBE'),
+  template_code:x.device_template,installation_actor_id:installerActor,installation_approval_ref:d.installation_approval_ref
+ }]))}:null;
  const simulatedDeviceConnection=Object.freeze({mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,
   resolveGrant(a){return a?.actor_id===actor_id&&a.action==='READ_FIELD_RESOURCES'&&scopeMatches(a,scope)&&a.valid_until_ms>Date.now()?readConnectionGrant():null;}});
  // Read-only exact native installation/current connection references. Grant

@@ -7,6 +7,7 @@ import {once} from 'node:events';
 import {writeFile,appendFile} from 'node:fs/promises';
 import {chromium,expect} from '@playwright/test';
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
+import {connectNativeManagerDeviceSetThroughUiV1} from './manager_device_collection_browser_helper_v1.mjs';
 import {readIsolatedManagerAdmissionV1} from '../../../scripts/product/e2e01/manager-local-isolated-infrastructure.mjs';
 const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,d23file=process.env.GEOX_TEST_D23_OWNER_ADMISSION,d24file=process.env.GEOX_TEST_D24_OWNER_ADMISSION,d25file=process.env.GEOX_TEST_D25_OWNER_ADMISSION;
 const d25=!!d25file,d24=!!d24file,modeled=d24||d25,file=d25file??d24file??d23file;
@@ -85,14 +86,8 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
  const observed=await preview;assert.equal(observed.status(),200,await observed.text());const recognized=(await observed.json()).item;assert.equal(recognized.crop_hint,'MAIZE');input('SEED_PHOTO_INPUT');
  await expect(seed.getByText('标签内容已识别，请一次核对后保存。',{exact:true})).toBeVisible();await seed.getByRole('button',{name:'保存资料',exact:true}).click();await expect(seed.getByText('已保存并回读确认')).toBeVisible();input('SEED_CONFIRMATION');
  await action('设备与供水').click();const card=rect('已获准设备连接');
- for(const device of [w.devices.soil_probe_id,w.devices.reservoir_id]){
-  const select=card.getByLabel('可连接设备',{exact:true});await expect(select).toBeVisible();await select.selectOption(device);
-  await expect(card.getByText(/系统已识别能力/)).toBeVisible();assert.equal(await card.locator('input,textarea').count(),0);
-  const post=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===prefix+'/resources/device-connections/'+device);
-  await card.getByRole('button',{name:'确认连接到本田',exact:true}).click();const ack=await post;assert.equal(ack.status(),200,await ack.text());const body=await ack.json();assert.equal(body.field_id,p.payload.field_id);assert.equal(body.device_id,device);assert.equal(body.action_authority,false);input('DEVICE_CONNECTION_CONFIRMATION');
-  await expect(card.getByText('已确认连接到本田，系统正在重新读取设备能力和观测。',{exact:true})).toBeVisible({timeout:15000});
- }
- const directory=await read(prefix+'/resources/device-connections');assert.equal(directory.devices.filter(d=>d.status==='CONNECTED').length,2);
+ const connectionEvidence=await connectNativeManagerDeviceSetThroughUiV1({page,card,prefix,deviceIds:[w.devices.soil_probe_id,w.devices.reservoir_id],read,input});
+
  await nav().getByRole('button',{name:'生产季计划',exact:true}).click();
  const life=()=>rect('自主试运行授权与状态');
  await expect(life().getByText(d25?/最多 2 项模拟灌溉/:/最多 1 项模拟灌溉/)).toBeVisible();
@@ -197,10 +192,10 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);if(modeled){
   assert.equal(evidence.summary.authorization_count_reconciled,true);
   assert.equal(evidence.summary.user_stop_authorizations,1);
-  assert.equal(evidence.summary.observed_test_manager_ui_business_inputs,11);
-  assert.equal(evidence.summary.manager_business_http_success,9);
+  assert.equal(evidence.summary.observed_test_manager_ui_business_inputs,connectionEvidence.mode==='COLLECTION'?10:11);
+  assert.equal(evidence.summary.manager_business_http_success,connectionEvidence.mode==='COLLECTION'?8:9);
  }
- const report={status:d25?'PASS_D25_NORMAL_HOST_TWO_ACTUAL_HOURS_ONE_CONSENT_MODELED_RESULTS':d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),...(d25?{actual_closed_hours:hours}:{}),seed_original_sha256:recognized.original_sha256,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
+ const report={status:d25?'PASS_D25_NORMAL_HOST_TWO_ACTUAL_HOURS_ONE_CONSENT_MODELED_RESULTS':d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),...(d25?{actual_closed_hours:hours}:{}),seed_original_sha256:recognized.original_sha256,device_connection_evidence:connectionEvidence,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
  if(evidenceFile)await writeFile(evidenceFile,JSON.stringify(report,null,2),{mode:0o600});
  console.log(JSON.stringify({...report,ledger:evidence.summary}));completed=true;
  }catch(e){

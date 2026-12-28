@@ -6,9 +6,10 @@ import Fastify from 'fastify';
 import {registerDevicesV1PrimaryRoutes} from '../src/routes/devices_v1.ts';
 import {projectSkillRegistryReadV1} from '../src/projections/skill_registry_read_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
+import {appendSkillDefinitionFact} from '../src/domain/skill_registry/facts.ts';
 import {readFile} from 'node:fs/promises';
 
-export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires,approvedDevices}){
+export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires,approvedDevices,batchRoles}){
  const scope=profile.scope,field=profile.field_id;
  // Only the independent synthetic device installer chooses existing
  // templates. The ordinary manager sees approved identities, not parameters.
@@ -24,6 +25,7 @@ export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,p
  await db.exec(await readFile(new URL('../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
  await projectSkillRegistryReadV1(pool,scope);
+ if(batchRoles)await appendSkillDefinitionFact(pool,{...scope,skill_id:'sensor_quality_inference_v1',version:'v1',display_name:'TEST_ONLY existing quality Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',input_schema_digest:'a'.repeat(64),output_schema_digest:'b'.repeat(64),enabled:true,capabilities:['sensor_quality_inference_v1']});
  const adminApp=Fastify(),previous=process.env.GEOX_TOKENS_JSON,runtime=process.env.GEOX_RUNTIME_ENV;
  const token='TEST_ONLY-separately-authorized-device-onboarding';
  try{
@@ -44,7 +46,7 @@ export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,p
  let active=true;
  const composition={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,resolveGrant(a){
   if(!active||Date.parse(expires)<=Date.now()||a?.field_id!==field||a.actor_id!=='fdw_'+subject||a.action!=='READ_FIELD_RESOURCES'||!Object.entries(scope).every(([k,v])=>a[k]===v))return null;
-  return {...scope,field_id:field,actor_id:a.actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:'TEST_ONLY-first-device-connection',valid_until:expires,device_ids:devices.map(d=>d.device_id)};
+  return {...scope,field_id:field,actor_id:a.actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:'TEST_ONLY-first-device-connection',valid_until:expires,device_ids:devices.map(d=>d.device_id),...(batchRoles?{device_roles:Object.fromEntries(devices.map(d=>[d.device_id,{role:batchRoles[d.device_id],template_code:d.device_template,installation_actor_id:'TEST_ONLY-synthetic-device-admin',installation_approval_ref:'TEST_ONLY-synthetic-device-admin'}]))}:{})};
  }};
  async function emitAfterConnection(value=23.4){
   // The external simulated world provides data, the manager's browser does

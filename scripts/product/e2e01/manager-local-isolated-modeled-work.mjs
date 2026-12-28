@@ -120,6 +120,6 @@ export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,p
   }catch(e){await close();throw e;}
  }};
  return {composition,productPorts:{simulatedDeviceConnection:devices.simulatedDeviceConnection},
-  additionalAllowed(method,path){const b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',a=live();return !!a&&(method==='GET'&&path===b||method==='POST'&&[a.modeled_work.devices.soil_probe_id,a.modeled_work.devices.reservoir_id].some(d=>id(d)&&path===b+'/'+d));},
+  additionalAllowed(method,path){const b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',a=live();return !!a&&(method==='GET'&&path===b||method==='POST'&&path===b+'/batch'||method==='POST'&&[a.modeled_work.devices.soil_probe_id,a.modeled_work.devices.reservoir_id].some(d=>id(d)&&path===b+'/'+d));},
   start(){},async close(){closed=true;await devices.close?.();}};
 }
