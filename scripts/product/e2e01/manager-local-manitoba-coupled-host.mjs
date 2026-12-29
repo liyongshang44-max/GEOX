@@ -10,13 +10,35 @@ const keys=['tenant_id','project_id','group_id','field_id','season_id','program_
 const seal=b=>({...b,content_sha256:digest(b)}),same=(a,b,k=keys)=>k.every(v=>typeof a?.[v]==='string'&&a[v]===b?.[v]),ms=x=>Number.isSafeInteger(x)&&x>0,at=x=>new Date(x).getTime();
 const cpSource='fop/autonomous/product-model/test-only/v1';
 const effectSource='test-only/independent-modeled-spring-band-n-effect/v1';
+// The pure coupled evaluator requires exactly one current seed and P row.
+// Do not re-read expensive independently retained sources for an impossible
+// partial resource snapshot. Recheck all existing authority and source
+// conditions once both original resource rows are actually available.
+export function hasCurrentCoupledResourceRowsV1(resources){
+ const rows=resources?.rows;
+ if(!Array.isArray(rows))return false;
+ const seed=rows.filter(r=>r?.candidate_id==='SOWING_REFERENCE'),p=rows.filter(r=>r?.candidate_id==='P_BASE_REFERENCE');
+ return seed.length===1&&p.length===1&&seed[0].quantity_unit==='SEEDS'&&p[0].quantity_unit==='KG_PRODUCT';
+}
+export async function readExactCoupledRetainedPinsV1(pool,pins){
+ const ids=pins.map(p=>p.fact_id);if(new Set(ids).size!==ids.length)return false;
+ const rows=(await pool.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=ANY($1::text[])',[ids])).rows;
+ if(rows.length!==pins.length)return false;
+ return pins.every(p=>{const matches=rows.filter(r=>r.fact_id===p.fact_id);return matches.length===1&&eq({...matches[0],occurred_at:new Date(matches[0].occurred_at).toISOString()},p);});
+}
 export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,installation,consent:c,current,serviceCurrent,readAdmission,resourceIdentity}){
  const full=c.scope,scope=Object.fromEntries(keys.slice(0,6).map(k=>[k,full[k]])),program_fact_id=full.program_fact_id;
- let source,seedAsset,band,pAsset,journal,priorPin,pPins,issuedRelease,issuedProof;
+ let source,seedAsset,band,pAsset,journal,priorPin,pPins,issuedRelease,issuedProof,lastReleaseHold;
  const observed=new Map();
  const live=()=>!!journal&&current()&&Date.now()<c.valid_until_ms;
  const devices=()=>readAdmission()?.sowing_devices;
  const readFact=async(db,id)=>{const rows=(await db.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[id])).rows;return rows.length===1?{...rows[0],occurred_at:new Date(rows[0].occurred_at).toISOString()}:null;};
+ const releaseHold=(reason,{category,window,budget}={})=>{
+  const now=Date.now(),key=reason+':'+(category??'');
+  if(lastReleaseHold!==key){lastReleaseHold=key;console.log('LOCAL_COUPLED_SOWING_RELEASE_HOLD',JSON.stringify({reason,...(category?{category}:{}),checked_at_ms:now,...(window?{reference_window:window,remaining_ms:Math.max(0,window.end_ms-now)}:{}),...(Number.isSafeInteger(budget)?{minimum_execution_budget_ms:budget}:{}),test_only:true,action_authority:false}));}
+  return null;
+ };
+
  async function retain(src,type,payload,time,prefix){
   if(!live()||!ms(time)||time>Date.now()||!await serviceCurrent())return null;
   const record_json={type,payload},fact_id=prefix+digest(payload),occurred_at=new Date(time).toISOString();
@@ -67,8 +89,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  const readPAdmission=()=>pinCurrent()?pPins.admission:null;
  const compareP=async a=>{
   if(!pinCurrent()||!eq(a,pPins.admission))return false;
-  const currentPins=pPins,v=await source.readCurrentCoupledSources(),d=devices(),s=await installation.readDeviceBinding(d?.seed_drill_id),p=await installation.readDeviceBinding(d?.side_band_p?.device_id);
-  return !!v&&eq(v.condition,currentPins.context.condition)&&eq(v.syncRaw,currentPins.context.syncRaw)&&eq(v.lotRaw,currentPins.context.lotRaw)&&eq(s,currentPins.seedBinding)&&eq(p,currentPins.pBinding)&&eq(await readFact(pool,currentPins.lot.fact_id),currentPins.lot)&&eq(await readFact(pool,currentPins.path.fact_id),currentPins.path)&&eq(await readFact(pool,currentPins.support.fact_id),currentPins.support)&&pPins===currentPins&&pinCurrent()&&await serviceCurrent();
+  const currentPins=pPins,d=devices();
+  // Independent read-only checks share no write/claim; compare all exact
+  // originals and recheck the same live pin after all reads complete.
+  const [v,s,p,retained]=await Promise.all([source.readCurrentCoupledSources(),installation.readDeviceBinding(d?.seed_drill_id),installation.readDeviceBinding(d?.side_band_p?.device_id),readExactCoupledRetainedPinsV1(pool,[currentPins.lot,currentPins.path,currentPins.support])]);
+  return !!v&&eq(v.condition,currentPins.context.condition)&&eq(v.syncRaw,currentPins.context.syncRaw)&&eq(v.lotRaw,currentPins.context.lotRaw)&&eq(s,currentPins.seedBinding)&&eq(p,currentPins.pBinding)&&retained&&pPins===currentPins&&pinCurrent()&&await serviceCurrent();
  };
  async function refreshP(){
   if(!live()||!source)return null;
@@ -90,10 +115,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  const assertJointSourceCurrent=row=>pinCurrent()&&!!issuedRelease&&eq(row,issuedRelease.jointRow)&&issuedRelease.context.assertCurrent()&&issuedRelease.context.nutrition.assertCurrent()&&Date.now()<issuedRelease.jointRow.record_json.payload.valid_until_ms;
  async function readCurrentCoupledRelease(sc,p,preview,resources,exact){
   if(!live()||!source||!pAsset||!seedAsset||p!==program_fact_id||!eq(sc,scope)||exact.source_input_sha256!==preview.input_sha256||exact.plan.source_science_sha256!==preview.input_sha256||!await serviceCurrent())return null;
+  if(!hasCurrentCoupledResourceRowsV1(resources))return releaseHold('COUPLED_CURRENT_REQUIRED_RESOURCE_ROWS_ABSENT');
   const v=await source.readCurrentCoupledSources(),a=v?.admission,x=devices()?.side_band_p,n=v?.nutrition?.settled_n;
-  if(!v||!n||!x||!priorPin||!eq(v.prior,priorPin.prior)||!await checkpointCurrent(priorPin)||!await readNReceiptAndEffect(n.receipt,n.effect)||!v.assertCurrent()||!v.nutrition.assertCurrent()||!eq(v.nutrition.inputs.nitrogen,exact.nitrogen)||!eq(v.nutrition.inputs.phosphorus_potassium,exact.phosphorus_potassium)||!eq(v.condition,exact.sowing?.conditions?.[0])||v.decision_cutoff!==exact.evidence.decision_cutoff)return null;
-  const pins=pPins,s=await seedAsset.readCurrentSeedResourceEvidence(),pEvidence=await pAsset.readCurrentBandSourceEvidence();
-  if(!pins||!s||!pEvidence||!pinCurrent()||!eq(pEvidence.lot,pins.lot)||!eq(pEvidence.seed_path,pins.path)||!await compareP(pins.admission)||!await source.fieldSource.assertSeedLotCurrent(s.lot))return null;
+  if(!v||!n||!x||!priorPin||!eq(v.prior,priorPin.prior)||!await checkpointCurrent(priorPin)||!await readNReceiptAndEffect(n.receipt,n.effect)||!v.assertCurrent()||!v.nutrition.assertCurrent()||!eq(v.nutrition.inputs.nitrogen,exact.nitrogen)||!eq(v.nutrition.inputs.phosphorus_potassium,exact.phosphorus_potassium)||!eq(v.condition,exact.sowing?.conditions?.[0])||v.decision_cutoff!==exact.evidence.decision_cutoff)return releaseHold('COUPLED_CURRENT_SOURCE_OR_PRIOR_EFFECT_NOT_CURRENT');
+  const pins=pPins,[s,pEvidence]=await Promise.all([seedAsset.readCurrentSeedResourceEvidence(),pAsset.readCurrentBandSourceEvidence()]);
+  if(!pins||!s||!pEvidence||!pinCurrent()||!eq(pEvidence.lot,pins.lot)||!eq(pEvidence.seed_path,pins.path)||!await compareP(pins.admission)||!await source.fieldSource.assertSeedLotCurrent(s.lot))return releaseHold('COUPLED_CURRENT_RESOURCE_EXACT_PINS_NOT_CURRENT');
   const ss=s.capability.record_json.payload,pc=pEvidence.capability.record_json.payload,prior=v.prior,nResult=exact.aggregate.results?.nitrogen,pResult=exact.aggregate.results?.phosphorus_potassium,sResult=exact.aggregate.results?.sowing,oldN=prior.aggregate.results?.nitrogen,oldCandidate=prior.aggregate.candidates?.find(z=>z.candidate_id==='N_BASE_REFERENCE'),sCandidate=exact.aggregate.candidates?.find(z=>z.candidate_id==='SOWING_REFERENCE'),pCandidate=exact.aggregate.candidates?.find(z=>z.candidate_id==='P_BASE_REFERENCE'),oldP=prior.aggregate.candidates?.find(z=>z.candidate_id==='P_BASE_REFERENCE'),sQty=sResult?.seed_requirements?.seeds,pQty=pCandidate?.measure?.area_ha*pCandidate?.measure?.product_rate_kg_per_ha;
   if(!oldN||!oldCandidate||!oldP||!sCandidate||!pCandidate||!nResult?.refs?.credits||!pResult||!Number.isSafeInteger(sQty)||sQty<=0||!Number.isFinite(pQty)||pQty<=0||ss.seed_lot_ref!==exact.evidence.seasonal_ref?.fact_id||ss.lot_code!==v.seed_quality.lot_code||ss.seed_quality_ref!==v.seed_quality.source_ref)return null;
   const seed_support=seal({...ss,capability_ref:s.capability.fact_id,capability_sha256:digest(s.capability.record_json),seed_label_sha256:exact.evidence.seed.original_sha256,science_seed_quality_ref:v.seed_quality.fact_id,science_seed_quality_sha256:v.seed_quality.content_sha256,seed_quality_source_ref:v.seed_quality.source_ref,seed_quality_source_sha256:ss.seed_quality_sha256});
@@ -104,7 +130,7 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   const seedRun=seedAsset.readMinimumDeviceRunMs(sQty),pRun=Math.max(x.minimum_device_run_ms,Math.ceil(pQty*3600000/pc.modeled_throughput_kg_h));
   if(!ms(seedRun)||!ms(pRun)||!seedLimit||!pLimit||sQty>seedLimit.max_quantity||pQty>pLimit.max_quantity)return null;
   const minimum_joint_device_run_ms=Math.max(seedRun,pRun,m.minimum_joint_run_ms),minimum_joint_execution_budget_ms=minimum_joint_device_run_ms+m.execution_verification_reserve_ms,now=Date.now(),valid_until_ms=Math.min(c.valid_until_ms,m.valid_until_ms,pPins.admission.valid_until_ms,s.resource.valid_until_ms,resources.valid_until_ms,Date.parse(v.condition.valid_until));
-  if(minimum_joint_execution_budget_ms<=minimum_joint_device_run_ms||now+minimum_joint_execution_budget_ms>valid_until_ms)return null;
+  if(minimum_joint_execution_budget_ms<=minimum_joint_device_run_ms||now+minimum_joint_execution_budget_ms>valid_until_ms)return releaseHold('COUPLED_CURRENT_EFFECTIVE_BUDGET_NOT_CURRENT',{window:prior.plan.lines.find(z=>z.candidate_id==='SOWING_REFERENCE')?.proposed_window,budget:minimum_joint_execution_budget_ms});
   const work_admission=seal({...safe,scope,program_fact_id,consent_ref:c.approval_ref,model_joint_side_band_p_approval_ref:c.generic_joint_side_band_p_approval_ref,schema:'geox.local-owner-modeled-coupled-sowing-side-band-work.v1',status:'ACTIVE',semantics:'SEPARATE_TEST_ONLY_COUPLED_MODEL_WORK_AUTHORITY_NOT_REAL_METHOD',real_method_qualification:false,approved_at_ms:c.created_at_ms,valid_until_ms:c.valid_until_ms,max_seeds:seedLimit.max_quantity,max_p_product_kg:pLimit.max_quantity});
   const fingerprint=digest([v.condition.content_sha256,exact.aggregate.result_sha256,priorPin.checkpoint_sha256,s.capability.fact_id,pEvidence.capability.fact_id,pins.support.fact_id,resources.source_ref,valid_until_ms,minimum_joint_device_run_ms,minimum_joint_execution_budget_ms]);
   if(issuedRelease?.fingerprint===fingerprint&&assertJointSourceCurrent(issuedRelease.jointRow)&&now+issuedRelease.result.coupled_reference.minimum_joint_execution_budget_ms<=issuedRelease.result.coupled_reference.window.end_ms)return issuedRelease.value;
@@ -112,10 +138,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   const jointRow=await retain('test-only/independent-modeled-joint-side-band-p-source/v1','modeled_synchronized_seed_p_source_v1',jointBody,now,'model-sync-seed-p-source-');if(!jointRow)return null;
   const coupled_side_band={phosphorus_evidence:exact.evidence,phosphorus_inputs:exact.phosphorus_potassium,seed_support,p_capability:pEvidence.capability,p_lot:pins.lot,seed_path:pins.path,p_device_bound_at_ms:pEvidence.device_bound_at_ms,joint_source:jointRow,work_admission,resources};
   const result=projectManagerCurrentModeledSowingReferenceV1({prior,program:exact.program,evidence:exact.evidence,site:v.site,seed_quality:v.seed_quality,condition:v.condition,wall_now_ms:Date.now(),preconditions,coupled_side_band,assertPriorRetained:y=>live()&&eq(y,prior),assertObservedCurrent:v.assertObservedCurrent,assertPreconditionsCurrent:y=>live()&&eq(y,preconditions)&&v.nutrition.assertCurrent(),assertCoupledCurrent:y=>live()&&eq(y,coupled_side_band)&&pinCurrent()&&v.assertCurrent()});
-  if(result.status!=='CURRENT_OBSERVED_COUPLED_SOWING_SIDE_BAND_REFERENCE_READY'||!await checkpointCurrent(priorPin)||!await compareP(pins.admission)||!v.assertCurrent())return null;
+  if(result.status!=='CURRENT_OBSERVED_COUPLED_SOWING_SIDE_BAND_REFERENCE_READY')return releaseHold(result.reason??'COUPLED_CURRENT_EVALUATOR_HOLD',{category:result.prerequisite_reference?.reason,window:prior.plan.lines.find(z=>z.candidate_id==='SOWING_REFERENCE')?.proposed_window,budget:minimum_joint_execution_budget_ms});
+  if(!await checkpointCurrent(priorPin)||!await compareP(pins.admission)||!v.assertCurrent())return releaseHold('COUPLED_CURRENT_POST_EVALUATOR_SOURCE_NOT_CURRENT');
   const value={prior_checkpoint_revision:priorPin.revision,prior_checkpoint_sha256:priorPin.checkpoint_sha256,reference:result.coupled_reference,current_reference:result.current_reference};
   const retainedReference=await source.retainCurrentCoupledReference?.({...value,physical_reference:result.physical_reference,coupled_reference:result.coupled_reference,current_reference:result.current_reference});if(!retainedReference||!live()||!v.assertCurrent())return null;
-  issuedRelease={fingerprint,result,value,context:v,jointRow,retainedReference,seed:s,p:pEvidence,exact,final:null};
+  lastReleaseHold=null;issuedRelease={fingerprint,result,value,context:v,jointRow,retainedReference,seed:s,p:pEvidence,exact,final:null};
   return value;
  }
  async function readCurrentModeledSowingProof(input){

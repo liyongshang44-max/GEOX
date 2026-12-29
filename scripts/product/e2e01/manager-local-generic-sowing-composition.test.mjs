@@ -119,3 +119,31 @@ test('settled N effect is read only from the same active bound coupled journal a
  reader={readCurrentSpringBandNEffectState:async()=>{reader=null;return proof;}};
  assert.equal(await port.readCurrentSpringBandNEffectState(q),null);
 });
+
+test('coupled current release skips expensive source reads until both exact candidate resource rows exist',async()=>{
+ const {createManagerLocalManitobaCoupledHostV1,hasCurrentCoupledResourceRowsV1}=await import('./manager-local-manitoba-coupled-host.mjs');
+ const consent={scope,valid_until_ms:Date.now()+10000};let reads=0;
+ const host=createManagerLocalManitobaCoupledHostV1({pool:{},writerPool:{},installation:{},consent,current:()=>true,serviceCurrent:async()=>true,readAdmission:()=>({})});
+ host.bindJournal({});host.setSource({readCurrentCoupledSources:async()=>{reads++;return null;}});host.setAssets({seedAsset:{},pAsset:{},band:{}});
+ const a={candidate_id:'SOWING_REFERENCE',quantity_unit:'SEEDS'},b={candidate_id:'P_BASE_REFERENCE',quantity_unit:'KG_PRODUCT'},s=Object.fromEntries(Object.entries(scope).filter(([k])=>k!=='program_fact_id'));
+ for(const rows of [[],[a],[b],[a,b,b],[a,{...b,quantity_unit:'SEEDS'}]]){
+  assert.equal(hasCurrentCoupledResourceRowsV1({rows}),false);
+  assert.equal(await host.readCurrentCoupledRelease(s,scope.program_fact_id,{input_sha256:'test'},{rows},{source_input_sha256:'test',plan:{source_science_sha256:'test'}}),null);
+ }
+ assert.equal(reads,0);assert(hasCurrentCoupledResourceRowsV1({rows:[a,b]}));assert.equal(await host.readCurrentCoupledRelease(s,scope.program_fact_id,{input_sha256:'test'},{rows:[a,b]},{source_input_sha256:'test',plan:{source_science_sha256:'test'}}),null);assert.equal(reads,1);
+});
+test('batched exact retained coupled pins preserve independent row identity under source, bytes, occurrence and missing mutations',{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE},async()=>{
+ const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;assert(pg,'native test module required');
+ const {PGlite}=await import(pg),db=new PGlite();try{
+ const {readExactCoupledRetainedPinsV1:verify}=await import('./manager-local-manitoba-coupled-host.mjs');
+ await db.exec('CREATE TABLE facts(fact_id text primary key, source text, record_json jsonb, occurred_at timestamptz)');
+ const pins=['lot','path','support'].map(id=>({fact_id:id,source:'test-only-'+id,record_json:{type:id,payload:{original:id}},occurred_at:new Date().toISOString()}));
+ for(const p of pins)await db.query('INSERT INTO facts VALUES($1,$2,$3,$4::timestamptz)',[p.fact_id,p.source,JSON.stringify(p.record_json),p.occurred_at]);
+ let calls=0;const pool={query:async(...a)=>{calls++;return db.query(...a);}};
+ assert(await verify(pool,pins));assert.equal(calls,1);assert(!await verify(pool,[pins[0],pins[0],pins[2]]));
+ for(const field of ['source','record_json','occurred_at']){
+  await db.exec('BEGIN');await db.query('UPDATE facts SET '+field+'='+({source:"'other'",record_json:"'{\"type\":\"other\"}'::jsonb",occurred_at:"occurred_at+interval '1 second'"}[field])+' WHERE fact_id=$1',['path']);assert(!await verify(pool,pins));await db.exec('ROLLBACK');assert(await verify(pool,pins));
+ }
+ await db.query('DELETE FROM facts WHERE fact_id=$1',['support']);assert(!await verify(pool,pins));
+ }finally{await db.close();}
+});
