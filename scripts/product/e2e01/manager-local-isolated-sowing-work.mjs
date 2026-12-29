@@ -49,6 +49,22 @@ export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refre
  if(pAsset){await refreshP();pStock=await pAsset.refreshResourceState();}
  return {bandStock,pStock};
 }
+// The preliminary read-only journal has no active host epoch. The settled-N
+// proof must come from the actual product-bound current coupled reader, never
+// from an unbound journal or a previously cached effect.
+export function createLocalSowingWorkJournalReadV1({journal,scope,actor_id,current,readCurrentCoupledJournal}){
+ const admitted=q=>current()===true&&q?.actor_id===actor_id&&isDeepStrictEqual(q.scope,scope);
+ return Object.freeze({
+  readWorkReceiptState:q=>journal.readWorkReceiptState(q),
+  async readCurrentSpringBandNEffectState(q){
+   if(!admitted(q))return null;
+   const reader=readCurrentCoupledJournal();
+   if(typeof reader?.readCurrentSpringBandNEffectState!=='function')return null;
+   const proof=await reader.readCurrentSpringBandNEffectState();
+   return admitted(q)&&reader===readCurrentCoupledJournal()?proof:null;
+  }
+ });
+}
 export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,profile,readPolicy,readAdmission,registeredSowingProvider:provider,registeredCapabilityProviders,registeredCommonDeviceProvider}){
  const {pool,writerPool,readerPool,installationPool}=infrastructure,field={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject;
  let closed=false,installation=null,initialDevices=null,initialCommon=null;
@@ -90,8 +106,9 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    service.reader.sources.readProductionScienceInputsInTransaction=source.readProductionScienceInputsInTransaction;
    // Only a retained journal read handle, not a second autonomous controller.
    const journal=createIsolatedAutonomousProductJournalV1({...flags,source_lane:'SIMULATED_DEV_ONLY',pool,scope:consent.scope,actor_id,approval_ref:consent.approval_ref,valid_until_ms:consent.valid_until_ms,max_model_water_m3:consent.max_model_water_m3,max_model_operations:consent.max_model_operations,...sowingPolicyCopy(consent),interval_ms:consent.interval_ms,scenario_not_before_ms:consent.created_at_ms,require_product_consent_journal:true,grantCurrent:current,clock:Date.now});
-   const isBand=!!consent.generic_spring_band_n_approval_ref,scope=Object.fromEntries(Object.entries(consent.scope).filter(([k])=>k!=='program_fact_id')),program_fact_id=consent.scope.program_fact_id,rawJournal={readWorkReceiptState:journal.readWorkReceiptState};
+   const isBand=!!consent.generic_spring_band_n_approval_ref,scope=Object.fromEntries(Object.entries(consent.scope).filter(([k])=>k!=='program_fact_id')),program_fact_id=consent.scope.program_fact_id;
    let activeCoupledJournal=null,activeSeasonJournal=null;
+   const rawJournal=createLocalSowingWorkJournalReadV1({journal,scope:consent.scope,actor_id,current,readCurrentCoupledJournal:()=>activeCoupledJournal});
    const readCurrentProgram=async()=>{const token=await service.reader.getCredential();if(!token||!current())return null;const g=await service.reader.authority.authorize(token,field.field_id,'READ_FIELD_PROGRAM'),db=await readerPool.connect();try{await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const p=await readCurrentManagerProgramV1(db,g,consent.scope.program_id);if(p.fact_id!==consent.scope.program_fact_id||!isDeepStrictEqual(Object.fromEntries(Object.keys(scope).map(k=>[k,p.payload[k]])),scope)){await db.query('ROLLBACK');return null;}service.reader.authority.assertCurrent(g,field.field_id,'READ_FIELD_PROGRAM');await db.query('COMMIT');return current()?p:null;}catch{await db.query('ROLLBACK').catch(()=>{});return null;}finally{db.release();}};
    const readSettledSowingOrigin=async()=>{if(!current()||!asset?.fieldWork.readModeledSowingEffectProof)return null;const r=activeSeasonJournal?await activeSeasonJournal.readWorkReceiptState():activeCoupledJournal?await activeCoupledJournal.readWorkReceiptState():await rawJournal.readWorkReceiptState({scope:consent.scope,actor_id}),s=r?.work_receipts?.filter(v=>v.prepared.kind==='SOWING')??[];if(!r||r.work_pending||s.length!==1)return null;const seed=await asset.fieldWork.readModeledSowingEffectProof(s[0]);if(!seed||seed.sowing_receipt_id!==s[0].receipt_id||isJoint&&await pAsset?.confirmModeledReceiptEffect(s[0])!==true)return null;const n=r.work_receipts.filter(v=>v.prepared.candidate_id==='N_BASE_REFERENCE');if(isBand&&(n.length!==1||await band.fieldWork.readModeledSpringBandNEffectCurrent(n[0])!==true))return null;return current()?{receipt:s[0],sowing_effect_ref:seed.sowing_effect_ref,sowing_effect_sha256:seed.sowing_effect_sha256,sowing_effect_retained_at_ms:seed.sowing_effect_retained_at_ms,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:isJoint?true:null,test_only:true,physical_execution:false}:null;};
    const completeFlags={test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false};

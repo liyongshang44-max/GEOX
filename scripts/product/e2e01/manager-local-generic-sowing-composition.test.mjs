@@ -4,7 +4,7 @@ import {customerWorkspaceProfile} from './contract.mjs';
 import {composeLocalCustomerAutonomousTrialV1,validLocalGenericSowingPolicyV1,currentLocalComposedModelGrantV1} from './manager-local-customer-host.mjs';
 import {readIsolatedManagerAdmissionV1} from './manager-local-isolated-infrastructure.mjs';
 import {createHash} from 'node:crypto';
-import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1,refreshCurrentSowingLaneNotificationsV1} from './manager-local-isolated-sowing-work.mjs';
+import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1,refreshCurrentSowingLaneNotificationsV1,createLocalSowingWorkJournalReadV1} from './manager-local-isolated-sowing-work.mjs';
 const now=Date.now(),expiry=new Date(now+1800000).toISOString(),subject='33333333-3333-3333-3333-333333333333';
 const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY generic sowing',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-owner',expires_at:expiry,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_RESOURCES','WRITE_FIELD_PROGRAM']};
 const profile=customerWorkspaceProfile(owner,subject),field={...profile.scope,field_id:profile.field_id},scope={...field,season_id:'saved-season',program_id:'saved-plan',program_fact_id:'saved-actual-plan-fact'};
@@ -102,4 +102,20 @@ test('one native composed check retains a fresh final exact grant after live sou
  writeFileSync(paths[5],bytes);assert(currentLocalComposedModelGrantV1(runtime,currentFn,readGrant));
  hook=()=>{grant={...grant,owner_ref:'TEST_ONLY-revoked-owner'};};assert.equal(currentLocalComposedModelGrantV1(runtime,currentFn,readGrant),false);
  assert.equal(currentLocalComposedModelGrantV1(runtime,()=>true,()=>null),false,'unknown current function may never omit the independent grant');
+});
+
+test('settled N effect is read only from the same active bound coupled journal and never survives unbind/revoke',async()=>{
+ const actor_id='fdw_'+subject,q={scope,actor_id},proof={receipt_id:'exact-original-receipt',modeled_placement_effect_verified:true,actual_consumption:false};
+ let current=true,reader=null,called=0;
+ const raw={readWorkReceiptState:async()=>({work_pending:false,work_receipts:[]}),readCurrentSpringBandNEffectState:async()=>{throw Error('UNBOUND_RAW_PROOF_MUST_NOT_BE_USED')}};
+ const port=createLocalSowingWorkJournalReadV1({journal:raw,scope,actor_id,current:()=>current,readCurrentCoupledJournal:()=>reader});
+ assert.equal(await port.readCurrentSpringBandNEffectState(q),null);
+ reader={readCurrentSpringBandNEffectState:async()=>{called++;return proof;}};
+ assert.equal(await port.readCurrentSpringBandNEffectState({...q,actor_id:'foreign'}),null);
+ assert.equal(await port.readCurrentSpringBandNEffectState({...q,scope:{...scope,program_fact_id:'other'}}),null);
+ assert.equal(called,0);assert.equal(await port.readCurrentSpringBandNEffectState(q),proof);
+ reader={readCurrentSpringBandNEffectState:async()=>{current=false;return proof;}};
+ assert.equal(await port.readCurrentSpringBandNEffectState(q),null);current=true;
+ reader={readCurrentSpringBandNEffectState:async()=>{reader=null;return proof;}};
+ assert.equal(await port.readCurrentSpringBandNEffectState(q),null);
 });
