@@ -40,8 +40,49 @@ export function expiredUnclaimedMandatoryCoupledV1(originalCoupled,owner,counts,
  const w=originalCoupled?.synchronized_model?.window,field=originalCoupled?.current_field?.window;
  return originalCoupled?.schema==='geox.local-owner-manitoba-coupled-sowing-model-sources.v1'&&originalCoupled?.status==='ACTIVE'&&originalCoupled?.test_only===true&&originalCoupled?.production_hold===true&&originalCoupled?.physical_execution===false&&originalCoupled?.action_authority===false&&originalCoupled?.workspace_approval_ref===owner?.approval_ref&&originalCoupled?.model_work_approval_ref===owner?.modeled_work?.generic_joint_side_band_p_approval_ref&&Number.isSafeInteger(w?.start_ms)&&Number.isSafeInteger(w?.end_ms)&&w.start_ms<w.end_ms&&Number.isSafeInteger(field?.start_ms)&&Number.isSafeInteger(field?.end_ms)&&w.start_ms>=field.start_ms&&w.end_ms<=field.end_ms&&Number.isSafeInteger(originalCoupled.valid_until_ms)&&w.end_ms<=originalCoupled.valid_until_ms&&Number.isSafeInteger(wallNow)&&wallNow>=w.end_ms&&counts?.WORK_CLAIM===1&&counts?.WORK_RECEIPT===1&&Number.isSafeInteger(counts?.CHECKPOINT)&&counts.CHECKPOINT>0;
 }
+// A durably claimed but unsettled operation is UNKNOWN, never a failed
+// physical work, and must not be retried. In the disposable TEST_ONLY
+// evidence runner only, two independently read identical journal snapshots
+// after the ORIGINAL mandatory window expires establish that this run is
+// incomplete. Preserve the original claim and all raw fact counts; avoid
+// waiting the remaining hours to fail the unchanged acceptance assertion.
+const pendingCoupledObservationGapMs=60000;
+export function expiredPendingMandatoryCoupledObservationV1(originalCoupled,owner,program,counts,rows,wallNow,previous=null){
+ if(counts?.WORK_CLAIM!==2||counts?.WORK_RECEIPT!==1||!expiredUnclaimedMandatoryCoupledV1(originalCoupled,owner,{...counts,WORK_CLAIM:1},wallNow))return null;
+ const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'],scope=Object.fromEntries(keys.map(k=>[k,k==='program_fact_id'?program?.fact_id:program?.payload?.[k]]));
+ if(!keys.every(k=>typeof scope[k]==='string'&&scope[k])||!Array.isArray(rows)||rows.length!==3)return null;
+ const decoded=[];
+ for(const row of rows){
+  const p=payload(row),b=p?.body,e=b?.event,w=e?.kind==='WORK_CLAIM'?e.prepared:e?.kind==='WORK_RECEIPT'?e.receipt?.prepared:null;
+  if(row.source!==modelSource||row.record_json?.type!=='fop_autonomous_product_model_test_only_v1'||!w||!keys.every(k=>scope[k]===p[k]&&scope[k]===b?.scope?.[k])||!keys.slice(0,6).every(k=>scope[k]===w.scope?.[k])||w.program_fact_id!==scope.program_fact_id||b.test_only!==true||b.action_authority!==false||b.physical_execution!==false||p.body_sha256!==digest(b)||typeof b.approval_ref!=='string'||!b.approval_ref||p.approval_ref!==b.approval_ref||w.approval_ref!==b.approval_ref||p.kind!==e.kind||typeof w.receipt_id!=='string'||!w.receipt_id||row.fact_id!=='fop_product_model_'+digest([keys.map(k=>scope[k]),b.approval_ref,e.kind,w.receipt_id])||!Number.isFinite(at(row.occurred_at))||at(row.occurred_at)>wallNow)return null;
+  const {receipt_id,input_sha256,...prepared}=w;
+  if(input_sha256!==digest(prepared)||w.test_only!==true||w.production_hold!==true||w.physical_execution!==false||w.action_authority!==false)return null;
+  decoded.push({row,w,e,approval:b.approval_ref});
+ }
+ const claims=decoded.filter(z=>z.e.kind==='WORK_CLAIM'),receipts=decoded.filter(z=>z.e.kind==='WORK_RECEIPT');
+ const n=claims.find(z=>z.w.candidate_id==='N_BASE_REFERENCE'),pending=claims.find(z=>z.w.candidate_id==='SOWING_REFERENCE'),r=receipts[0],q=pending?.w?.joint_side_band_p?.qualification;
+ if(claims.length!==2||receipts.length!==1||!n||!pending||!q||q.model_joint_side_band_p_approval_ref!==originalCoupled.model_work_approval_ref||n.approval!==pending.approval||r.approval!==pending.approval||n.w.receipt_id===pending.w.receipt_id||digest(r.w)!==digest(n.w)||r.e.receipt?.receipt_id!==r.w.receipt_id||r.e.receipt?.input_sha256!==r.w.input_sha256||!pending.w.model_sowing_proof||!Number.isSafeInteger(pending.w.valid_until_ms)||pending.w.valid_until_ms>originalCoupled.synchronized_model.window.end_ms||at(pending.row.occurred_at)>=pending.w.valid_until_ms||wallNow<pending.w.valid_until_ms)return null;
+ const signature=digest(decoded.map(z=>[z.row.fact_id,payload(z.row).body_sha256]).sort((a,b)=>a[0].localeCompare(b[0])));
+ const first=previous?.signature===signature&&Number.isSafeInteger(previous.first_observed_at_ms)&&previous.first_observed_at_ms<=wallNow?previous.first_observed_at_ms:wallNow;
+ return {signature,first_observed_at_ms:first,observed_at_ms:wallNow,window_end_ms:originalCoupled.synchronized_model.window.end_ms,prepared_valid_until_ms:pending.w.valid_until_ms,independent_pending_work_outcome_unknown:true,test_incomplete:wallNow-first>=pendingCoupledObservationGapMs};
+}
 // Child stdout is captured by the test, not emitted in the Actions log.
 // Retain only typed diagnostic enums, numbers, booleans and window endpoints.
+const pairedReceiptHoldReasons=new Set(['PREPARED_INPUT_OR_CONSENT_CHANGED','SIMULATED_BINDING_CHANGED','DEVICE_FIELD_BINDING_CHANGED','SCOPED_SIMULATED_RECEIPT_MISSING_OR_MISMATCH','SIMULATED_RECEIPT_SCOPE_CHANGED','MODELED_SOWING_INDEPENDENT_RUN_NOT_VERIFIED','MODELED_JOINT_SIDE_BAND_P_RUN_NOT_VERIFIED','MODELED_JOINT_SIDE_BAND_P_PAIR_NOT_VERIFIED','MODELED_SOWING_SOURCE_OR_PREREQUISITE_NOT_CURRENT','SIMULATED_WORK_RECEIPT_SOURCE_OR_AUTHORITY_CHANGED','PRODUCT_WORK_RECEIPT_INVALID','PRODUCT_WORK_CLAIM_MISMATCH','PRODUCT_GENERIC_SOWING_RUN_OR_SOURCE_CHANGED','PRODUCT_GENERIC_SOWING_WINDOW_EXPIRED','MODEL_WORK_RECEIPT_JOURNAL_FAULT','NATIVE_CHECKPOINT_INTEGRITY']);
+// Existing stderr uses console.error(marker,candidate,reason,{timings}).
+// Recognize only its exact multi-line Node inspect layout and bounded known
+// reasons; never return unrelated text, arbitrary keys, or source identities.
+export function observedCoupledReceiptHoldDiagnosticsV1(log){
+ const out=[],re=/^LOCAL_MODELED_WORK_RECEIPT_(HOLD|JOURNAL_HOLD) SOWING_REFERENCE ([A-Z][A-Z0-9_]{0,127}) \{\s*(?:(?:emit_elapsed_ms: (-?\d+),\s*verify_elapsed_ms: (-?\d+),)|(?:finish_elapsed_ms: (-?\d+),))\s*remaining_ms: (\d+),\s*claim_pending: true\s*\}\s*$/gm;
+ for(const m of String(log??'').matchAll(re)){
+  const journal=m[1]==='JOURNAL_HOLD',reason=m[2];
+  if(!pairedReceiptHoldReasons.has(reason)||journal!==!!m[5])continue;
+  const elapsed=journal?{finish_elapsed_ms:Number(m[5])}:{emit_elapsed_ms:Number(m[3]),verify_elapsed_ms:Number(m[4])},remaining_ms=Number(m[6]);
+  if([...Object.values(elapsed),remaining_ms].some(n=>!Number.isSafeInteger(n)||n<0))continue;
+  out.push({marker:journal?'LOCAL_MODELED_WORK_RECEIPT_JOURNAL_HOLD':'LOCAL_MODELED_WORK_RECEIPT_HOLD',candidate_id:'SOWING_REFERENCE',reason,...elapsed,remaining_ms,claim_pending:true,diagnostic_only:true,independent_claim_or_outcome_proof:false});
+ }
+ return out;
+}
 export function sanitizedFullSeasonDiagnosticsV1(log){
  const allow=new Set(['LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES','LOCAL_AUTONOMOUS_CANDIDATE_PRECONDITION_HOLD','LOCAL_GENERIC_SPRING_BAND_N_HOLD','LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING','LOCAL_AUTONOMOUS_SCHEDULER_READ_TIMING','D27_COMBINED_GRANT_CURRENT_HOLD','LOCAL_AUTONOMOUS_WORK_SCHEDULING','LOCAL_AUTONOMOUS_SCHEDULER_CURRENT_STATE_HOLD','WORK_SCHEDULING','SCHEDULER_CURRENT_STATE_HOLD','LOCAL_COUPLED_N_SETTLEMENT_HOLD','LOCAL_COUPLED_N_SETTLEMENT_RETAINED','LOCAL_JOINT_P_INITIALIZATION_HOLD','LOCAL_JOINT_P_INITIALIZATION_RETAINED','LOCAL_COUPLED_SOWING_RELEASE_HOLD','LOCAL_COUPLED_WORK_REPREPARE','LOCAL_COUPLED_WORK_PRECLAIM']);
  const enumKeys=['aggregate_state','aggregate_reason','plan_status','resource_status','candidate_id','kind','status','reason','category','claim_state','phase','stage'];
@@ -50,6 +91,22 @@ export function sanitizedFullSeasonDiagnosticsV1(log){
  const pick=x=>{if(!x||typeof x!=='object'||Array.isArray(x))return{};const y={};for(const k of enumKeys)if(typeof x[k]==='string'&&/^[A-Z][A-Z0-9_]{0,127}$/.test(x[k]))y[k]=x[k];for(const k of numericKeys)if(Number.isSafeInteger(x[k]))y[k]=x[k];for(const k of boolKeys)if(typeof x[k]==='boolean')y[k]=x[k];if(x.reference_window&&typeof x.reference_window==='object')y.reference_window=Object.fromEntries(['start_ms','end_ms'].filter(k=>Number.isSafeInteger(x.reference_window[k])).map(k=>[k,x.reference_window[k]]));return y;};
  const entries=[];for(const line of String(log??'').split('\n')){const i=line.indexOf(' ');if(i<1)continue;const marker=line.slice(0,i);if(!allow.has(marker))continue;try{const x=JSON.parse(line.slice(i+1));if(marker==='LOCAL_COUPLED_WORK_PRECLAIM'){const safe=x?.test_only===true&&x?.action_authority===false?projectCoupledWorkPreclaimDiagnosticV1(x):null;if(safe&&safe.claim_state===x.claim_state)entries.push({marker,...safe});continue;}entries.push({marker,...pick(x),...(Array.isArray(x.candidates)?{candidates:x.candidates.slice(0,20).map(pick)}:{})});}catch{/* never echo arbitrary text */}}
  return {observed_entries:entries.length,entries:entries.length<=600?entries:[...entries.slice(0,300),...entries.slice(-300)]};
+}
+// Read only the independent seeded run markers for the exact original plan.
+// This is presence/count evidence, not validation of the markers or proof of
+// motion, receipt, settlement, authority, or permission to retry. A failed
+// read is UNKNOWN, never a fabricated zero. No additional product calls.
+export async function observedPendingSowingRunCountsV1(db,program,progress){
+ if(progress?.counts?.WORK_CLAIM!==2||progress?.counts?.WORK_RECEIPT!==1)return null;
+ const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'];
+ const scope=keys.map(k=>program?.payload?.[k]);
+ if(scope.some(v=>typeof v!=='string'||!v)||typeof program?.fact_id!=='string'||!program.fact_id)return null;
+ const types=['modeled_sowing_run_started_v1','modeled_sowing_run_proof_v1'];
+ try{
+  const r=await db.query("SELECT record_json->>'type' AS type,count(*)::int AS n FROM public.facts WHERE source=$1 AND record_json->>'type'=ANY($2::text[]) AND "+keys.map((k,i)=>"record_json#>>'{payload,scope,"+k+"}'=$"+(i+3)).join(' AND ')+" AND COALESCE(record_json#>>'{payload,scope,program_fact_id}',record_json#>>'{payload,program_fact_id}')=$9 GROUP BY 1",['test-only/independent-modeled-sowing-run/v1',types,...scope,program.fact_id]);
+  const rows=r.rows;if(!Array.isArray(rows)||rows.length>types.length||rows.some(x=>!types.includes(x.type)||!Number.isSafeInteger(x.n)||x.n<1)||new Set(rows.map(x=>x.type)).size!==rows.length)return null;
+  return {test_only:true,production_hold:true,physical_execution:false,read_only:true,source_presence_only:true,independent_work_outcome_proof:false,observed_at_ms:Date.now(),start_fence_count:rows.find(x=>x.type===types[0])?.n??0,run_proof_count:rows.find(x=>x.type===types[1])?.n??0};
+ }catch{return null;}
 }
 // Exact enums from the original reference loop / season plan, never arbitrary
 // enum-shaped text. A field being present is NOT proof of its validity,
@@ -156,12 +213,12 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
  const independent=()=>observer.query("SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE source=ANY($1::text[]) AND (record_json#>>'{payload,scope,program_fact_id}'=$2 OR record_json#>>'{payload,program_fact_id}'=$2) ORDER BY occurred_at,fact_id",[sources,planId]).then(r=>r.rows);
  const getTerminal=()=>observer.query("SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE source=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,event}'='TERMINAL' ORDER BY occurred_at DESC LIMIT 2",[consentSource,planId]).then(r=>r.rows);
  const getCheckpoint=()=>observer.query("SELECT record_json#>'{payload,body,event,checkpoint}' AS cp FROM public.facts WHERE source=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 1",[modelSource,planId]).then(r=>r.rows[0]?.cp??null);
- let terminal,retained=[],independentRows=[],last=null,lastSave=0;const reportedCoupledDiagnostics=new Set(),reportedCoupledPreclaim=new Set();
+ let terminal,retained=[],independentRows=[],last=null,lastSave=0,pendingCoupledObservation=null,lastPendingRead=0;const reportedCoupledDiagnostics=new Set(),reportedCoupledPreclaim=new Set(),reportedCoupledReceiptHolds=new Set();let lastPendingSowingCounts=null;
  const saveProgress=async()=>{
   const observed=await readObservedScopedDurableAuthorizationV1(observer,{program:p,owner_ref:owner.approval_ref,expected_actor_id:p.payload.revision?.edited_by});
   if(observed)partial.durable_authorization_observation=observed;
   partial.durable_authorization_last_read_status=observed?'OBSERVED_EXACT_SCOPED_DURABLE_CONSENT_READ_ONLY':partial.durable_authorization_observation?'READ_UNCONFIRMED_PREVIOUS_OBSERVATION_RETAINED':'READ_UNCONFIRMED_UNKNOWN';
-  const captured=log();partial.sanitized_child_diagnostics=sanitizedFullSeasonDiagnosticsV1(captured);partial.post_settlement_diagnostics=observedPostSettlementProgressV1(captured,planId);
+  const captured=log();partial.sanitized_child_diagnostics=sanitizedFullSeasonDiagnosticsV1(captured);partial.coupled_receipt_hold_diagnostics=observedCoupledReceiptHoldDiagnosticsV1(captured);partial.post_settlement_diagnostics=observedPostSettlementProgressV1(captured,planId);
   if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase:'ONE_PLAN_AUTONOMOUS_FULL_MODEL',ledger:ledger.summarize({durable_authorization_count:partial.durable_authorization_observation?.durable_authorization_count??null,actual_business_complete:false})},null,2),{mode:0o600});
   return observed;
  };
@@ -173,10 +230,16 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
    assert.equal(child.exitCode,null,'NORMAL_FULL_A_HOST_EXITED');const [c,cp,terms]=await Promise.all([counts(),getCheckpoint(),getTerminal()]);assert(terms.length<=1);terminal=terms[0]??null;
    const progress={at_ms:Date.now(),counts:c,checkpoint_revision:cp?.revision??null,reason:cp?.reason??null,state:cp?.state??null,source_event_ref:cp?.source_event_ref??null,terminal_reason:payload(terminal)?.body?.reason??null,plan_lines:Array.isArray(cp?.plan_review?.lines)?cp.plan_review.lines.map(l=>({candidate_id:l?.candidate_id,status:l?.status,reason:l?.reason,modeled_spring_band_n_present:referenceFieldPresent(l?.modeled_spring_band_n),modeled_sowing_proof_present:!!l?.modeled_sowing_proof,current_coupled_sowing_release_present:referenceFieldPresent(l?.current_coupled_sowing_release),future_sowing_forecast_only_present:referenceFieldPresent(l?.future_sowing_forecast_only)})):null};
    const trace=partial.full_background_progress??(partial.full_background_progress=[]);if(!last||Object.keys(progress).filter(k=>k!=='at_ms'&&k!=='counts'&&k!=='plan_lines').some(k=>progress[k]!==last[k])||JSON.stringify(progress.counts)!==JSON.stringify(last.counts)||JSON.stringify(progress.plan_lines)!==JSON.stringify(last.plan_lines)){trace.push(progress);if(trace.length>240)trace.shift();last=progress;}
-   if(terminal||Date.now()-lastSave>=60000){lastSave=Date.now();partial.latest_durable_progress=progress;const observed=await saveProgress();console.log('TEST_ONLY_FULL_SEASON_DURABLE_PROGRESS '+JSON.stringify(observedFullSeasonProgressSummaryV1(progress,observed)));if((progress.counts?.WORK_RECEIPT??0)>=2)console.log('TEST_ONLY_FULL_SEASON_POST_SETTLEMENT_DIAGNOSTIC '+JSON.stringify(partial.post_settlement_diagnostics));for(const diagnostic of observedCoupledReprepareProgressV1(partial.sanitized_child_diagnostics,progress,reportedCoupledDiagnostics))console.log('TEST_ONLY_FULL_SEASON_COUPLED_REPREPARE_DIAGNOSTIC '+JSON.stringify(diagnostic));for(const diagnostic of observedCoupledPreclaimProgressV1(partial.sanitized_child_diagnostics,progress,reportedCoupledPreclaim))console.log('TEST_ONLY_FULL_SEASON_COUPLED_PRECLAIM_DIAGNOSTIC '+JSON.stringify(diagnostic));}
+   if(terminal||Date.now()-lastSave>=60000){lastSave=Date.now();partial.latest_durable_progress=progress;if(c.WORK_CLAIM===2&&c.WORK_RECEIPT===1){const pending=await observedPendingSowingRunCountsV1(observer,p,progress);partial.pending_sowing_run_last_observation=pending;const signature=JSON.stringify(pending?{start_fence_count:pending.start_fence_count,run_proof_count:pending.run_proof_count}:null);if(signature!==lastPendingSowingCounts){lastPendingSowingCounts=signature;console.log('TEST_ONLY_FULL_SEASON_PENDING_SOWING_RUN_COUNTS '+JSON.stringify(pending));}}const observed=await saveProgress();for(const diagnostic of partial.coupled_receipt_hold_diagnostics){const key=JSON.stringify(diagnostic);if(!reportedCoupledReceiptHolds.has(key)){reportedCoupledReceiptHolds.add(key);console.log('TEST_ONLY_FULL_SEASON_COUPLED_RECEIPT_HOLD '+key);}}console.log('TEST_ONLY_FULL_SEASON_DURABLE_PROGRESS '+JSON.stringify(observedFullSeasonProgressSummaryV1(progress,observed)));if((progress.counts?.WORK_RECEIPT??0)>=2)console.log('TEST_ONLY_FULL_SEASON_POST_SETTLEMENT_DIAGNOSTIC '+JSON.stringify(partial.post_settlement_diagnostics));for(const diagnostic of observedCoupledReprepareProgressV1(partial.sanitized_child_diagnostics,progress,reportedCoupledDiagnostics))console.log('TEST_ONLY_FULL_SEASON_COUPLED_REPREPARE_DIAGNOSTIC '+JSON.stringify(diagnostic));for(const diagnostic of observedCoupledPreclaimProgressV1(partial.sanitized_child_diagnostics,progress,reportedCoupledPreclaim))console.log('TEST_ONLY_FULL_SEASON_COUPLED_PRECLAIM_DIAGNOSTIC '+JSON.stringify(diagnostic));}
    if(terminal)break;
    if(expiredUnclaimedMandatoryBandV1(originalBand,owner,c,Date.now())){partial.observer_early_failure={reason:'IMMUTABLE_MANDATORY_N_WINDOW_EXPIRED_WITHOUT_ANY_WORK_CLAIM_OR_RECEIPT',observed_at_ms:Date.now(),window_end_ms:originalBand.field_access.window.end_ms,source_valid_until_ms:originalBand.valid_until_ms,counts:c};break;}
    if(expiredUnclaimedMandatoryCoupledV1(originalCoupled,owner,c,Date.now())){partial.observer_early_failure={reason:'IMMUTABLE_MANDATORY_COUPLED_WINDOW_EXPIRED_WITH_ONLY_ONE_SETTLED_WORK',observed_at_ms:Date.now(),window_end_ms:originalCoupled.synchronized_model.window.end_ms,source_valid_until_ms:originalCoupled.valid_until_ms,counts:c};break;}
+   if(c.WORK_CLAIM===2&&c.WORK_RECEIPT===1&&expiredUnclaimedMandatoryCoupledV1(originalCoupled,owner,{...c,WORK_CLAIM:1},Date.now())&&Date.now()-lastPendingRead>=60000){
+    lastPendingRead=Date.now();
+    const rows=await observer.query("SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE source=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}' IN ('WORK_CLAIM','WORK_RECEIPT') ORDER BY occurred_at,fact_id",[modelSource,planId]).then(r=>r.rows).catch(()=>null);
+    pendingCoupledObservation=expiredPendingMandatoryCoupledObservationV1(originalCoupled,owner,p,c,rows,Date.now(),pendingCoupledObservation);
+    if(pendingCoupledObservation?.test_incomplete){const {signature,...safe}=pendingCoupledObservation;partial.observer_early_failure={reason:'IMMUTABLE_MANDATORY_COUPLED_WINDOW_EXPIRED_WITH_UNRESOLVED_CLAIM',...safe,counts:c,test_only:true,production_hold:true,physical_execution:false,read_only:true,retry_authority:false};await saveProgress();break;}
+   }else if(c.WORK_CLAIM!==2||c.WORK_RECEIPT!==1){pendingCoupledObservation=null;lastPendingRead=0;}
    await delay(10000);
   }
   ledger.endBackground();assert.equal(mutations(),before,'NO_BACKGROUND_MANAGER_MUTATIONS');retained=await q();independentRows=await independent();

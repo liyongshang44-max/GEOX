@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';import {digest} from '../../src/domain/field/soil_csv_p2_v1.ts';
-import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress,observedCoupledPreclaimProgressV1 as preclaimProgress,observedCheckpointReferenceSummaryV1 as checkpointReference,assertObservedFullAModeledOperatingV1 as assertOperating} from './manager_registered_a_full_model_observer_v1.mjs';
+import {expiredUnclaimedMandatoryCoupledV1 as expired,expiredPendingMandatoryCoupledObservationV1 as pendingExpired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress,observedCoupledPreclaimProgressV1 as preclaimProgress,observedCheckpointReferenceSummaryV1 as checkpointReference,assertObservedFullAModeledOperatingV1 as assertOperating,observedCoupledReceiptHoldDiagnosticsV1 as receiptHolds,observedPendingSowingRunCountsV1 as pendingRunCounts} from './manager_registered_a_full_model_observer_v1.mjs';
 test('immutable paired source window expiry only stops incompletely settled original scope, never updates the work authority',()=>{
  const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:200,synchronized_model:{window:{start_ms:100,end_ms:180}},current_field:{window:{start_ms:90,end_ms:190}}};
  const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},c={WORK_CLAIM:1,WORK_RECEIPT:1,CHECKPOINT:10};
@@ -86,4 +86,45 @@ test('preclaim diagnostic preserves nullable measurements and unknown native sta
  assert.equal(dx.entries.length,1);assert.equal(dx.entries[0].claim_state,'UNKNOWN');assert.equal(dx.entries[0].elapsed_ms,null);assert(!JSON.stringify(dx).includes('PRIVATE'));
  const p={at_ms:101,checkpoint_revision:79,counts:{CHECKPOINT:79,WORK_CLAIM:1,WORK_RECEIPT:1}},seen=new Set();
  const live=preclaimProgress(dx,p,seen);assert.equal(live.length,1);assert.equal(live[0].claim_state,'UNKNOWN');assert.equal(live[0].independent_claim_or_outcome_proof,false);assert.equal(live[0].durable_counts.WORK_CLAIM,1);assert.deepEqual(preclaimProgress(dx,p,seen),[]);assert.deepEqual(preclaimProgress(dx,{...p,at_ms:99},new Set()),[]);
+});
+
+test('original coupled receipt stderr preserves only typed failures and actual elapsed timings',()=>{
+ const hold='LOCAL_MODELED_WORK_RECEIPT_HOLD SOWING_REFERENCE PREPARED_INPUT_OR_CONSENT_CHANGED {\n  emit_elapsed_ms: 1882,\n  verify_elapsed_ms: 79,\n  remaining_ms: 0,\n  claim_pending: true\n}';
+ const journal='LOCAL_MODELED_WORK_RECEIPT_JOURNAL_HOLD SOWING_REFERENCE PRODUCT_GENERIC_SOWING_WINDOW_EXPIRED { finish_elapsed_ms: 40, remaining_ms: 2, claim_pending: true }';
+ const result=receiptHolds([hold,journal].join('\n'));
+ assert.equal(result.length,2);assert.deepEqual(result[0],{marker:'LOCAL_MODELED_WORK_RECEIPT_HOLD',candidate_id:'SOWING_REFERENCE',reason:'PREPARED_INPUT_OR_CONSENT_CHANGED',emit_elapsed_ms:1882,verify_elapsed_ms:79,remaining_ms:0,claim_pending:true,diagnostic_only:true,independent_claim_or_outcome_proof:false});
+ assert.equal(result[1].finish_elapsed_ms,40);
+ for(const invalid of [hold.replace('SOWING_REFERENCE','PRIVATE_CANDIDATE'),hold.replace('PREPARED_INPUT_OR_CONSENT_CHANGED','PRIVATE_SECRET'),hold.replace('1882','-2'),hold.replace('claim_pending: true','claim_pending: false'),hold.replace('remaining_ms: 0','private: 123, remaining_ms: 0')])assert.deepEqual(receiptHolds(invalid),[]);
+});
+test('pending source presence observation uses exact plan and counts only; read faults or malformed rows remain unknown',async()=>{
+ const program={fact_id:'plan',payload:{tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr'}},progress={counts:{WORK_CLAIM:2,WORK_RECEIPT:1}};
+ let calls=0;const db={query:async(sql,args)=>{calls++;assert(sql.includes("COALESCE(record_json#>>'{payload,scope,program_fact_id}',record_json#>>'{payload,program_fact_id}')=$9"));assert.deepEqual(args.slice(2),['t','p','g','f','s','pr','plan']);return {rows:[{type:'modeled_sowing_run_started_v1',n:1}]}}};
+ const v=await pendingRunCounts(db,program,progress);assert.equal(v.start_fence_count,1);assert.equal(v.run_proof_count,0);assert.equal(v.independent_work_outcome_proof,false);assert.equal(v.source_presence_only,true);assert(!JSON.stringify(v).includes('plan'));
+ assert.equal(await pendingRunCounts(db,program,{counts:{WORK_CLAIM:2,WORK_RECEIPT:2}}),null);assert.equal(calls,1);
+ assert.equal(await pendingRunCounts({query:async()=>{throw Error('UNAVAILABLE')}},program,progress),null);
+ for(const rows of [[{type:'private',n:1}],[{type:'modeled_sowing_run_started_v1',n:-1}],[{type:'modeled_sowing_run_started_v1',n:1},{type:'modeled_sowing_run_started_v1',n:1}]])assert.equal(await pendingRunCounts({query:async()=>({rows})},program,progress),null);
+ const no=await pendingRunCounts({query:async()=>({rows:[]})},program,progress);assert.equal(no.start_fence_count,0);assert.equal(no.run_proof_count,0);
+});
+
+
+test('expired exact pending coupled work ends only the disposable acceptance observation; never interprets or resends unknown work',()=>{
+ const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:210000,synchronized_model:{window:{start_ms:100000,end_ms:180000}},current_field:{window:{start_ms:90000,end_ms:190000}}};
+ const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'pf'},program={fact_id:'pf',payload:scope},counts={WORK_CLAIM:2,WORK_RECEIPT:1,CHECKPOINT:102};
+ const sign=(candidate_id,extra={})=>{const body={candidate_id,scope,program_fact_id:'pf',approval_ref:'a',valid_until_ms:170000,test_only:true,production_hold:true,physical_execution:false,action_authority:false,...extra};return {...body,receipt_id:'receipt-'+candidate_id,input_sha256:digest(body)}};
+ const n=sign('N_BASE_REFERENCE'),s=sign('SOWING_REFERENCE',{model_sowing_proof:{},joint_side_band_p:{qualification:{model_joint_side_band_p_approval_ref:'joint'}}});
+ const row=(kind,w,time)=>{const event=kind==='WORK_CLAIM'?{kind,prepared:w}:{kind,receipt:{prepared:w,receipt_id:w.receipt_id,input_sha256:w.input_sha256}};const body={scope,approval_ref:'a',event,test_only:true,physical_execution:false,action_authority:false};return {source:'fop/autonomous/product-model/test-only/v1',occurred_at:new Date(time).toISOString(),fact_id:'fop_product_model_'+digest([Object.values(scope),'a',kind,w.receipt_id]),record_json:{type:'fop_autonomous_product_model_test_only_v1',payload:{...scope,approval_ref:'a',kind,body,body_sha256:digest(body)}}}};
+ const rows=[row('WORK_CLAIM',n,120000),row('WORK_RECEIPT',n,130000),row('WORK_CLAIM',s,140000)];
+ assert.equal(pendingExpired(source,owner,program,counts,rows,179999),null);
+ const first=pendingExpired(source,owner,program,counts,rows,180000);
+ assert(first);assert.equal(first.test_incomplete,false);assert.equal(first.independent_pending_work_outcome_unknown,true);assert.equal(first.prepared_valid_until_ms,170000);
+ assert.equal(pendingExpired(source,owner,program,counts,rows,239999,first).test_incomplete,false);
+ const second=pendingExpired(source,owner,program,counts,rows,240000,first);assert(second.test_incomplete);assert(second.independent_pending_work_outcome_unknown);
+ assert.equal(pendingExpired(source,owner,program,{...counts,WORK_RECEIPT:2},[...rows,row('WORK_RECEIPT',s,175000)],240000,first),null);
+ assert.equal(pendingExpired(source,owner,{...program,fact_id:'foreign'},counts,rows,240000,first),null);
+ assert.equal(pendingExpired(source,{...owner,approval_ref:'wrong'},program,counts,rows,240000,first),null);
+ assert.equal(pendingExpired(source,owner,program,counts,[...rows,rows[2]],240000,first),null);
+ assert.equal(pendingExpired(source,owner,program,counts,null,240000,first),null);
+ const tamper=structuredClone(rows);tamper[2].record_json.payload.body.event.prepared.valid_until_ms=100000;assert.equal(pendingExpired(source,owner,program,counts,tamper,240000,first),null);
+ const changed=[...rows.slice(0,2),row('WORK_CLAIM',sign('SOWING_REFERENCE',{model_sowing_proof:{},joint_side_band_p:{qualification:{model_joint_side_band_p_approval_ref:'joint'}},other:'different'}),140000)];
+ assert.equal(pendingExpired(source,owner,program,counts,changed,240000,first).test_incomplete,false);
 });

@@ -207,17 +207,32 @@ export const readCurrentSimulatedReviewCapabilityV1=(db:Database,scope:Pick<Scop
 // the independently bound water resource DEVICE Skill is additionally required
 // for a grouped role assignment. No type or stock role is synthesized.
 export const readCurrentSimulatedWaterCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false,true);
-async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean,water=false,band=false){
+async function readCurrentSimulatedRoleInputsV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number){
  if(!id(device)||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
  const regs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
  AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
  const bindings=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_binding_v1'
  AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
  AND record_json#>>'{payload,scope_type}'='DEVICE' AND record_json#>>'{payload,bind_target}'=$4 ORDER BY occurred_at DESC LIMIT 513`,[scope.tenant_id,scope.project_id,scope.group_id,device]);
- return projectCurrentSimulatedRoleCapabilityV1(device,now,review,water,regs.rows,bindings.rows,async(skill,version)=>{const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
+ return {regs:regs.rows,bindings:bindings.rows,readDefs:async(skill:string,version:string)=>{const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
     AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
     AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,version}'=$5 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill,version]);
-  return defs.rows;},band);
+  return defs.rows;}};
+}
+async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean,water=false,band=false){
+ const input=await readCurrentSimulatedRoleInputsV1(db,scope,device,now);if(!input)return null;
+ return projectCurrentSimulatedRoleCapabilityV1(device,now,review,water,input.regs,input.bindings,input.readDefs,band);
+}
+// The stock and band projectors in one initial P proof consume the same
+// current native rows. Each retains its original role/identity validation.
+// Only this invocation de-duplicates exact referenced definition reads;
+// the caller still performs its original independent final native re-read.
+export async function readCurrentSimulatedStockAndBandCapabilitiesV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now()){
+ const input=await readCurrentSimulatedRoleInputsV1(db,scope,device,now);if(!input)return {stock:null,band:null};
+ const defs=new Map<string,Promise<any[]>>(),readDefs=(skill:string,version:string)=>{const key=JSON.stringify([skill,version]);let found=defs.get(key);if(!found){found=input.readDefs(skill,version);defs.set(key,found);}return found;};
+ const stock=await projectCurrentSimulatedRoleCapabilityV1(device,now,false,false,input.regs,input.bindings,readDefs,false);
+ const band=await projectCurrentSimulatedRoleCapabilityV1(device,now,false,false,input.regs,input.bindings,readDefs,true);
+ return {stock,band};
 }
 async function projectCurrentSimulatedRoleCapabilityV1(device:string,now:number,review:boolean,water:boolean,regRows:any[],bindingRows:any[],readDefs:(skill:string,version:string)=>Promise<any[]>,band=false){
  const regs={rows:regRows},bindings={rows:bindingRows};

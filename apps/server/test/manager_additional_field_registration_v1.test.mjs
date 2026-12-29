@@ -278,7 +278,12 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     const first=await capture();
     assert.equal(first.basis.program_fact_id,savedPlan.fact_id);
     assert.equal(first.basis.manager_production_science.result.results.irrigation.status,'NOT_EVALUATED');
-    assert.equal(first.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+    // Soybean held result deliberately omits maize's gross-depth field.
+    assert.equal(first.basis.manager_production_science.result.results.irrigation.gross_depth_mm,undefined);
+    assert.equal(first.basis.manager_production_science.result.results.irrigation.measure,null);
+    assert.deepEqual(first.basis.manager_production_science.result.results.irrigation.candidate_work,[]);
+    assert.equal(first.basis.manager_production_science.result.results.irrigation.action_authority,false);
+    assert.equal(first.basis.manager_production_science.result.candidates.some(x=>x.measure.kind==='IRRIGATION'),false);
     let soilConfirmed;
     if(soilAccess){
      await page.getByRole('button',{name:'核对实际生产资料',exact:true}).first().click();
@@ -309,7 +314,12 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
      await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
      const withReport=await capture();
      assert.equal(withReport.basis.manager_soil_report.confirmation_fact_id,soilConfirmed.confirmation_fact_id);
-     assert.equal(withReport.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+     // Soybean held result deliberately omits maize's gross-depth field.
+    assert.equal(withReport.basis.manager_production_science.result.results.irrigation.gross_depth_mm,undefined);
+    assert.equal(withReport.basis.manager_production_science.result.results.irrigation.measure,null);
+    assert.deepEqual(withReport.basis.manager_production_science.result.results.irrigation.candidate_work,[]);
+    assert.equal(withReport.basis.manager_production_science.result.results.irrigation.action_authority,false);
+    assert.equal(withReport.basis.manager_production_science.result.candidates.some(x=>x.measure.kind==='IRRIGATION'),false);
     }
     const actual=page.getByRole('region',{name:'当前计划的实际生产资料',exact:true});
     await actual.getByRole('button',{name:'核对供水资料',exact:true}).click();
@@ -336,7 +346,12 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     assert.equal(successor.basis.manager_production_evidence.result.seasonal_ref.fact_id,inputFact);
     if(soilAccess)assert.equal(successor.basis.manager_soil_report.confirmation_fact_id,soilConfirmed.confirmation_fact_id);
     assert.equal(successor.basis.manager_production_science.result.results.irrigation.status,'NOT_EVALUATED');
-    assert.equal(successor.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+    // Soybean held result deliberately omits maize's gross-depth field.
+    assert.equal(successor.basis.manager_production_science.result.results.irrigation.gross_depth_mm,undefined);
+    assert.equal(successor.basis.manager_production_science.result.results.irrigation.measure,null);
+    assert.deepEqual(successor.basis.manager_production_science.result.results.irrigation.candidate_work,[]);
+    assert.equal(successor.basis.manager_production_science.result.results.irrigation.action_authority,false);
+    assert.equal(successor.basis.manager_production_science.result.candidates.some(x=>x.measure.kind==='IRRIGATION'),false);
     const original=await req('GET',base+'/'+C+'/decision-bases/'+first.fact_id);
     assert.equal(original.statusCode,200,original.body);assert.equal(original.json().item.fact_id,first.fact_id);
     const beforeScience=structuredClone(policy);
@@ -796,11 +811,47 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.equal((await req('POST',plans(D),planBody)).statusCode,403);
  changeD('first_season_write','ACTIVE');
  assert.equal((await readPlans(D)).additional_first_season_available,true);
- assert.equal((await req('POST',plans(D),{...planBody,crop_code:'WHEAT'})).statusCode,409);
+ // New supported crop descriptor is not a scientific or execution grant.
+ const wheat=(await readPlans(D)).crop_catalog.find(x=>x.crop_code==='WHEAT');
+ assert(wheat);assert.equal(wheat.production_science_adapter,null);
+ assert.equal(wheat.thermal_method_id,null);assert.equal(wheat.reviewed_sowing_adapter,null);
+ const wheatTarget={yield_kg_per_ha:7000,seasonal_irrigation_mm:null,yield_target_basis:{product_type:'WHEAT_GRAIN',moisture_pct:null,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}};
+ const wheatPlan={...planBody,crop_code:'WHEAT',targets:wheatTarget};
+ const badWheat=await req('POST',plans(D),{...wheatPlan,targets:{...wheatTarget,yield_target_basis:{...wheatTarget.yield_target_basis,product_type:'GRAIN_MAIZE'}}});
+ assert.equal(badWheat.statusCode,400,badWheat.body);assert.equal(badWheat.json().error,'PRODUCTION_TARGET_CROP_MISMATCH');
+ assert.deepEqual((await readPlans(D)).programs,[]);assert.deepEqual((await readPlans(D)).seasons,[]);
+ assert.equal((await db.query('SELECT count(*)::int AS n FROM field_season_index_v1 WHERE field_id=$1',[D])).rows[0].n,0);
+ console.log('TEST_ONLY_WHEAT_WRONG_PRODUCT_REJECTED_WITH_ZERO_WRITES');
  assert.equal((await req('POST',plans(D),{...planBody,crop_review_id:'test-review',planned_season_period:undefined})).statusCode,409);
  withdrawOnSeason=true;
  const rollback=await req('POST',plans(D),active?intakeBody:planBody);assert.equal(rollback.statusCode,active?404:403,rollback.body);
  assert.deepEqual((await readPlans(D)).programs,[]);
  assert.deepEqual((await readPlans(D)).seasons,[]);
  assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,nextSeasonAccess?3:historyAccess?2:1);
+ // After the existing mid-transaction rollback proof, restore only the
+ // original first-season grant and use the same legitimate D field.
+ changeD('first_season_write','ACTIVE');
+ wrongMembership=true;assert.equal((await req('POST',plans(D),wheatPlan)).statusCode,403);wrongMembership=false;
+ changeD('first_season_write','REVOKED');
+ assert.equal((await req('POST',plans(D),wheatPlan)).statusCode,403);
+ assert.deepEqual((await readPlans(D)).seasons,[]);
+ changeD('first_season_write','ACTIVE');
+ const wheatSaved=await req('POST',plans(D),wheatPlan);assert.equal(wheatSaved.statusCode,200,wheatSaved.body);
+ const wp=wheatSaved.json().item;
+ assert.equal(wp.payload.crop_code,'WHEAT');assert.equal(wp.payload.status,'DRAFT');
+ assert.equal(wp.payload.crop_skill_snapshot.production_science_adapter,null);
+ const {managerCropProductionScienceEnabledV1}=await import('../src/domain/program/manager_crop_skill_v1.ts');
+ const grant=await authorizer.authorize('TEST_ONLY',D,'READ_FIELD_PROGRAM');
+ assert.equal(await managerCropProductionScienceEnabledV1({query},grant,wp),false);
+ const url=plans(D)+'/'+wp.payload.program_id+'?view=production-plan&fact_id='+wp.fact_id;
+ const view=await req('GET',url);assert.equal(view.statusCode,200,view.body);
+ const projected=view.json().item.production_plan;
+ assert.equal(projected.action_authority,false);assert.equal(projected.production_eligible,false);assert.equal(projected.test_only,true);
+ assert.equal(projected.sources.current_science_preview.action_authority,false);
+ assert.equal(projected.sources.current_science_preview.status,'SOURCE_UNAVAILABLE');
+ assert.deepEqual(projected.production_measures,[]);assert.deepEqual(projected.source_bound_measure_templates,[]);
+ assert.equal((await readPlans(D)).seasons[0].status,'PLANNED');
+ assert.equal((await db.query('SELECT count(*)::int AS n FROM field_season_index_v1 WHERE field_id=$1',[D])).rows[0].n,1);
+ console.log('TEST_ONLY_WHEAT_DECLARATION_WITH_NO_SCIENCE_OR_ACTION=PASS');
+
 });

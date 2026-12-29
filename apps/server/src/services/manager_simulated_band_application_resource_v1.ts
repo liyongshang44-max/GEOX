@@ -3,7 +3,7 @@
 // suitability, an application dose, synchronized execution or a work grant.
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import {createHash} from 'node:crypto';
-import {createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedBandApplicationCapabilityV1} from './manager_simulated_device_resource_reader_v1.js';
+import {createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedBandApplicationCapabilityV1,readCurrentSimulatedStockAndBandCapabilitiesV1} from './manager_simulated_device_resource_reader_v1.js';
 import type {SimulatedDeviceConnectionGrantV1} from '../routes/manager_simulated_device_connection_v1.js';
 import type {AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 type Scope=AutonomousSimulatedResourceSnapshotV1['scope'];
@@ -70,7 +70,8 @@ export async function readCurrentModeledBandApplicationResourceProofV1(cfg:Confi
  const req={scope:s,program_fact_id:a.program_fact_id,candidate_ids:[a.candidate_id]};
  // These are independent read-only current proofs. Collect them in
  // parallel; the same final live source/stock/band/raw checks remain below.
- const [snapshot,stock,band]=await Promise.all([planner.readSimulatedResources(req),readCurrentSimulatedStockCapabilityV1(db,s,a.device_id,clock()),readCurrentSimulatedBandApplicationCapabilityV1(db,s,a.device_id,clock())]),r=snapshot?.rows[0];
+ const readInitialCapabilities=async()=>{if(side)return readCurrentSimulatedStockAndBandCapabilitiesV1(db,s,a.device_id,clock());const [stock,band]=await Promise.all([readCurrentSimulatedStockCapabilityV1(db,s,a.device_id,clock()),readCurrentSimulatedBandApplicationCapabilityV1(db,s,a.device_id,clock())]);return {stock,band};};
+ const [snapshot,{stock,band}]=await Promise.all([planner.readSimulatedResources(req),readInitialCapabilities()]),r=snapshot?.rows[0];
  if(!snapshot||snapshot.rows.length!==1||!r||r.candidate_id!==a.candidate_id||r.resource_ref!==a.resource_ref||r.quantity_unit!=='KG_PRODUCT'||!num(r.available_quantity)||!stock||stock.role!==role.stock||stock.template_code!==role.template||!band||band.role!==role.mode||band.template_code!==role.template||band.registration_fact_id!==stock.registration_fact_id)return hold('CURRENT_NATIVE_STOCK_OR_BAND_SKILL_REQUIRED');
  const b=(await db.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[s.tenant_id,a.device_id])).rows;
  const bound=Number(b[0]?.bound_ts_ms);if(b.length!==1||b[0].field_id!==s.field_id||!ms(bound)||bound>=clock())return hold('CURRENT_NATIVE_BAND_BINDING_REQUIRED');

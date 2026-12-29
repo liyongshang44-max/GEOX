@@ -22,11 +22,11 @@ import {createManagerAuthorizerV1} from '../../../apps/server/src/auth/manager_a
 import {registerManagerSimulatedDeviceConnectionV1} from '../../../apps/server/src/routes/fields_v1.ts';
 import {createManagerSimulatedDeviceConnectionFixtureV1} from '../../../apps/server/test/manager_simulated_device_connection_fixture.mjs';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../../../apps/server/src/domain/skill_registry/facts.ts';
-import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1} from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
+import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_BAND_APPLICATION_READ_CAPABILITY_V1,readCurrentSimulatedStockAndBandCapabilitiesV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedBandApplicationCapabilityV1} from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
 import {projectManagerAutonomousSeasonPlanV1,projectManagerWorkDependencyReferencesV1,unsupportedWorkDependencyV1} from '../../../apps/server/src/domain/program/manager_autonomous_season_plan_v1.ts';
 import {createIsolatedAutonomousProductJournalV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 import {createProductHostEpochV1} from '../../../apps/server/src/services/manager_autonomous_product_host_epoch_v1.ts';
-import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,jointPreparedSelectionBudgetV1,modeledMeasurePreclaimBudgetCurrentV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
+import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,jointPreparedSelectionBudgetV1,modeledMeasurePreclaimBudgetCurrentV1,retainedJointPRunPlacementV1,retainedJointReceiptPairsV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
 import {createNativeSimulatedDeviceBindingReaderV1,validManagerLocalGenericSowingDeviceAdmissionV1} from './manager-local-simulated-devices.mjs';
 import {minimumModeledBandRunMsV1} from './manager-local-spring-band-n-asset.mjs';
 import {prepareManagerLocalGenericSowingAssetV1,minimumModeledSeederRunMsV1} from './manager-local-generic-sowing-asset.mjs';
@@ -79,7 +79,16 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  let sAsset;
  const readCombinedResources=async req=>{const sr=await sAsset.planning.readSimulatedResources(req),pr=await pAsset.planning.readSimulatedResources(req);if(!sr||!pr)return null;const expiry=Math.min(sr.valid_until_ms,pr.valid_until_ms);return {...sr,source_ref:'joint-resource-'+digest([sr.source_ref,pr.source_ref]),valid_until_ms:expiry,observed_at_ms:Math.max(sr.observed_at_ms,pr.observed_at_ms),rows:[...sr.rows,...pr.rows].map(r=>({...r,windows:r.windows.map(w=>({...w,end_ms:Math.min(w.end_ms,expiry)})).filter(w=>w.start_ms<w.end_ms)}))};};
  sAsset=prepareManagerLocalGenericSowingAssetV1({pool,writerPool,installation,consent,current:()=>live,serviceCurrent:async()=>live,readAdmission:()=>a,fieldSource,journal,readCombinedResources,jointSideBandP:pAsset});t.after(()=>sAsset.close());
- assert(await sAsset.refreshResourceState());const retained=await pAsset.refreshResourceState();assert(retained);assert.equal(retained.capability.record_json.payload.available_modeled_product_kg,150);
+ assert(await sAsset.refreshResourceState());const retained=await pAsset.refreshResourceState();assert(retained);
+ const pairNow=Date.now(),pairQ0=nativeQueries,stockSeparate=await readCurrentSimulatedStockCapabilityV1(pool,full,device,pairNow),bandSeparate=await readCurrentSimulatedBandApplicationCapabilityV1(pool,full,device,pairNow),separateReads=nativeQueries-pairQ0,pairQ1=nativeQueries,paired=await readCurrentSimulatedStockAndBandCapabilitiesV1(pool,full,device,pairNow),sharedReads=nativeQueries-pairQ1;
+ assert(stockSeparate&&bandSeparate);assert.deepEqual(paired,{stock:stockSeparate,band:bandSeparate});assert(sharedReads<separateReads);
+ console.log('INITIAL_STOCK_BAND_SHARED_READ_PROFILE',{separate_reads:separateReads,paired_reads:sharedReads});
+ // The pair must read actual current definitions each invocation; a
+ // withdrawn band definition cannot be treated as an earlier valid pair.
+ const originalDef=(await db.query('SELECT record_json FROM public.facts WHERE fact_id=$1',[bandSeparate.skill_refs[0].definition_fact_id])).rows[0].record_json;
+ await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{payload,status}',to_jsonb('INACTIVE'::text)) WHERE fact_id=$1",[bandSeparate.skill_refs[0].definition_fact_id]);const changedPair=await readCurrentSimulatedStockAndBandCapabilitiesV1(pool,full,device,Date.now());assert.equal(changedPair.band,null);assert.deepEqual(changedPair.stock,stockSeparate);await db.query('UPDATE public.facts SET record_json=$2::jsonb WHERE fact_id=$1',[bandSeparate.skill_refs[0].definition_fact_id,JSON.stringify(originalDef)]);
+ const originalBinding=(await db.query('SELECT field_id FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2',[scope.tenant_id,device])).rows[0];assert(originalBinding);
+ await db.query("UPDATE public.device_binding_index_v1 SET field_id='WRONG_FIELD' WHERE tenant_id=$1 AND device_id=$2",[scope.tenant_id,device]);assert.equal(await pAsset.readCurrentBandSourceEvidence(),null);await db.query('UPDATE public.device_binding_index_v1 SET field_id=$3 WHERE tenant_id=$1 AND device_id=$2',[scope.tenant_id,device,originalBinding.field_id]);assert.equal(retained.capability.record_json.payload.available_modeled_product_kg,150);
  // A fresh actual native resource projection needs exactly two full
  // admission checks and one independent exact path check. A change visible
  // only at the final full source read must discard the projection.
@@ -171,9 +180,19 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  const emitBefore=Date.now(),emitted=await sAsset.fieldWork.emitModeledDeviceReceipt(work),emitAfter=Date.now();
  if(!emitted){const facts=(await db.query("SELECT record_json->>'type' AS type,count(*)::int n FROM public.facts WHERE source='test-only/independent-modeled-sowing-run/v1' GROUP BY 1")).rows;console.log('JOINT_NATIVE_EMIT_FAILURE_DIAGNOSTIC',{remaining_before_ms:work.valid_until_ms-emitBefore,remaining_after_ms:work.valid_until_ms-emitAfter,elapsed_ms:emitAfter-emitBefore,minimum_run_ms:work.model_sowing_proof.minimum_device_run_ms,minimum_full_budget_ms:work.model_sowing_proof.minimum_execution_budget_ms,independent_run_fact_counts:facts});}
  assert(emitted,'joint modeled run missing');
- const r=await verifyManagerSimulatedMeasureReceiptV1(work,nc,ports);assert.equal(r.status,'SIMULATED_OBSERVED',JSON.stringify(r));assert.equal(r.receipt.joint_side_band_p.quantity,pQuantity);assert(r.receipt.model_sowing_run.joint_side_band_p_run.synchronized_operation);assert(r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms>=runMs);
+ const verifyBefore=Date.now(),verifyQueries=nativeQueries;const r=await verifyManagerSimulatedMeasureReceiptV1(work,nc,ports);console.log("JOINT_POSTPROOF_VERIFY_PROFILE",{queries:nativeQueries-verifyQueries,elapsed_ms:Date.now()-verifyBefore});assert.equal(r.status,'SIMULATED_OBSERVED',JSON.stringify(r));assert.equal(r.receipt.joint_side_band_p.quantity,pQuantity);assert(r.receipt.model_sowing_run.joint_side_band_p_run.synchronized_operation);assert(r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms>=runMs);
  assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal(await sAsset.fieldWork.applyModeledReceipt(r.receipt),null);
- await journal.finishWork(r.receipt,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof));
+ const finishBefore=Date.now(),finishQueries=nativeQueries;await journal.finishWork(r.receipt,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof));console.log("JOINT_POSTPROOF_FINISH_PROFILE",{queries:nativeQueries-finishQueries,elapsed_ms:Date.now()-finishBefore});
+ // Both original retained raw sets are read from one bounded snapshot each.
+ const rawStart=nativeQueries;assert(await retainedJointPRunPlacementV1(pool,r.receipt.model_sowing_run));assert(await retainedJointReceiptPairsV1(pool,r.receipt));assert.equal(nativeQueries-rawStart,2);console.log('JOINT_POSTPROOF_EXACT_RAW_PROFILE',{queries:nativeQueries-rawStart,references:9});
+ for(const [ref,read] of [[r.receipt.model_sowing_run.joint_side_band_p_run.placement_raw_refs[0],()=>retainedJointPRunPlacementV1(pool,r.receipt.model_sowing_run)],[r.receipt.simulated_receipt_refs[0],()=>retainedJointReceiptPairsV1(pool,r.receipt)]]){
+  const id=ref.split(':')[0],original=(await db.query('SELECT * FROM public.facts WHERE fact_id=$1',[id])).rows[0];assert(original);
+  await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{entity,tenant_id}',to_jsonb('wrong-tenant'::text)) WHERE fact_id=$1",[id]);assert.equal(await read(),false);
+  await db.query('DELETE FROM public.facts WHERE fact_id=$1',[id]);assert.equal(await read(),false);
+  await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[id,original.occurred_at,original.source,JSON.stringify(original.record_json)]);assert(await read());
+ }
+ const duplicate={query:async(sql,args)=>{const result=await pool.query(sql,args);return {...result,rows:[result.rows[0],...result.rows.slice(0,-1)]};}};
+ assert.equal(await retainedJointPRunPlacementV1(duplicate,r.receipt.model_sowing_run),false);assert.equal(await retainedJointReceiptPairsV1(duplicate,r.receipt),false);
  const effect=await sAsset.fieldWork.applyModeledReceipt(r.receipt);assert(effect,'paired stock/placement effect missing');assert.equal(await sAsset.fieldWork.applyModeledReceipt(r.receipt),effect);assert(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt));
  assert((await journal.readCurrentJointPModeledEffectState({scope:sc,actor_id})));
  const res=await readCombinedResources(req);assert.equal(res.rows.find(x=>x.candidate_id==='SOWING_REFERENCE').available_quantity,99000);assert(Math.abs(res.rows.find(x=>x.candidate_id==='P_BASE_REFERENCE').available_quantity-(150-pQuantity))<1e-7);

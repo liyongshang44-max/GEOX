@@ -115,7 +115,7 @@ export function createManagerLocalManitobaSowingReferenceProviderV1({readIndepen
    const v=await joint.read(tx,prior);return v?{...v,prior}:null;
   }
   async function refreshCoupled(){
-   if(!joint||!live()||Date.now()<w.forecast.start_at_ms)return;
+   if(!joint||!live()||Date.now()<w.forecast.start_at_ms||!joint.hasDueObservation())return;
    const tx=await writerPool.connect();try{await tx.query('BEGIN');const prog=await currentProgram(tx);if(!prog){await tx.query('ROLLBACK');return;}
     const site=await readRecord(tx,makeId('SITE_SUPPORT',prog.geometry.boundary_sha256)),calendar=await readRecord(tx,makeId('MODEL_CALENDAR',w.calendar));
     const next=site&&calendar?await joint.refresh(tx,prog,{site,calendar}):null;

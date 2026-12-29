@@ -37,16 +37,26 @@ export function createManitobaCoupledSowingSourceV1({readAdmission,readRetainedP
   const p=a.p_lot,s=a.synchronized_model;
   return checkedOriginal(readRetainedPOriginal,p.original_sha256,{schema:'geox.independent-modeled-fertilizer-lot-original.v1',lot_code:p.lot_code,label:p.label,test_only:true,actual_certification:false})&&checkedOriginal(readRetainedSynchronizationOriginal,s.original_sha256,{schema:'geox.independent-modeled-synchronized-seed-p-support.v1',pair_operation_ref:s.pair_operation_ref,seed_device_id:s.seed_device_id,p_device_id:s.p_device_id,seed_original_sha256:s.seed_original_sha256,p_original_sha256:s.p_original_sha256,seed_depth_cm:s.seed_depth_cm,row_spacing_cm:s.row_spacing_cm,minimum_joint_run_ms:s.minimum_joint_run_ms,execution_verification_reserve_ms:s.execution_verification_reserve_ms,execution_verification_reserve_semantics:s.execution_verification_reserve_semantics,semantics:'INDEPENDENT_MODEL_SYNCHRONIZED_SEED_P_SUPPORT_NOT_ACTUAL',test_only:true,actual_certification:false});
  };
- async function refresh(tx,prog,regionalEntry){
-  const a=grant();if(!a||!prog||!regionalEntry||!await validOriginals(a)||prog.geometry.boundary_sha256!==regionalEntry.site.boundary_sha256)return null;
+ // This is only a producer scheduling hint. Every actual refresh and
+ // every consumer still validates current permission, originals and source
+ // records. An installed observation is not a reason to start another
+ // transaction, and a missed first observation is never backfilled.
+ const due=()=>{
+  const a=grant();if(!a)return null;
   const t=Date.now(),w=a.current_field,idx=t>=w.observations[1].available_at_ms?1:t>=w.observations[0].available_at_ms?0:-1;
-  if(idx<0||!clock(w.window,t)||t>=w.valid_until_ms)return null;
+  if(idx<0||!clock(w.window,t)||t>=w.valid_until_ms||entry&&entry.index===idx&&eq(entry.a,a)||idx===1&&(!entry||entry.index!==0||!eq(entry.a,a)))return null;
+  return {a,idx,t};
+ };
+ async function refresh(tx,prog,regionalEntry){
+  const hint=due();if(!hint||!prog||!regionalEntry||!await validOriginals(hint.a)||prog.geometry.boundary_sha256!==regionalEntry.site.boundary_sha256)return null;
+  // Byte checks may take time; recompute the exact due event now, not from
+  // the outer scheduling hint. Never backdate a skipped first observation.
+  const next=due();if(!next||!eq(next.a,hint.a))return null;
+  const {a,idx,t}=next,w=a.current_field;
   const ah=digest(a),base={coupled_admission_sha256:ah,boundary_sha256:prog.geometry.boundary_sha256,model_calendar_sha256:regionalEntry.calendar.content_sha256};
   const support=await retain(tx,'MB_COUPLED_CURRENT_TEMPERATURE_SUPPORT',ah,{...base,approval_ref:w.temperature_approval_ref,depth_cm:10.16,source_ref:w.source_ref,semantics:'INDEPENDENT_CURRENT_MODELED_MB_FOUR_INCH_SEEDBED_OBSERVATION_NOT_REAL_MEASUREMENT'});
   // Existing exact immutable retention helper rejects a second write of
   // different bytes; this adapter never backfills an overdue skipped sample.
-  if(entry&&entry.index===idx&&eq(entry.a,a))return null;
-  if(idx===1&&(!entry||entry.index!==0||!eq(entry.a,a)))return null;
   const observed_at_ms=Date.now(),raw=await retain(tx,'MB_COUPLED_CURRENT_TEMPERATURE_RAW',{ah,idx},{...base,approval_ref:w.temperature_approval_ref,depth_cm:10.16,value_c:w.observations[idx].value_c,available_at_ms:w.observations[idx].available_at_ms,observed_at_ms,source_support_ref:support.fact_id,source_support_sha256:support.content_sha256});
   const normalized=await retain(tx,'MB_COUPLED_CURRENT_TEMPERATURE_NORMALIZED',{ah,idx},{...base,raw_ref:raw.fact_id,raw_sha256:raw.content_sha256,observed_at_ms,value_c:raw.value_c,unit:'C',depth_cm:10.16});
   let fieldRaw=null,issues=null,lotRaw=null,syncRaw=null;
@@ -75,5 +85,5 @@ export function createManitobaCoupledSowingSourceV1({readAdmission,readRetainedP
   const condition=seal({scope:Object.fromEntries(keys.slice(0,4).map(k=>[k,scope[k]])),season_id:scope.season_id,program_id:scope.program_id,program_fact_id:scope.program_fact_id,fact_id:'regional_current_sowing_'+digest([scope,raw.content_sha256,fieldRaw.content_sha256,prior.condition.content_sha256]),issued_at:at,evidence_kind:'CURRENT_OBSERVED_TEST_ONLY',semantics:'INDEPENDENT_CURRENT_MODELED_MB_FOUR_INCH_SEEDBED_OBSERVATION_NOT_REAL_MEASUREMENT',source_ref:fieldRaw.fact_id,source_approval_ref:w.approval_ref,source_evidence_sha256:fieldRaw.content_sha256,prior_condition_fact_id:prior.condition.fact_id,prior_condition_sha256:prior.condition.content_sha256,start:iso(slot.start_ms),end:iso(slot.end_ms),valid_until,actual_observed_at:iso(raw.observed_at_ms),actual_retained_at:at,depth_cm:w.seed_depth_cm,temperature_support_depth_cm:10.16,temperature_support_semantics:'INDEPENDENT_MODELED_TEMPERATURE_AT_4_INCHES_NOT_SEED_DEPTH',soil_temperature_c:raw.value_c,previous_soil_temperature_c:previousRaw.value_c,raw_temperature_depth_required:true,raw_temperature_depth_observations:{semantics:'EXACT_SIMULATED_MB_FOUR_INCH_TEMPERATURE_OBSERVATION_PAIR_TEST_ONLY',source_support_ref:support.fact_id,source_support_sha256:support.content_sha256,depth_cm:10.16,previous:obs(previous,previousRaw),current:obs(normalized,raw)},observed_condition_semantics:'CURRENT_INDEPENDENT_MODELED_FIELD_STATE_NOT_FORECAST',field_support_ref:fieldRaw.fact_id,field_support_sha256:fieldRaw.content_sha256,field_observed_at:iso(fieldRaw.observed_at_ms),modeled_day:w.modeled_day,model_calendar_sha256:fieldRaw.model_calendar_sha256,...fieldRaw.raw,current_material_issue_support:fieldIssue,...scienceFlags});
   return {condition,site:prior.site,seed_quality:prior.seed_quality,source_event_ref:normalized.fact_id,decision_cutoff:at,lotRaw:x.lotRaw,syncRaw:x.syncRaw,admission:a,assertObservedCurrent:v=>ready(x)&&eq(v.condition,condition)&&eq(v.site,prior.site)&&eq(v.seed_quality,prior.seed_quality)&&same(v.scope,scope),assertCurrent:()=>ready(x)};
  }
- return {grant,refresh,install,read,latestObservationRef:()=>ready(entry)?entry.normalized.fact_id:null,clear(){entry=null;}};
+ return {grant,hasDueObservation:()=>!!due(),refresh,install,read,latestObservationRef:()=>ready(entry)?entry.normalized.fact_id:null,clear(){entry=null;}};
 }
