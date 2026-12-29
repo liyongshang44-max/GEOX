@@ -224,6 +224,15 @@ if(process.argv.includes('--A-registered-provider-host')){
 
  }
 
+ if(jointMode&&!fullMode&&process.env.GEOX_TEST_A_POST_SETTLEMENT_DATE_CHECK==='1'){
+  phase='NATIVE_A_ORIGINAL_SETTLED_DATE';
+  const date=await wait(()=>parsedMarkers('LOCAL_A_ORIGINAL_SETTLED_DATE_DIAGNOSTIC').find(r=>r.status==='PASS'),Math.min(until-15000,Date.now()+45000),'A_ORIGINAL_SETTLED_DATE_NATIVE_HANDOFF_UNAVAILABLE',1000);
+  assert.equal(date.modeled_sowing_day,source.world.calendar.modeled_day);
+  assert(date.wrong_boundary_blocked&&date.foreign_field_blocked&&date.revoked_blocked);
+  assert.equal(date.water_authorized,false);assert.equal(date.physical_execution,false);
+  assert.equal(mutations(),before);partial.original_settled_date=date;
+ }
+
  // Existing normal authorization card is reachable from current plan.
  if(!(await nav().count()))await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();await nav().getByRole('button',{name:'生产季计划',exact:true}).click();const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST'&&r.request().postDataJSON()?.action==='STOP');await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();assert.equal((await stop).status(),200);const stopped=await wait(async()=>{const r=await read(uri);return r.item?.state==='STOPPED'?r.item:null;},Date.now()+15000,'A_STOP_NOT_ESTABLISHED');input('STOP_AUTHORIZATION');partial.terminal_state=stopped.state;if(modeled)partial.stopped_journal_counts=await readJournalCounts(jointMode);await context.close();
  await retainShortJointDiagnostics();

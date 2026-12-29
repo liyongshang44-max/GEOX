@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress} from './manager_registered_a_full_model_observer_v1.mjs';
+import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress,observedCoupledPreclaimProgressV1 as preclaimProgress} from './manager_registered_a_full_model_observer_v1.mjs';
 test('immutable paired source window expiry only stops incompletely settled original scope, never updates the work authority',()=>{
  const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:200,synchronized_model:{window:{start_ms:100,end_ms:180}},current_field:{window:{start_ms:90,end_ms:190}}};
  const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},c={WORK_CLAIM:1,WORK_RECEIPT:1,CHECKPOINT:10};
@@ -38,4 +38,13 @@ test('new coupled typed diagnostics report current durable counts only, never pr
  }
  assert.deepEqual(coupledProgress(log(base),{at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:-1}},new Set()),[]);
  assert.deepEqual(coupledProgress(log(base),{at_ms:101},new Set()),[]);
+});
+
+test('preclaim diagnostic preserves nullable measurements and unknown native state, never inferred outcome or secret fields',()=>{
+ const raw={phase:'NATIVE_CLAIM',reason:'NATIVE_CLAIM_UNKNOWN',checkpoint_revision:79,checked_at_ms:100,elapsed_ms:null,remaining_ms:null,minimum_execution_budget_ms:null,claim_state:'UNKNOWN',test_only:true,action_authority:false,secret:'PRIVATE_VALUE'};
+ const line=o=>'LOCAL_COUPLED_WORK_PRECLAIM '+JSON.stringify(o);
+ const dx=sanitized([line(raw),line({...raw,claim_state:'NO_NEW_CLAIM'}),line({...raw,reason:'PRIVATE_UPPERCASE'}),line({...raw,test_only:false})].join('\n'));
+ assert.equal(dx.entries.length,1);assert.equal(dx.entries[0].claim_state,'UNKNOWN');assert.equal(dx.entries[0].elapsed_ms,null);assert(!JSON.stringify(dx).includes('PRIVATE'));
+ const p={at_ms:101,checkpoint_revision:79,counts:{CHECKPOINT:79,WORK_CLAIM:1,WORK_RECEIPT:1}},seen=new Set();
+ const live=preclaimProgress(dx,p,seen);assert.equal(live.length,1);assert.equal(live[0].claim_state,'UNKNOWN');assert.equal(live[0].independent_claim_or_outcome_proof,false);assert.equal(live[0].durable_counts.WORK_CLAIM,1);assert.deepEqual(preclaimProgress(dx,p,seen),[]);assert.deepEqual(preclaimProgress(dx,{...p,at_ms:99},new Set()),[]);
 });

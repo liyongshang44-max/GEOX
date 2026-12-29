@@ -176,6 +176,35 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    const fieldWork=isBand?{...asset.fieldWork,ports:{...asset.fieldWork.ports,...band.fieldWork.ports,bindings:[...asset.fieldWork.ports.bindings,...band.fieldWork.ports.bindings],readResources:readCombinedResources},...(typeof band.fieldWork.preflightPreparedModeledMeasure==='function'?{preflightPreparedModeledMeasure:work=>work.candidate_id==='N_BASE_REFERENCE'?band.fieldWork.preflightPreparedModeledMeasure(work):Promise.resolve(null)}:{}),assertModeledSpringBandNQualificationCurrent:band.fieldWork.assertModeledSpringBandNQualificationCurrent,readModeledSpringBandNEffectCurrent:band.fieldWork.readModeledSpringBandNEffectCurrent,assertSourceCurrent:source.fieldSource.assertSourceCurrent,...(joint?{bindCurrentCoupledJournalReader:r=>{activeCoupledJournal=r;joint.bindJournal(r);},assertModeledJointSideBandPQualificationCurrent:pAsset.assertCurrent,readModeledJointPEffectCurrent:pAsset.confirmModeledReceiptEffect}:{}),emitModeledDeviceReceipt:w=>(w.candidate_id==='N_BASE_REFERENCE'?band:asset).fieldWork.emitModeledDeviceReceipt(w),applyModeledReceipt:async r=>{const ref=await (r.prepared.candidate_id==='N_BASE_REFERENCE'?band:asset).fieldWork.applyModeledReceipt(r);if(joint&&ref&&r.prepared.candidate_id==='N_BASE_REFERENCE')await joint.settleN(r);return ref;},confirmModeledReceiptEffect:r=>(r.prepared.candidate_id==='N_BASE_REFERENCE'?band:asset).fieldWork.confirmModeledReceiptEffect(r)}:asset.fieldWork;
    if(!isBand&&(joint||post)){fieldWork.ports.readResources=readCombinedResources;if(joint){fieldWork.bindCurrentCoupledJournalReader=r=>{activeCoupledJournal=r;joint.bindJournal(r);};fieldWork.assertModeledJointSideBandPQualificationCurrent=pAsset.assertCurrent;fieldWork.readModeledJointPEffectCurrent=pAsset.confirmModeledReceiptEffect;}}
    if(post)fieldWork.bindCurrentSeasonJournalReader=r=>{activeSeasonJournal=r;};
+   // Local short-case diagnostic only. Invoke the original native
+   // post-settlement origin, actual authorized crop identity and original
+   // retained regional-date bridge after the original confirmed SOW effect.
+   // Do not run before claim, write any facts, modify clocks, or grant water.
+   if(process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1'&&process.env.GEOX_TEST_A_POST_SETTLEMENT_DATE_CHECK==='1'&&process.env.GEOX_TEST_A_REGIONAL_MODE==='JOINT_SOWING_SIDE_BAND_P'&&!post&&joint){
+    let observed=false;
+    const confirm=fieldWork.confirmModeledReceiptEffect;
+    fieldWork.confirmModeledReceiptEffect=async r=>{
+     const ok=await confirm(r);
+     if(ok&&!observed&&r.prepared?.candidate_id==='SOWING_REFERENCE'){
+      try{
+       const identity=await source.readCurrentSettledCropIdentity();
+       const {readRegisteredAOriginFromNativeV1,readRegisteredASettledSowingDateV1}=await import('./manager-local-modeled-harvest-reference.mjs');
+       const settle=async db=>{const native=await readSettledSowingOrigin();return native&&await serviceCurrent()?readRegisteredAOriginFromNativeV1(db,{native,consent,grantCurrent:current}):null;};
+       const origin=await settle(readerPool);
+       const date=origin&&identity&&await readRegisteredASettledSowingDateV1(readerPool,{settlement:origin,consent,identity,grantCurrent:current,readCurrentSettlement:settle});
+       if(date){
+        const bad=await readRegisteredASettledSowingDateV1(readerPool,{settlement:origin,consent,identity:{...identity,boundary_sha256:'f'.repeat(64)},grantCurrent:current,readCurrentSettlement:settle});
+        const foreign=await readRegisteredASettledSowingDateV1(readerPool,{settlement:origin,consent,identity:{...identity,scope:{...identity.scope,field_id:'TEST_ONLY-foreign-field'}},grantCurrent:current,readCurrentSettlement:settle});
+        const revoked=await readRegisteredASettledSowingDateV1(readerPool,{settlement:origin,consent,identity,grantCurrent:()=>false,readCurrentSettlement:settle});
+        console.log('LOCAL_A_ORIGINAL_SETTLED_DATE_DIAGNOSTIC '+JSON.stringify({status:'PASS',program_fact_id:consent.scope.program_fact_id,receipt_id:r.receipt_id,seed_effect_ref:origin.seed_effect_ref,p_effect_ref:origin.p_effect_ref,modeled_sowing_day:date.modeled_sowing_day,source_ref:date.retained_sowing_source_ref,source_sha256:date.retained_sowing_source_sha256,wrong_boundary_blocked:bad===null,foreign_field_blocked:foreign===null,revoked_blocked:revoked===null,test_only:true,physical_execution:false,water_authorized:false}));
+        observed=true;
+       }else console.log('LOCAL_A_ORIGINAL_SETTLED_DATE_DIAGNOSTIC '+JSON.stringify({status:'HOLD',program_fact_id:consent.scope.program_fact_id,receipt_id:r.receipt_id,identity_current:!!identity,paired_origin_current:!!origin,test_only:true,physical_execution:false,water_authorized:false}));
+      }catch(error){console.log('LOCAL_A_ORIGINAL_SETTLED_DATE_DIAGNOSTIC '+JSON.stringify({status:'ERROR',program_fact_id:consent.scope.program_fact_id,error_type:error?.name??'Error',test_only:true,physical_execution:false,water_authorized:false}));}
+     }
+     return ok;
+    };
+   }
+
    return {reader:service.reader,fieldWork,close,...(post?.harvestModel?{harvestModel:post.harvestModel}:{}),...(post?.capabilityCombination?{capabilityCombination:post.capabilityCombination}:{}),ports:{clock:Date.now,...(post?.irrigationPorts??{virtual:{clock:Date.now,grantCurrent:async()=>false},resolveVirtualInputs:async()=>null,applyModeledReceipt:async()=>{throw Error('LOCAL_GENERIC_SOWING_IRRIGATION_DENIED');}}),
     latestObservationRef:()=>post?.settled()?post.latestObservationRef():source.latestObservationRef(),subscribe(notify){
      const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{if(post){const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}const ref=source.latestObservationRef(),stock=ref?await asset.refreshResourceState():null;const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP()});if(current()&&ref&&(stock||bandStock||pStock)){const pin=ref+':'+digest([stock,bandStock?.capability?.fact_id??null,pStock?.capability?.fact_id??null]);if(pin!==lastAnnounced){lastAnnounced=pin;notify(ref);}}}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};

@@ -53,6 +53,24 @@ export function jointPreparedSelectionBudgetV1(w:PreparedSimulatedMeasureV1,obse
  return {joint_selection:{prepared_input_sha256:w.input_sha256,receipt_id:w.receipt_id,source_event_ref:w.source_event_ref,resource_source_ref:w.resource_source_ref,binding_sha256:w.binding_sha256,model_qualification_sha256:w.joint_side_band_p.qualification.content_sha256,observed_at_ms:now,valid_until_ms:w.valid_until_ms},observed_recheck_ms};
 }
 export const modeledMeasurePreclaimBudgetReasonV1=(w:PreparedSimulatedMeasureV1)=>w.joint_side_band_p?'MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT' as const:'MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT' as const;
+// Typed diagnostics only: no authority, query, raw source/plan identity or
+// inference that a native UNKNOWN has no durable claim. Null means not measured.
+const coupledSelectionReasons=new Set(['EXACT_PREPARED_CURRENT','EXACT_PRODUCT_REFERENCE_REQUIRED','INDEPENDENT_WORK_DEPENDENCY_NOT_ESTABLISHED','MEASURE_QUANTITY_OR_RESOURCE_NOT_ESTABLISHED','SCIENTIFIC_TIMING_NOT_CURRENT','CURRENT_COUPLED_REFERENCE_SCOPE_NOT_CURRENT','SCOPED_SIMULATION_CONSENT_OR_BINDING_MISSING','INDEPENDENT_ENGINEERING_QUALIFICATION_NOT_CURRENT','CURRENT_SIMULATED_RESOURCE_NOT_ESTABLISHED','SIMULATED_RESOURCE_SHORTFALL','SIMULATED_DEVICE_WINDOW_NOT_CURRENT','HARVEST_MODEL_REQUIRES_STOCK_TRANSFER_JOURNAL','MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED','SIMULATED_SHARED_RESOURCE_CONFLICT','DEVICE_FIELD_BINDING_MISSING','SIMULATED_DEVICE_OR_PRICE_EVIDENCE_MISSING','SIMULATION_INPUT_CHANGED','MODELED_SPRING_BAND_N_SOURCE_NOT_CURRENT','MODELED_SPRING_BAND_N_EXECUTION_BUDGET_NOT_CURRENT','MODELED_SOWING_SOURCE_OR_PREREQUISITE_NOT_CURRENT','MODELED_JOINT_SIDE_BAND_P_SOURCE_NOT_CURRENT','MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT','MODELED_JOINT_SIDE_BAND_P_BINDING_CHANGED','MODELED_JOINT_SIDE_BAND_P_COST_LIMIT_REACHED','MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT']);
+const coupledPreclaimPhases:Readonly<Record<string,ReadonlySet<string>>>=Object.freeze({
+ BEFORE_SELECTION_SOURCE:new Set(['SIMULATED_WORK_SOURCE_CHANGED']),
+ SELECTION:coupledSelectionReasons,
+ WORK_COST:new Set(['SIMULATED_WORK_COST_LIMIT_REACHED']),
+ BUDGET:new Set(['MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT']),
+ BEFORE_CLAIM_SOURCE:new Set(['SIMULATED_WORK_SOURCE_CHANGED','INDEPENDENT_ENGINEERING_QUALIFICATION_NOT_CURRENT']),
+ BEFORE_CLAIM_PIN:new Set(['SIMULATED_WORK_SOURCE_CHANGED']),
+ NATIVE_CLAIM:new Set(['MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT','NATIVE_CLAIM_UNKNOWN']),
+});
+export function projectCoupledWorkPreclaimDiagnosticV1(v:{phase:string;reason:string;checkpoint_revision:number;checked_at_ms:number;elapsed_ms:number|null;remaining_ms:number|null;minimum_execution_budget_ms:number|null}){
+ if(!Object.hasOwn(coupledPreclaimPhases,v.phase)||!coupledPreclaimPhases[v.phase].has(v.reason)||!ms(v.checkpoint_revision)||!ms(v.checked_at_ms))return null;
+ const measured=(n:number|null)=>ms(n)?n:null;
+ return {phase:v.phase,reason:v.reason,checkpoint_revision:v.checkpoint_revision,checked_at_ms:v.checked_at_ms,elapsed_ms:measured(v.elapsed_ms),remaining_ms:measured(v.remaining_ms),minimum_execution_budget_ms:measured(v.minimum_execution_budget_ms),claim_state:v.phase==='NATIVE_CLAIM'?(v.reason==='NATIVE_CLAIM_UNKNOWN'?'UNKNOWN':'NO_NEW_CLAIM'):'NOT_ATTEMPTED',test_only:true,action_authority:false};
+}
+
 export function validPreparedModeledWorkPreflightV1(v:PreparedModeledWorkPreflightV1|null|undefined,w:PreparedSimulatedMeasureV1,now:number):v is PreparedModeledWorkPreflightV1{
  try{
   if(!v||!w.model_spring_band_n||w.kind!=='BASE_FERTILIZATION'||w.candidate_id!=='N_BASE_REFERENCE')return false;

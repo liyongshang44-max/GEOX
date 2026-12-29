@@ -1,0 +1,107 @@
+name: joint-mcft-short-test-only
+
+# Explicit dedicated ref only. Never PR, main, release, schedule or replay.
+on:
+  push:
+    branches:
+      - work/geox-joint-mcft-short-d112-test-only
+
+permissions:
+  contents: read
+
+jobs:
+  one-normal-joint-short-model:
+    if: github.repository == 'liyongshang44-max/GEOX' && github.event_name == 'push' && github.ref == 'refs/heads/work/geox-joint-mcft-short-d112-test-only' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Initialize standalone TEST_ONLY evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/geox-joint-short-evidence"
+          printf 'source_sha=%s\nevent=%s\nref=%s\nattempt=%s\nTEST_ONLY=1\nPRODUCTION_HOLD=1\nmode=JOINT_SOWING_SIDE_BAND_P\n' "$GITHUB_SHA" "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/geox-joint-short-evidence/run-identity.txt"
+          printf 'UNAVAILABLE_BEFORE_ISOLATED_BOOTSTRAP\n' > "$RUNNER_TEMP/geox-joint-short-evidence/fact-count-status.txt"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retain exact checked-out tree before build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/geox-joint-short-evidence/source-tree.txt"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - name: Build exact existing product without deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          pnpm install --frozen-lockfile
+          pnpm --filter @geox/contracts build
+          pnpm --filter @geox/device-skills build
+          node scripts/product/e2e01/build-web.mjs --r2-decide
+          node scripts/product/e2e01/manager-web-assets.mjs --r2-decide
+          test -z "$(git status --porcelain --untracked-files=no)"
+          cp apps/web/.local-manager-r2-decide/manager-web-build.json "$RUNNER_TEMP/geox-joint-short-evidence/manager-web-build.json"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Prepare exact independent test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$RUNNER_TEMP/geox-joint-short-tools"
+          mkdir -p "$tools/pg-src"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex zlib1g-dev libssl-dev libnss3-tools libgbm1 libnss3 poppler-utils tesseract-ocr tesseract-ocr-eng
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o "$tools/pg-src/pg.tar.bz2"
+          echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  $tools/pg-src/pg.tar.bz2" | sha256sum -c -
+          tar -xjf "$tools/pg-src/pg.tar.bz2" -C "$tools/pg-src"
+          (
+            cd "$tools/pg-src/postgresql-17.12"
+            ./configure --prefix="$tools/pg" --without-icu --without-readline --with-ssl=openssl > "$tools/pg-configure.log"
+            make -j4 > "$tools/pg-build.log"
+            make install > "$tools/pg-install.log"
+            make -C contrib/pgcrypto -j4 > "$tools/pgcrypto-build.log"
+            make -C contrib/pgcrypto install > "$tools/pgcrypto-install.log"
+          )
+          "$tools/pg/bin/postgres" --version
+          npm install --prefix "$tools" --no-audit --no-fund --save-exact @sparticuz/chromium@158.0.1
+          chromium="$(cd "$tools" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")"
+          test -x "$chromium"
+          echo "GEOX_CI_POSTGRES_DIR=$tools/pg" >> "$GITHUB_ENV"
+          echo "GEOX_TEST_MANAGER_CHROMIUM_EXECUTABLE=$chromium" >> "$GITHUB_ENV"
+          node --version
+          tesseract --version
+      - name: Execute exactly one existing ordinary manager JOINT short model
+        shell: bash
+        run: bash scripts/product/e2e01/run-joint-short-ci-test-only.sh
+      - name: Preserve isolated evidence even if source, test or completion fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-normal-joint-short-test-only-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/geox-joint-short-evidence/fact-count-status.txt
+            ${{ runner.temp }}/geox-joint-short-evidence/run-identity.txt
+            ${{ runner.temp }}/geox-joint-short-evidence/source-tree.txt
+            ${{ runner.temp }}/geox-joint-short-evidence/manager-web-build.json
+            ${{ runner.temp }}/geox-joint-short-evidence/public-originals.tsv
+            ${{ runner.temp }}/geox-joint-short-evidence/bootstrap-status.txt
+            ${{ runner.temp }}/geox-joint-short-evidence/fact-counts-readonly.json
+            ${{ runner.temp }}/geox-joint-short-evidence/run.log
+            ${{ runner.temp }}/geox-joint-short-evidence/evidence.json
+            ${{ runner.temp }}/geox-joint-short-evidence/evidence.json.partial.json
+          if-no-files-found: error
+          retention-days: 14
