@@ -117,15 +117,45 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const url='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial',actions=[];
  page.on('request',r=>{if(new URL(r.url()).pathname===url&&r.method()==='POST')actions.push(r.postDataJSON().action);});
  console.log('PHASE prep');await expect(rect('自主运行准备状态')).toBeVisible();await expect(action('批准并开始自主试运行')).toHaveCount(0);
- console.log('PHASE photo');await action('拍照补充种子标签').click();const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
- const path='/api/v1/manager/fields/'+A+'/seasons/'+scope.season_id+'/production-inputs';
+ console.log('PHASE photo');
+ const path='/api/v1/manager/fields/'+A+'/seasons/'+scope.season_id+'/production-inputs',labelPosts=[];
+ page.on('request',r=>{if(new URL(r.url()).pathname===path&&r.method()==='POST')labelPosts.push(r.postDataJSON()?.mode==='PREVIEW_SEED_LABEL'?'PREVIEW':'SAVE');});
+ const originalGrants=owner.field_grants,seed=rect('种子资料');
+ // Independent withdrawal of the original read grant, not a UI bypass.
+ owner.field_grants=originalGrants.filter(a=>a!=='READ_PRODUCTION_INPUTS');owner.revision++;
+ const denied=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='GET'&&r.status()===403);
+ await action('拍照补充种子标签').click();await denied;
+ await expect(seed.getByText('当前没有此项资料的授权',{exact:true})).toBeVisible();
+ await expect(seed.getByRole('region',{name:'扫描种子标签'})).toHaveCount(0);assert.deepEqual(labelPosts,[]);
+ owner.field_grants=originalGrants;owner.revision++;
+ await nav.getByRole('button',{name:'生产季计划',exact:true}).click();
+ // Capture actual browser button events, not an assumed count. Choosing a
+ // photo and confirming its retained values remain explicit business inputs.
+ await page.evaluate(()=>{window.__seedEntryClicks=[];document.addEventListener('click',e=>{const button=e.target instanceof Element?e.target.closest('button'):null;const label=button?.textContent?.trim();if(['拍照补充种子标签','录入资料','保存资料'].includes(label))window.__seedEntryClicks.push(label);},true);});
+ await action('拍照补充种子标签').click();
+ await expect(seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]')).toBeVisible();
+ await expect(seed.getByRole('button',{name:'录入资料',exact:true})).toHaveCount(0);
+ assert.deepEqual(await page.evaluate(()=>window.__seedEntryClicks),['拍照补充种子标签']);assert.deepEqual(labelPosts,[]);
+ const beforePhoto=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),path);
+ assert.equal(beforePhoto.versions.length,0);
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
  await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL('./fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
  const photo=await preview;assert.equal(photo.status(),200);intervention.recordManagerInputAction('SEED_PHOTO_INPUT');const recognized=(await photo.json()).item;assert.equal(recognized.crop_hint,'MAIZE');
  await expect(seed.getByText('标签内容已识别，请一次核对后保存。',{exact:true})).toBeVisible();
+ assert.deepEqual(labelPosts,['PREVIEW']);
+ const beforeConfirm=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),path);assert.equal(beforeConfirm.versions.length,0);
  await seed.getByRole('button',{name:'保存资料',exact:true}).click();await expect(seed.getByText('已保存并回读确认')).toBeVisible();intervention.recordManagerInputAction('SEED_CONFIRMATION');
  const seedRead=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),path);
  assert.equal(seedRead.versions.length,1);assert.equal(seedRead.current.original_sha256,recognized.original_sha256);
+ const actualSeedEntryClicks=await page.evaluate(()=>window.__seedEntryClicks);assert.deepEqual(actualSeedEntryClicks,['拍照补充种子标签','保存资料']);assert.deepEqual(labelPosts,['PREVIEW','SAVE']);
+ // Revisiting an already saved label does not implicitly enter correction
+ // mode or submit a replacement. It still requires the original explicit edit.
+ await nav.getByRole('button',{name:'生产季计划',exact:true}).click();
+ await action('拍照补充种子标签').click();
+ await expect(seed.getByRole('button',{name:'更正资料',exact:true})).toBeVisible();
+ await expect(seed.getByRole('region',{name:'扫描种子标签'})).toHaveCount(0);assert.deepEqual(labelPosts,['PREVIEW','SAVE']);
+ const afterReopen=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),path);assert.equal(afterReopen.current.fact_id,seedRead.current.fact_id);
+ console.log('PASS_SEED_FIRST_PHOTO_DIRECT_ENTRY_READ_GRANT_EXPLICIT_CONFIRM_CORRECTION_GUARD',JSON.stringify({observed_clicks:actualSeedEntryClicks,observed_posts:labelPosts,seed_versions_after_preview:beforeConfirm.versions.length,seed_versions_after_confirm:seedRead.versions.length,read_revocation_denied:true,current_record_reopen_no_editor:true,test_only:true}));
  console.log('PHASE admission');admitted=true;intervention.recordEnvironmentPrerequisite('INDEPENDENT_FIELD_REFERENCE_ONLY_ADMISSION_AFTER_PLAN_SAVE','COMPLETED',{manager_write:false}); // Independent TEST_ONLY owner-directory approval, not a browser write.
  await nav.getByRole('button',{name:'生产季计划',exact:true}).click();
  const life=page.getByRole('region',{name:'自主试运行授权与状态'}),weather=life.getByRole('region',{name:'公共天气参考状态'});
@@ -161,7 +191,7 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  for(let i=0;i<100&&stopped.state!=='STOPPED';i++){await new Promise(ok=>setTimeout(ok,100));stopped=await call('GET');}
  assert.equal(stopped.state,'STOPPED');await expect(life.getByText('已停止',{exact:true})).toBeVisible();assert.deepEqual(actions,['START','STOP']);intervention.recordManagerInputAction('STOP_AUTHORIZATION');
  const durable=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;const business=intervention.summarize({observed_business_scope:'REFERENCE_ONLY_NO_DEVICES_OR_WORK_NOT_FULL_BUSINESS',durable_authorization_count:durable,business_stage_status:{observed:[{stage:'REFERENCE_ONLY_AUTONOMOUS_PUBLIC_WEATHER',provider_calls:providerCalls,source_withdrawn:withdrawn.environment_reference.status==='WEATHER_REFERENCE_UNAVAILABLE',work_receipts:receipts}],uncompleted:['FIELD_SENSING_AND_RESOURCE_CONSUMPTION','PRODUCTION_MEASURES_AND_EXECUTION','OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);
- const evidence={status:'PASS_NEW_CUSTOMER_NORMAL_BROWSER_REFERENCE_ONLY_TEST_ONLY',new_field_created_by_manager:true,new_plan_created_by_manager:true,seed_original_sha256:recognized.original_sha256,seed_confirmations:business.summary.seed_confirmations,no_plan_preseed:true,actual_normal_browser:true,zero_work_scope_visible:true,only_one_start:business.summary.user_start_authorizations===1,program_fact_id,user_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,provider_calls:providerCalls,raw_device_facts:raw,device_bindings:devices,model_receipts:receipts,source_reference_only:true,no_real_source_requests:true,
+ const evidence={status:'PASS_NEW_CUSTOMER_NORMAL_BROWSER_REFERENCE_ONLY_TEST_ONLY',new_field_created_by_manager:true,new_plan_created_by_manager:true,seed_original_sha256:recognized.original_sha256,seed_confirmations:business.summary.seed_confirmations,seed_direct_entry:{observed_clicks:actualSeedEntryClicks,observed_posts:labelPosts,seed_versions_after_preview:beforeConfirm.versions.length,seed_versions_after_confirm:seedRead.versions.length,read_revocation_denied:true,current_record_reopen_no_editor:true},no_plan_preseed:true,actual_normal_browser:true,zero_work_scope_visible:true,only_one_start:business.summary.user_start_authorizations===1,program_fact_id,user_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,provider_calls:providerCalls,raw_device_facts:raw,device_bindings:devices,model_receipts:receipts,source_reference_only:true,no_real_source_requests:true,
   initial:initial.environment_reference.status,first_reference:a,successor_reference:second.environment_reference.trace,withdrawn:withdrawn.environment_reference,terminal_state:stopped.state,test_only:true,production_hold:true,physical_execution:false,actual_customer_acceptance:false};
  if(process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT){const output=process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT;await mkdir(dirname(output),{recursive:true});await writeFile(output,JSON.stringify(evidence,null,2));}
  console.log(JSON.stringify(evidence));

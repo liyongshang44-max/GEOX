@@ -1,3 +1,4 @@
+import {validModeledSeasonOperatingReferenceV1} from '../domain/program/manager_modeled_operating_reference_v1.js';
 import {validVerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
 import {createProductHostEpochV1,createProductHostEpochMaintenanceV1,createProductFieldWriteTurnV1,type ProductFieldWriteTurnV1} from './manager_autonomous_product_host_epoch_v1.js';
 import {createManagerAutonomousNativeReaderV1} from './manager_autonomous_native_reader_v1.js';
@@ -162,7 +163,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
   if(!rows.length)return null;const row=rows[0],p=row.record_json?.payload,b=p?.body as Stored|undefined;
   if(row.source!==source||!b||!['CONSENT','TERMINAL'].includes(b.event)||!same(b.consent.scope,scope)||p.body_sha256!==digest(b)||p.approval_ref!==b.consent.approval_ref||row.fact_id!==factId(b)||!validId(b.consent.approval_ref)||b.consent.test_only!==true||b.consent.production_hold!==true||b.consent.physical_execution!==false)fail(409,'PRODUCT_TRIAL_JOURNAL_INVALID');
   if(b!.model_completion_reference!==undefined){
-   const v=b!.model_completion_reference;if(b!.event!=='TERMINAL'||b!.reason!=='MODEL_SEASON_COMPLETION_REFERENCE'||!b!.consent.generic_harvest_approval_ref||v.status!=='MODEL_SEASON_COMPLETION_REFERENCE'||!/^([a-f0-9]{64})$/.test(v.modeled_completion_evidence_sha256??'')||v.actual_harvest_kg!==null||v.actual_cost!==null||v.actual_revenue!==null||v.current_season_close_authority!==false||v.next_check_at_ms!==null||v.test_only!==true||v.physical_execution!==false||v.action_authority!==false)fail(409,'PRODUCT_MODEL_SEASON_TERMINAL_INTEGRITY');
+   const v=b!.model_completion_reference;if(b!.event!=='TERMINAL'||b!.reason!=='MODEL_SEASON_COMPLETION_REFERENCE'||!b!.consent.generic_harvest_approval_ref||v.status!=='MODEL_SEASON_COMPLETION_REFERENCE'||!/^([a-f0-9]{64})$/.test(v.modeled_completion_evidence_sha256??'')||v.actual_harvest_kg!==null||v.actual_cost!==null||v.actual_revenue!==null||v.current_season_close_authority!==false||v.next_check_at_ms!==null||v.test_only!==true||v.physical_execution!==false||v.action_authority!==false||v.modeled_operating_reference!==undefined&&!validModeledSeasonOperatingReferenceV1(v.modeled_operating_reference,scope,v.modeled_completion_evidence_sha256,v.modeled_stored_dry_grain_kg))fail(409,'PRODUCT_MODEL_SEASON_TERMINAL_INTEGRITY');
   }
   return b!;
  };

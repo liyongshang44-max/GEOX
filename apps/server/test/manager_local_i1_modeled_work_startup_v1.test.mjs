@@ -92,7 +92,7 @@ test(generic?'normal common host generic bounded capability responds to distinct
   assert.deepEqual(readback.active_season_sowing_dates?.[p.payload.season_id],p.payload.manager_reported_sowing);
  }
 
- await action('拍照补充种子标签').click();const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
+ await action('拍照补充种子标签').click();const seed=rect('种子资料');await expect(seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]')).toBeVisible();
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedUri&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
  await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL('./fixtures/TEST_ONLY-D23-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
  const observed=await preview;assert.equal(observed.status(),200,await observed.text());const recognized=(await observed.json()).item;assert.equal(recognized.crop_hint,'MAIZE');input('SEED_PHOTO_INPUT');

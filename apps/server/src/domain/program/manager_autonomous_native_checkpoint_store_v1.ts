@@ -1,3 +1,4 @@
+import {readModeledSeasonOperatingReferenceV1,type ModeledSeasonOperatingVoucherPortsV1,type ModeledSeasonOperatingReferenceV1} from './manager_modeled_operating_reference_v1.js';
 import {validModeledSpringBandNQualificationV1,unsupportedWorkDependencyV1,validModeledHarvestExhaustionV1,validHarvestExhaustionResourceIdentityV1,validCurrentHarvestExhaustionCompositeSnapshotV1,type AutonomousSimulatedResourceSnapshotV1,validModeledNTopQualificationV1,validModeledHarvestQualificationV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,type EngineeringWorkKindV1,type EngineeringWorkCandidateV1} from './manager_autonomous_season_plan_v1.js';
 import {assertDurableProductConsentV1,type ProductFieldWriteTurnV1} from '../../services/manager_autonomous_product_host_epoch_v1.js';
 import {projectSimulatedNTopReviewSlotV1,type SimulatedNTopReviewInputV1} from './manager_simulated_n_top_review_slot_v1.js';
@@ -188,7 +189,7 @@ export type AutonomousSeasonCompletionReviewV1={
  last_retained_standing_wet_kg:number|null; last_retained_transport_loaded_kg:number|null; last_retained_downstream_reserved_kg:number|null;
  state_observed_at_ms:number|null; state_valid_until_ms:number|null; state_freshness:'RETAINED_ONLY'|'EXPIRED'|'UNKNOWN';
  prior_plan_or_consent_activity_unreconciled:boolean; actual_harvest_kg:null; actual_cost:null; actual_revenue:null; financial_status:'INDEPENDENT_ACTUAL_VOUCHERS_NOT_ESTABLISHED';
- modeled_completion_evidence_sha256:string|null; modeled_stored_dry_grain_kg:number|null; current_season_close_authority:false; next_check_at_ms:number|null; test_only:true; physical_execution:false; action_authority:false
+ modeled_operating_reference?:ModeledSeasonOperatingReferenceV1; modeled_completion_evidence_sha256:string|null; modeled_stored_dry_grain_kg:number|null; current_season_close_authority:false; next_check_at_ms:number|null; test_only:true; physical_execution:false; action_authority:false
 };
 // Independently authorized model custody evidence. A provider reads the
 // retained route observations, not manager reports or this FOP's own claim.
@@ -203,6 +204,7 @@ export type ModeledSeasonCompletionEvidenceV1={
  content_sha256:string
 };
 export type ModeledSeasonCompletionPortsV1={
+ operatingVoucher?:ModeledSeasonOperatingVoucherPortsV1;
  readCurrentCompositeResourceSnapshot?:(tx:Pick<PoolClient,'query'>,scope:Scope,checkpoint:Checkpoint)=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;
  // Exact independent owner/source admission and current raw route/plan/operating
  // model proof verification, under the caller's original transaction.
@@ -248,7 +250,8 @@ export async function readModeledSeasonCompletionEvidenceV1(tx:Pick<PoolClient,'
    }
    stored+=b.dry_mass_kg;if(!Number.isSafeInteger(stored))return null;
   }
-  return i.grantCurrent()&&i.clock()<x.valid_until_ms&&await p.assertCurrent(tx,v.fact_id,x)&&await compositeCurrent()&&i.grantCurrent()&&i.clock()<x.valid_until_ms?{content_sha256,stored_dry_kg:stored}:null;
+  const modeledOperatingReference=await readModeledSeasonOperatingReferenceV1(tx,p.operatingVoucher,x,i.clock,i.grantCurrent);
+  return i.grantCurrent()&&i.clock()<x.valid_until_ms&&await p.assertCurrent(tx,v.fact_id,x)&&await compositeCurrent()&&i.grantCurrent()&&i.clock()<x.valid_until_ms?{content_sha256,stored_dry_kg:stored,...(modeledOperatingReference?{modeledOperatingReference}:{})}:null;
  }catch{return null;}
 }
 export type IsolatedAutonomousModelReadPortV1={
@@ -767,7 +770,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   return {status:complete?'MODEL_SEASON_COMPLETION_REFERENCE':'HOLD',reasons,completed_modeled_batches:h.observations.length,observed_modeled_wet_grain_kg:h.observations.reduce((n,x)=>n+x.receipt.simulated_grain_mass_kg,0),
    last_retained_standing_wet_kg:latest?.recoverable_standing_wet_kg??null,last_retained_transport_loaded_kg:latest?.transport_loaded_kg??null,last_retained_downstream_reserved_kg:latest?.downstream_reserved_kg??null,
    state_observed_at_ms:latest?.observed_at_ms??null,state_valid_until_ms:latest?.valid_until_ms??null,state_freshness:!latest?'UNKNOWN':now>=latest.valid_until_ms?'EXPIRED':'RETAINED_ONLY',
-   prior_plan_or_consent_activity_unreconciled:prior,actual_harvest_kg:null,actual_cost:null,actual_revenue:null,financial_status:'INDEPENDENT_ACTUAL_VOUCHERS_NOT_ESTABLISHED',modeled_completion_evidence_sha256:complete?.content_sha256??null,modeled_stored_dry_grain_kg:complete?.stored_dry_kg??null,current_season_close_authority:false,next_check_at_ms:cp.state==='STOPPED'||now>=until?null:cp.next_check_at_ms,test_only:true,physical_execution:false,action_authority:false};
+   ...(complete?.modeledOperatingReference?{modeled_operating_reference:complete.modeledOperatingReference}:{}),   prior_plan_or_consent_activity_unreconciled:prior,actual_harvest_kg:null,actual_cost:null,actual_revenue:null,financial_status:'INDEPENDENT_ACTUAL_VOUCHERS_NOT_ESTABLISHED',modeled_completion_evidence_sha256:complete?.content_sha256??null,modeled_stored_dry_grain_kg:complete?.stored_dry_kg??null,current_season_close_authority:false,next_check_at_ms:cp.state==='STOPPED'||now>=until?null:cp.next_check_at_ms,test_only:true,physical_execution:false,action_authority:false};
  }
  async function readModelState(c:PoolClient):ReturnType<IsolatedAutonomousModelReadPortV1['read']>{
   const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operations(c),work=await workOperations(c),h=harvest!==undefined?await harvestModelOperations(c):null;return {scope,approval_ref:approval,valid_until_ms:until,...(config.continuous_reference?{continuous_reference:true as const}:{}),checkpoint,receipt:op.receipts.at(-1)??null,model_pending:op.pending.length>0||!!h?.pending.length||!!(combination&&op.receipts.length&&await retainedGenericEffectThrough(c,op.receipts.at(-1)!,config.clock())===null),...(h?{harvest_pending:h.pending.length>0,season_completion_review:await seasonCompletionReview(c,checkpoint,h,op.pending.length>0||work.pending.length>0||!!(combination&&op.receipts.length&&await retainedGenericEffectThrough(c,op.receipts.at(-1)!,config.clock())===null))}:{}),...(limit>1?{receipts:op.receipts}:{}),...(workLimits.length?{work_receipts:work.receipts,work_pending:work.pending.length>0}:{}),...(harvestLimit?{harvest_observations:await harvestObservations(c)}:{}),...(calendar?{calendar_history:(await calendarHistory(c))!,scenario_thermal:await latestScenarioThermal(c),scenario_harvest_review:await latestScenarioHarvestReview(c),scenario_n_top_review:await latestScenarioNTopReview(c),scenario_review_holds:await scenarioReviewHolds(c)}:{}),test_only:true,physical_execution:false};

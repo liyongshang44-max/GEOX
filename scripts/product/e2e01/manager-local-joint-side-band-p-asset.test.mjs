@@ -102,9 +102,41 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  // original claim, not just a bare P quantity or mechanical geometry.
  accessLive=false;assert.equal((await prepareManagerSimulatedMeasureV1({plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc},ports)).status,'HOLD');accessLive=true;
  assert.equal((await prepareManagerSimulatedMeasureV1({plan,candidate_id:'P_BASE_REFERENCE',source_event_ref,consent:nc},ports)).status,'HOLD');
- const prepared=await prepareManagerSimulatedMeasureV1({plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc},ports);assert.equal(prepared.status,'PREPARED',JSON.stringify(prepared));const work=prepared.prepared;
+ const prepareInput={plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc};
+ const prepared=await prepareManagerSimulatedMeasureV1(prepareInput,ports);assert.equal(prepared.status,'PREPARED',JSON.stringify(prepared));const work=prepared.prepared;
+ // This native adapter regression explicitly covers the original scheduler's
+ // second preparation before and after the durable claim. The product's
+ // normal-host scheduler crossing N -> paired sow remains a separate test.
+ // prepared_at and input hash are expected to change; all other inputs
+ // (including P qualification, source, binding and price) must remain exact.
+ const samePrepared=async()=>{const next=await prepareManagerSimulatedMeasureV1(prepareInput,ports);assert.equal(next.status,'PREPARED',JSON.stringify(next));
+  const {prepared_at_ms:oldAt,input_sha256:oldHash,valid_until_ms:oldUntil,...oldInput}=work,{prepared_at_ms:newAt,input_sha256:newHash,valid_until_ms:newUntil,...newInput}=next.prepared;
+  assert.deepEqual(newInput,oldInput);assert(newAt>=oldAt);assert(newUntil>=oldUntil);
+  assert(Date.now()+work.model_sowing_proof.minimum_execution_budget_ms<oldUntil,'same prepared work must still fit exact original minimum budget');
+  return next.prepared;
+ };
+ const reprepareBefore=await samePrepared();
+ const scopedState=async()=>{const state=await journal.readWorkReceiptState({scope:sc,actor_id});assert(state);assert.equal(state.approval_ref,approval_ref);const rows=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}' IN ('WORK_CLAIM','WORK_RECEIPT') ORDER BY fact_id")).rows;return {rows,pending:state.work_pending,receipts:state.work_receipts.map(r=>r.receipt_id)};};
+ const beforeClaim=await scopedState();assert.equal(beforeClaim.rows.length,0);assert.equal(beforeClaim.pending,false);assert.deepEqual(beforeClaim.receipts,[]);
+ // A read only at the original budget boundary cannot prepare, even though
+ // the independent source and device window have not yet expired. This
+ // diagnostic uses the test's injected clock port only; the live operation,
+ // source facts, reserve, journal clock and mechanical timer are unmodified.
+ const exhaustedAt=work.valid_until_ms-work.model_sowing_proof.minimum_execution_budget_ms;
+ assert(exhaustedAt>Date.now()&&exhaustedAt<work.valid_until_ms);
+ const budgetHold=await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,clock:()=>exhaustedAt});
+ assert.equal(budgetHold.status,'HOLD');assert.equal(budgetHold.reason,'MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT');
+ assert.deepEqual(await scopedState(),beforeClaim);
  assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal((await journal.claimWork(work,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof))).status,'CLAIMED');
- accessLive=false;assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);accessLive=true;
+ const reprepareAfter=await samePrepared(),pending=await scopedState();
+ assert.equal(pending.rows.length,1);assert.equal(pending.rows[0].record_json.payload.kind,'WORK_CLAIM');assert.equal(pending.rows[0].record_json.payload.body.event.prepared.receipt_id,work.receipt_id);assert.equal(pending.pending,true);assert.deepEqual(pending.receipts,[]);
+ // The fresh valid preflight is not a second claim. The original exact
+ // claimed input, not the freshly prepared replacement, owns emission.
+ assert.equal((await journal.claimWork(reprepareAfter,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof))).status,'UNKNOWN');assert.deepEqual(await scopedState(),pending);
+ accessLive=false;assert.equal((await prepareManagerSimulatedMeasureV1(prepareInput,ports)).status,'HOLD');assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.deepEqual(await scopedState(),pending);accessLive=true;
+ const revoked=await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,grantCurrent:async()=>false});assert.equal(revoked.status,'HOLD');assert.equal(revoked.reason,'SCOPED_SIMULATION_CONSENT_OR_BINDING_MISSING');assert.deepEqual(await scopedState(),pending);
+ assert.equal(reprepareBefore.receipt_id,reprepareAfter.receipt_id);
+ console.log('PASS_JOINT_NATIVE_REPREPARE_AND_PENDING_GUARDS',{same_receipt_identity:reprepareAfter.receipt_id===work.receipt_id,preclaim_work_rows:beforeClaim.rows.length,postclaim_work_rows:pending.rows.length,work_pending:pending.pending,budget_hold:budgetHold.reason,grant_hold:revoked.reason,physical_execution:false});
  assert(await sAsset.fieldWork.emitModeledDeviceReceipt(work),'joint modeled run missing');
  const r=await verifyManagerSimulatedMeasureReceiptV1(work,nc,ports);assert.equal(r.status,'SIMULATED_OBSERVED',JSON.stringify(r));assert.equal(r.receipt.joint_side_band_p.quantity,pQuantity);assert(r.receipt.model_sowing_run.joint_side_band_p_run.synchronized_operation);assert(r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms>=runMs);
  assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal(await sAsset.fieldWork.applyModeledReceipt(r.receipt),null);
@@ -113,11 +145,32 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  assert((await journal.readCurrentJointPModeledEffectState({scope:sc,actor_id})));
  const res=await readCombinedResources(req);assert.equal(res.rows.find(x=>x.candidate_id==='SOWING_REFERENCE').available_quantity,99000);assert(Math.abs(res.rows.find(x=>x.candidate_id==='P_BASE_REFERENCE').available_quantity-(150-pQuantity))<1e-7);
  const state=await journal.readPort.read({scope:sc,actor_id});assert.equal(state.work_receipts.length,1);assert.equal(state.work_receipts[0].prepared.candidate_id,'SOWING_REFERENCE');const retainedClaims=(await query("SELECT record_json FROM facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='WORK_CLAIM'")).rows;assert.equal(retainedClaims.length,1);assert.equal(retainedClaims[0].record_json.payload.body.event.prepared.candidate_id,'SOWING_REFERENCE');
+ // Reuse this original durable paired operation as the A harvest handoff,
+ // never B's external sowing history or a synthetic prior receipt. A source
+ // can read the exact original claim, receipt and both independent effects;
+ // this is not a harvest decision or proof of the complete season.
+ const {readRegisteredASettledSowingOriginV1,readRegisteredAOriginFromNativeV1,readRegisteredASettledSowingDateV1}=await import('./manager-local-modeled-harvest-reference.mjs');
+ const originOpts={consent,grantCurrent:()=>live,readCurrentWorkReceiptState:q=>journal.readWorkReceiptState(q),readCurrentJointEffectState:q=>journal.readCurrentJointPModeledEffectState(q),readModeledSowingEffectProof:r=>sAsset.fieldWork.readModeledSowingEffectProof(r),readModeledJointPEffectCurrent:r=>pAsset.confirmModeledReceiptEffect(r)};
+ const readOrigin=()=>readRegisteredASettledSowingOriginV1(pool,originOpts),origin=await readOrigin();assert(origin,'actual paired sowing did not establish A harvest read-only origin');
+ assert.equal(origin.receipt_id,r.receipt.receipt_id);assert.equal(origin.receipt_sha256,digest(r.receipt));assert.deepEqual(origin.scope,sc);assert.equal(origin.consent_ref,approval_ref);assert.equal(origin.seed_effect_ref,(await originOpts.readModeledSowingEffectProof(r.receipt)).sowing_effect_ref);assert.equal(origin.actual_sowing_established,false);assert.equal(origin.harvest_decision_established,false);
+ const native=await journal.readCurrentJointPModeledEffectState({scope:sc,actor_id}),seedSettlement=await originOpts.readModeledSowingEffectProof(r.receipt);
+ const nativeOrigin={...native,...seedSettlement,receipt:r.receipt,test_only:true,physical_execution:false};assert.deepEqual(await readRegisteredAOriginFromNativeV1(pool,{native:nativeOrigin,consent,grantCurrent:()=>live}),origin);
+ assert.equal(await readRegisteredASettledSowingOriginV1(pool,{...originOpts,consent:{...consent,scope:{...sc,field_id:'foreign'}}}),null);
+ assert.equal(await readRegisteredASettledSowingOriginV1(pool,{...originOpts,consent:{...consent,approval_ref:'foreign-approval'}}),null);
+ // The local paired-work fixture has no independently retained Manitoba
+ // current coupled science original; the origin must not synthesize a date.
+ assert.equal(await readRegisteredASettledSowingDateV1(pool,{settlement:origin,consent,identity:{scope:full,program_fact_id:program.fact_id,region:'CA-MB',crop_code:'CORN',product_type:'GRAIN_MAIZE',cultivar_id:'TEST_ONLY-CORN-model',boundary_sha256:'b'.repeat(64)},grantCurrent:()=>live,readCurrentSettlement:readOrigin}),null);
  const rows=(await query("SELECT fact_id,record_json FROM facts WHERE source='test-only/independent-modeled-joint-side-band-p-effect/v1'")).rows;assert.equal(rows.length,1);
  await db.exec('BEGIN');await query('DELETE FROM facts WHERE fact_id=$1',[rows[0].fact_id]);assert.equal(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt),false);await db.exec('ROLLBACK');assert(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt));
+ // The journal opens its own transaction. Avoid nesting the PGlite
+ // fixture's outer transaction with its native read transaction; remove
+ // the exact isolated row, observe the refusal and restore that same row.
+ const originalP=(await query('SELECT * FROM facts WHERE fact_id=$1',[rows[0].fact_id])).rows[0];assert(originalP);
+ await query('DELETE FROM facts WHERE fact_id=$1',[originalP.fact_id]);assert.equal((await query('SELECT fact_id FROM facts WHERE fact_id=$1',[originalP.fact_id])).rows.length,0);assert.equal(await readOrigin(),null);
+ await query('INSERT INTO facts VALUES($1,$2,$3,$4::jsonb)',[originalP.fact_id,originalP.occurred_at,originalP.source,JSON.stringify(originalP.record_json)]);assert.deepEqual(await readOrigin(),origin);
  // Current operation eligibility and completed historical custody are
  // different: retain exact paired history after the old P source closes.
- pSourceLive=false;assert.equal(await pAsset.planning.readSimulatedResources(req),null);assert(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt));pSourceLive=true;
+ pSourceLive=false;assert.equal(await pAsset.planning.readSimulatedResources(req),null);assert(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt));assert.deepEqual(await readOrigin(),origin);pSourceLive=true;
  console.log('JOINT_NATIVE_MODEL_PASS',{seed:1000,p_quantity:pQuantity,p_stock_before:150,p_stock_after:150-pQuantity,actual_wall_ms:r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms,original_receipts:1,actual_consumption:false});
- live=false;assert.equal(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt),false);
+ console.log('A_ORIGINAL_PAIRED_HARVEST_ORIGIN_PASS',{source:'SAME_ORIGINAL_JOINT_SOWING_AND_P',claim_count:retainedClaims.length,receipt_count:state.work_receipts.length,receipt_id:origin.receipt_id,seed_effect_ref:origin.seed_effect_ref,p_effect_ref:origin.p_effect_ref,actual_sowing_established:false,harvest_decision_established:false,missing_regional_date:'HOLD',foreign_scope:'HOLD',missing_p_effect:'HOLD'});live=false;assert.equal(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt),false);assert.equal(await readOrigin(),null);
 });

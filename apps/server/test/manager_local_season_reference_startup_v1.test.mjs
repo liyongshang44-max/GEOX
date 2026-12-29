@@ -12,17 +12,19 @@ import {readIsolatedManagerAdmissionV1} from '../../../scripts/product/e2e01/man
 const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,file=process.env.GEOX_TEST_D28_OWNER_ADMISSION;
 const hostLog=process.env.GEOX_TEST_D28_HOST_LOG,evidenceFile=process.env.GEOX_TEST_D28_EVIDENCE;
 const delay=ms=>new Promise(ok=>setTimeout(ok,ms)),redact=s=>s.replace(/ticket=[a-f0-9]{64}/g,'ticket=REDACTED');
-test('ordinary manager one consent: actual modeled base/sow, independent raw model calendar, real closed-hour irrigation, resource review recovery, preharvest HOLD with no harvest execution or mass',{skip:!(connection&&file),timeout:4800000},async t=>{
+const focusedNTop=process.env.GEOX_TEST_D30_N_TOP_ADJACENT_ONLY==='1';
+// Separate localized verification; the normal full-lane test below always runs its original complete assertions.
+async function normalSeasonReference(t,adjacentOnly){
  const owner=readIsolatedManagerAdmissionV1(file).a,w=owner.modeled_work,modeledNTop=!!w.n_top_work_approval_ref;
- if(process.env.GEOX_TEST_D30_MODELED_N_TOP==='1')assert(modeledNTop,'EXPLICIT_D30_MODELED_N_TOP_OWNER_PERMIT_REQUIRED');
+ if(adjacentOnly||process.env.GEOX_TEST_D30_MODELED_N_TOP==='1')assert(modeledNTop,'EXPLICIT_D30_MODELED_N_TOP_OWNER_PERMIT_REQUIRED');
  assert.equal(w.purpose,'LIMITED_SIMULATED_SEASON_TEST_ONLY');assert(w.max_model_water_m3>0);assert.equal(w.max_model_operations,1);assert(w.season_work_approval_ref&&w.preseason_work_approval_ref);
  assert.equal(owner.reference_only,false);assert(w.nutrition&&w.harvest&&w.devices.review_sources&&w.harvest.world.source_original_ref===null&&w.harvest.world.rights_evidence_ref===null);const H=Math.floor(Date.now()/3600000)*3600000+3600000;assert(Date.parse(owner.expires_at)>Date.now()+2*3600000+600000&&H-Date.now()>(modeledNTop?24:15)*60000);assert.equal(w.source.calendar.wall_schedule.resume_at_ms,H+4*60000);
  const ledger=createManagerBusinessInterventionLedgerV1({scenario:modeledNTop?'TEST_ONLY-D30-normal-executable-season-modeled-n-top':'TEST_ONLY-D28-normal-executable-season-reviews'});
  ledger.recordEnvironmentPrerequisite('EXPLICIT_INDEPENDENT_SYNTHETIC_SEEDBED_SCIENCE_DEVICE_STOCK_AND_BOUNDED_WORK_APPROVALS');ledger.recordTechnicalAction('START_NORMAL_MANAGER_EXECUTABLE');
- let phase='STARTUP',completed=false,observedBackground=null;
+ let phase='STARTUP',completed=false,observedBackground=null,verifiedAdjacentReadback=null;
  t.after(async()=>{if(!completed&&evidenceFile){
  const partial=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_SEASON_INCOMPLETE',actual_business_complete:false,business_stage_status:{observed:[],uncompleted:['JOINT_ACCEPTANCE_NOT_COMPLETED','FULL_ACTUAL_BUSINESS_NOT_ESTABLISHED']}});
- await writeFile(evidenceFile+'.partial.json',JSON.stringify({status:'INCOMPLETE_D28_NORMAL_HOST_TEST_ONLY',failure_phase:phase,background_server_observation:observedBackground,actual_business_complete:false,production_hold:true,ledger:partial},null,2),{mode:0o600});
+ await writeFile(evidenceFile+'.partial.json',JSON.stringify({status:'INCOMPLETE_D28_NORMAL_HOST_TEST_ONLY',failure_phase:phase,background_server_observation:observedBackground,...(adjacentOnly&&verifiedAdjacentReadback?{verified_adjacency_before_terminal:verifiedAdjacentReadback}:{}),actual_business_complete:false,production_hold:true,ledger:partial},null,2),{mode:0o600});
  }});
  try {
  const child=spawn(process.execPath,['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,connection],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',MCFT_I1_TEST_ONLY:'1'},stdio:['ignore','pipe','pipe']});
@@ -58,7 +60,7 @@ test('ordinary manager one consent: actual modeled base/sow, independent raw mod
  const response=await planResponse;assert.equal(response.status(),200,await response.text());const p=(await response.json()).item;
  assert(!p.payload.manager_reported_sowing);assert.equal(p.payload.targets.planned_area_ha,1);assert.equal(p.payload.targets.yield_kg_per_ha,10000);input('PRODUCTION_PLAN_AND_SEASON_SAVE',{daily_irrigation_cap_mm:w.devices.max_depth_mm});
  const prefix='/api/v1/manager/fields/'+p.payload.field_id,uri=prefix+'/programs/'+p.payload.program_id+'/autonomous-trial',seedUri=prefix+'/seasons/'+p.payload.season_id+'/production-inputs';
- await action('拍照补充种子标签').click();const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
+ await action('拍照补充种子标签').click();const seed=rect('种子资料');await expect(seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]')).toBeVisible();
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedUri&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
  await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL('./fixtures/TEST_ONLY-D23-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
  const observed=await preview;assert.equal(observed.status(),200,await observed.text());const recognized=(await observed.json()).item;assert.equal(recognized.crop_hint,'MAIZE');input('SEED_PHOTO_INPUT');
@@ -71,8 +73,9 @@ test('ordinary manager one consent: actual modeled base/sow, independent raw mod
  await expect(life().getByText(/最多 1 项模拟灌溉/)).toBeVisible();await expect(life().getByText(/模拟播种最多一次/)).toBeVisible();await expect(life().getByText(/模拟基肥氮最多一次/)).toBeVisible();
  if(modeledNTop){await expect(life().getByText(/限定窗口模拟追肥最多一次/)).toBeVisible();await expect(life().getByText(/不建立实际田间氮检测方法等价、科学处方或真实设备执行权限/)).toBeVisible();}
  phase='NORMAL_MANAGER_START';const start=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');
- await life().getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const sr=await start;assert.equal(sr.status(),200,await sr.text());const initial=(await sr.json()).item;
- assert.equal(initial.state,'RUNNING');assert.equal(initial.reference_only,false);assert.equal(initial.max_model_operations,1);assert.equal(initial.max_model_water_m3,w.max_model_water_m3);if(modeledNTop)assert(initial.work_limits?.some(r=>r.candidate_id==='TEST_ONLY_N_TOP_WORK'&&r.model_qualification==='MODEL_N_TOP_WINDOW'&&r.real_method_qualification===false));input('START_AUTHORIZATION');
+ await life().getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const attempt=adjacentOnly?ledger.recordObservedManagerAuthorizationAttempt('START_AUTHORIZATION'):null;
+ let sr;try{sr=await start;}catch(e){attempt?.observeResponse(null);throw e;}attempt?.observeResponse(sr.status());assert.equal(sr.status(),200,await sr.text());const initial=(await sr.json()).item;
+ assert.equal(initial.state,'RUNNING');assert.equal(initial.reference_only,false);assert.equal(initial.max_model_operations,1);assert.equal(initial.max_model_water_m3,w.max_model_water_m3);if(modeledNTop)assert(initial.work_limits?.some(r=>r.candidate_id==='TEST_ONLY_N_TOP_WORK'&&r.model_qualification==='MODEL_N_TOP_WINDOW'&&r.real_method_qualification===false));if(attempt)attempt.confirmObservedResult();else input('START_AUTHORIZATION');
  const rows=prefix=>log.split('\n').flatMap(l=>{if(!l.startsWith(prefix+' '))return [];try{return [JSON.parse(l.slice(prefix.length+1))];}catch{return [];}});
  // A later independent delivery may re-verify the exact prior BASE receipt/effect.
  // Count unique receipts, reject any inconsistent repeated marker; the final independent
@@ -84,6 +87,41 @@ test('ordinary manager one consent: actual modeled base/sow, independent raw mod
  const count=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length;
  const mutationsBefore=count();ledger.beginBackground({browser_closed:true,session_logged_out:true});phase='AUTONOMOUS_BACKGROUND';
  const nTopVerified=()=>{const byReceipt=new Map();for(const r of rows('D30_NORMAL_MODELED_N_TOP_VERIFIED_EFFECT')){assert(typeof r.receipt_id==='string'&&r.receipt_id.length>0);const old=byReceipt.get(r.receipt_id);if(old)assert.deepEqual(r,old);else byReceipt.set(r.receipt_id,r);}return [...byReceipt.values()];};
+ // Focused adjacency case uses the same original independent source schedule,
+ // actual UTC validity, normal host and one manager consent. It observes only
+ // the base→sow→growth→N_TOP effect/recheck boundary; it cannot PASS the full test.
+ if(adjacentOnly){
+  const deadline=Math.min(Date.now()+22*60000,H-5*60000);
+  const {readD30NTopAdjacentEvidenceV1}=await import('./manager_local_n_top_adjacent_evidence_v1.mjs');
+  const markers=()=>({verified:verifiedRows(),effects:rows('D26_SEEDBED_WORK_EFFECT_RETAINED'),top:nTopVerified(),stock:log.split('\n').flatMap(l=>{if(!/^\{"event":"(?:D26_PRESEASON_RESOURCE_EFFECT_RETAINED|D30_N_TOP_RESOURCE_EFFECT_RETAINED|D28_N_TOP_STOCK_AFTER_DELIVERY|D28_N_TOP_INDEPENDENT_DELIVERY_RETAINED)"/.test(l))return [];try{return [JSON.parse(l)];}catch{return [];}})});
+  let adjacent=null;
+  while(Date.now()<deadline){
+   assert.equal(child.exitCode,null,'NORMAL_HOST_EXITED_IN_N_TOP_ADJACENCY');
+   if(verifiedRows().length===2&&nTopVerified().length===1){
+    adjacent=await readD30NTopAdjacentEvidenceV1({connectionFile:connection,owner,program:p,...markers(),final:false});
+    if(adjacent)break;
+   }
+   await delay(1000);
+  }
+  assert(adjacent,'NO_ORIGINAL_DURABLE_SOW_TO_GROWTH_N_TOP_EFFECT_AND_POSTWORK_RECHECK');
+  const mutationsAfter=count();assert.equal(mutationsAfter,mutationsBefore);ledger.endBackground();
+  observedBackground={window_completed:true,server_mutation_responses:mutationsAfter-mutationsBefore,browser_closed:true,session_logged_out:true};verifiedAdjacentReadback=adjacent;
+  phase='LOCAL_ADJACENCY_READBACK_AND_STOP';const c=await createContext();page=await c.newPage();await page.goto(login);
+  const state=(await read(uri)).item;assert.equal(state.program_fact_id,p.fact_id);assert.equal(state.state,'RUNNING');assert.equal(state.work_results?.length,3);
+  const top=state.work_results.find(r=>r.candidate_id==='TEST_ONLY_N_TOP_WORK');
+  assert(top&&top.kind==='TOP_DRESSING_SIMULATION'&&top.model_qualification==='MODEL_N_TOP_WINDOW'&&top.real_method_qualification===false&&top.scientific_timing_established===false);
+  assert.equal(top.quantity,adjacent.top_quantity);assert.equal(top.actual_quantity,null);assert.equal(top.actual_cost,null);
+  await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
+  await expect(life().getByText(/后台已启动/)).toBeVisible();
+  const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();
+  let stopped=(await(await stop).json()).item;for(let i=0;i<80&&stopped.state!=='STOPPED';i++){await delay(200);stopped=(await read(uri)).item;}assert.equal(stopped.state,'STOPPED');input('STOP_AUTHORIZATION');await c.close();
+  phase='LOCAL_ADJACENCY_DURABLE_READBACK';const durable=await readD30NTopAdjacentEvidenceV1({connectionFile:connection,owner,program:p,...markers(),final:true});assert(durable);
+  assert.equal(durable.top_receipt_id,adjacent.top_receipt_id);
+  const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_LOCAL_SOW_THERMAL_N_TOP_ADJACENCY_ONLY',actual_business_complete:false,durable_authorization_count:durable.consent_count,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'ORIGINAL_MODELED_BASE_AND_SOW'},{stage:'INDEPENDENT_MODELED_THERMAL_HISTORY'},{stage:'N_TOP_RESOURCE_HOLD_RECOVERY_AND_DURABLE_WORK'},{stage:'POSTWORK_RECHECK'},{stage:'TERMINAL_STOP'}],uncompleted:['FULL_SEASON','REAL_CLIENT','REAL_N_TOP_METHOD_QUALIFICATION','PHYSICAL_EXECUTION','ACTUAL_ECONOMICS']}});
+  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.user_stop_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.authorization_count_reconciled,true);
+  const report={status:'PASS_NORMAL_NL_MODELED_SOW_GROWTH_N_TOP_ADJACENCY_ONLY',durable,background_isolated_api_mutations:mutationsAfter-mutationsBefore,terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,test_only:true,real_n_top_method_qualification:false,ledger:evidence};
+  if(evidenceFile)await writeFile(evidenceFile,JSON.stringify(report,null,2),{mode:0o600});console.log(JSON.stringify({...report,ledger:evidence.summary}));completed=true;return;
+ }
  const firstDeadline=Math.min(Date.now()+(modeledNTop?22:14)*60000,H-5*60000);
  while(Date.now()<firstDeadline){assert.equal(child.exitCode,null,'NORMAL_HOST_EXITED');if(verifiedRows().length===2&&(!modeledNTop||nTopVerified().length===1)&&rows('D27_NORMAL_MODELED_THERMAL_INPUT').some(r=>r.complete_days===w.source.calendar.wall_schedule.pause_after_day_offset))break;await delay(1000);}
  assert.equal(verifiedRows().length,2,'PRESEASON_BOTH_EFFECTS_REQUIRED_BEFORE_WAITING_ACTUAL_HOUR');
@@ -149,4 +187,7 @@ test('ordinary manager one consent: actual modeled base/sow, independent raw mod
  const report={status:modeledNTop?'PASS_D30_NORMAL_HOST_ONE_CONSENT_BOUNDED_MODELED_N_TOP_AND_HARVEST_HOLD':waterApplied?'PASS_D28_NORMAL_HOST_ONE_CONSENT_MODELED_SEASON_WITH_N_TOP_REFERENCE_AND_HARVEST_HOLD':'PASS_D28_NORMAL_HOST_REFERENCE_CYCLE_WITH_WATER_EFFECT_NOT_ESTABLISHED',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,seed_original_sha256:recognized.original_sha256,device_connection_evidence:connectionEvidence,connected_simulated_devices:15,reference_devices:9,harvest_schedule_established:false,modeled_harvest_mass_kg:null,actual_harvest_mass_kg:null,water_applied:waterApplied,modeled_n_top_applied:modeledNTop,real_n_top_method_qualification:false,scenario_progress:progress,actual_closed_hour:new Date(H).toISOString(),manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,work_results:after.work_results,durable_model_evidence:durable,durable_water_evidence:irrigation,terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
  if(evidenceFile)await writeFile(evidenceFile,JSON.stringify(report,null,2),{mode:0o600});console.log(JSON.stringify({...report,ledger:evidence.summary}));completed=true;
  }catch(e){throw Error(redact(e?.stack??String(e)));}
-});
+}
+
+test('ordinary manager one consent: actual modeled base/sow, independent raw model calendar, real closed-hour irrigation, resource review recovery, preharvest HOLD with no harvest execution or mass',{skip:!(connection&&file),timeout:4800000},t=>normalSeasonReference(t,false));
+test('localized normal manager one consent: real model sow to independent growth, N_TOP stock HOLD/recovery, durable top work and recheck (not full season)',{skip:!(connection&&file&&focusedNTop),timeout:1500000},t=>normalSeasonReference(t,true));

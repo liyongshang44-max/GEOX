@@ -49,6 +49,16 @@ export function sanitizedFullSeasonDiagnosticsV1(log){
  const entries=[];for(const line of String(log??'').split('\n')){const i=line.indexOf(' ');if(i<1)continue;const marker=line.slice(0,i);if(!allow.has(marker))continue;try{const x=JSON.parse(line.slice(i+1));entries.push({marker,...pick(x),...(Array.isArray(x.candidates)?{candidates:x.candidates.slice(0,20).map(pick)}:{})});}catch{/* never echo arbitrary text */}}
  return {observed_entries:entries.length,entries:entries.length<=600?entries:[...entries.slice(0,300),...entries.slice(-300)]};
 }
+// Publish only counts from the existing independent persisted read. No source,
+// receipt, actor, plan or approval identity, raw input, credential or extra query.
+// This is operational visibility for the isolated test, never acceptance.
+export function observedFullSeasonProgressSummaryV1(progress,authorization){
+ const countKeys=['CHECKPOINT','WORK_CLAIM','WORK_RECEIPT','CLAIM','RECEIPT','HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION'];
+ const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+ const source=progress?.counts;
+ const counts=Object.fromEntries(countKeys.map(key=>[key,source&&typeof source==='object'&&!Array.isArray(source)?(Object.hasOwn(source,key)?count(source[key]):0):null]));
+ return {test_only:true,production_hold:true,physical_execution:false,observed_at_ms:count(progress?.at_ms),checkpoint_revision:count(progress?.checkpoint_revision),counts,durable_authorization_count:count(authorization?.durable_authorization_count),terminal_observed:typeof progress?.terminal_reason==='string'&&progress.terminal_reason.length>0};
+}
 export async function observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,originalCoupled,log,mutations,before,open,uri,readSession,expect,delay}){
  const conn=JSON.parse(privateBytes(connection,4096));assert.equal(conn.database,'geox_pv02_i1_test');assert.equal(conn.host,'127.0.0.1');assert.equal(conn.port,55480);
  const observer=new Pool({host:conn.host,port:conn.port,database:conn.database,user:'geox_i1_isolated_reader_v1',password:conn.secrets.geox_i1_isolated_reader_v1,max:1});
@@ -76,7 +86,7 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
    assert.equal(child.exitCode,null,'NORMAL_FULL_A_HOST_EXITED');const [c,cp,terms]=await Promise.all([counts(),getCheckpoint(),getTerminal()]);assert(terms.length<=1);terminal=terms[0]??null;
    const progress={at_ms:Date.now(),counts:c,checkpoint_revision:cp?.revision??null,reason:cp?.reason??null,state:cp?.state??null,source_event_ref:cp?.source_event_ref??null,terminal_reason:payload(terminal)?.body?.reason??null,plan_lines:(cp?.plan_review?.lines??[]).map(l=>({candidate_id:l.candidate_id,status:l.status,reason:l.reason,modeled_spring_band_n_present:!!l.modeled_spring_band_n,modeled_sowing_proof_present:!!l.modeled_sowing_proof}))};
    const trace=partial.full_background_progress??(partial.full_background_progress=[]);if(!last||Object.keys(progress).filter(k=>k!=='at_ms'&&k!=='counts'&&k!=='plan_lines').some(k=>progress[k]!==last[k])||JSON.stringify(progress.counts)!==JSON.stringify(last.counts)||JSON.stringify(progress.plan_lines)!==JSON.stringify(last.plan_lines)){trace.push(progress);if(trace.length>240)trace.shift();last=progress;}
-   if(terminal||Date.now()-lastSave>=60000){lastSave=Date.now();partial.latest_durable_progress=progress;await saveProgress();}
+   if(terminal||Date.now()-lastSave>=60000){lastSave=Date.now();partial.latest_durable_progress=progress;const observed=await saveProgress();console.log('TEST_ONLY_FULL_SEASON_DURABLE_PROGRESS '+JSON.stringify(observedFullSeasonProgressSummaryV1(progress,observed)));}
    if(terminal)break;
    if(expiredUnclaimedMandatoryBandV1(originalBand,owner,c,Date.now())){partial.observer_early_failure={reason:'IMMUTABLE_MANDATORY_N_WINDOW_EXPIRED_WITHOUT_ANY_WORK_CLAIM_OR_RECEIPT',observed_at_ms:Date.now(),window_end_ms:originalBand.field_access.window.end_ms,source_valid_until_ms:originalBand.valid_until_ms,counts:c};break;}
    if(expiredUnclaimedMandatoryCoupledV1(originalCoupled,owner,c,Date.now())){partial.observer_early_failure={reason:'IMMUTABLE_MANDATORY_COUPLED_WINDOW_EXPIRED_WITH_ONLY_ONE_SETTLED_WORK',observed_at_ms:Date.now(),window_end_ms:originalCoupled.synchronized_model.window.end_ms,source_valid_until_ms:originalCoupled.valid_until_ms,counts:c};break;}

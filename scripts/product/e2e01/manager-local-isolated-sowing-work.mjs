@@ -143,7 +143,7 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    if(isBand){
     must(typeof source.fieldSource.readCurrentBandSources==='function'&&typeof source.fieldSource.assertBandFieldAccessCurrent==='function'&&typeof source.fieldSource.assertFertilizerLotCurrent==='function','LOCAL_GENERIC_N_BAND_SOURCE_NOT_ADMITTED');
     const {prepareManagerLocalSpringBandNAssetV1}=await import('./manager-local-spring-band-n-asset.mjs');
-    band=prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installation,consent,current,serviceCurrent,readAdmission:readCombinedAdmission,fieldSource:{...source.fieldSource,readCurrentBandAdmission:readBandAdmission,assertBandAdmissionCurrent,assertModeledSpringBandNQualificationCurrent:assertQualificationCurrent},journal:rawJournal,readCombinedResources});
+    band=prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installation,consent,current,serviceCurrent,readAdmission:readCombinedAdmission,fieldSource:{...source.fieldSource,readCurrentBandAdmission:readBandAdmission,assertBandAdmissionCurrent,assertBandAdmissionPinCurrent:a=>isDeepStrictEqual(readBandAdmission(),a),assertModeledSpringBandNQualificationCurrent:assertQualificationCurrent},journal:rawJournal,readCombinedResources});
    }
    joint?.setAssets({seedAsset:asset,band,pAsset});
    if(hasLocalGenericSowingCombinationV1(consent)){

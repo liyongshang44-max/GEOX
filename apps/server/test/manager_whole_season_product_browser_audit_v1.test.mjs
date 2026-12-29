@@ -168,6 +168,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   await expect(execution.getByText(/fixture-receipt/)).toHaveCount(0);
   console.log('TEST_ONLY_ORIGINAL_PROGRAM_CREATED; UNKNOWN_TO_RECEIPT; NEW_INDEX_HEAD_RETAINS_IMMUTABLE_ORIGIN; CROSS_PROGRAM_AND_REVOKED_HIDDEN');
   if(!annualJourney)return;
+  await planTab(); // B-Line receipt review finished; administrative close is on the original FOP plan.
   await page.getByLabel('作物季关闭原因',{exact:true}).fill('TEST_ONLY 已过计划结束日，开始年度核算。');
   const closing=apiResponse('POST','/historical-production/'+season_id+'/close');
   await action('确认关闭作物季').click();await closing;

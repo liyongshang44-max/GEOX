@@ -25,6 +25,16 @@ test('original N/PK and Basis aggregate actual table cells, no NL method or blan
  const all=compute(program,evidence,{nitrogen:nr,phosphorus_potassium:pr});assert.deepEqual(all.candidates.map(x=>x.candidate_id),['N_BASE_REFERENCE','P_BASE_REFERENCE']);assert.equal(all.candidates[0].details.placement,'SPRING_BANDED_REFERENCE_ONLY');assert.equal(all.candidates[1].details.timing,'AT_SOWING_SIDE_BANDED_REFERENCE');assert.equal(all.action_authority,false);assert.equal(all.scientific_qualification,'NOT_ESTABLISHED');
  assert.equal(n({...nr,credits:credits(soil,30)}).candidate,null);assert.equal(pk({...pr,inputs:ledger(soil,15)}).phosphorus.prerequisite_reference_status,'NO_REMAINING_INPUT_IN_EXACT_TABLE_REFERENCE');
 });
+// The already-retained regional guidance is spring-banded only. A known
+// pre-sowing N plan and a current crop observation cannot be promoted into
+// a settled/no-additional-N season result without an applicable in-crop method.
+test('Manitoba independently retained post-sowing model stage must not reuse spring N budget or turn missing in-season evaluation into no-work',()=>{
+ const post=fact('post-sowing-stage',{phase:'V3_V4',semantics:'INDEPENDENT_MODEL_CURRENT_POST_SOWING',modeled_day:'2027-05-22',sowing_observed:'SOWN',...bound});
+ const evaluated=n({...nr,stage:post});assert.equal(evaluated.status,'NOT_EVALUATED');assert.equal(evaluated.reason,'MANITOBA_PRE_SOWING_STAGE_NOT_ESTABLISHED');assert(evaluated.missing_inputs.includes('CURRENT_MODEL_STAGE'));assert(!evaluated.candidate);assert.equal(evaluated.remaining_n_lb_ac,undefined);assert.equal(evaluated.action_authority,false);
+ const aggregate=compute(program,evidence,{nitrogen:{...nr,stage:post}});
+ assert.deepEqual(aggregate.results.nitrogen,evaluated);
+ assert(!aggregate.candidates.some(x=>['N_BASE_REFERENCE','N_TOP_REFERENCE','TEST_ONLY_N_TOP_WORK'].includes(x.candidate_id)));
+});
 test('off-grid target/sample, foreign/expired source, wrong method/depth, unsupported/missing inputs and positive K/S remain hold',()=>{
  for(const x of [{...nr,site:fact('site',{...siteBody,source_manifest_sha256:'x'.repeat(64)})},{...nr,history:fact('history',{...Object.fromEntries(Object.entries(history).filter(([k])=>k!=='content_sha256')),expected_grain_yield_bu_ac:101})},{...nr,soil:sample({n:61})},{...nr,credits:null},{...nr,soil:{...soil,scope:{...scope,field_id:'foreign'}}}])assert.equal(n(x).status,'NOT_EVALUATED');
  const missing=sample({p:12,k:100,s:20}),m=pk({...pr,soil:missing,inputs:ledger(missing)});assert.equal(m.phosphorus.prerequisite_reference_status,'NOT_EVALUATED');assert.equal(m.potassium.prerequisite_reference_status,'INPUT_REFERENCE_REQUIRED');assert.equal(m.potassium.candidate,null);assert.equal(m.sulphur.prerequisite_reference_status,'INPUT_REFERENCE_REQUIRED');assert.equal(m.sulphur.candidate,null);

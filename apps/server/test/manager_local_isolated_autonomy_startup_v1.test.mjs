@@ -147,7 +147,7 @@ test('normal manager executable starts with empty admitted infrastructure, one a
  }
  assert.equal(p.payload.targets.yield_kg_per_ha,soybean?3000:10000);assert.equal(p.payload.crop_code,soybean?'SOYBEAN':'CORN');
  const prefix='/api/v1/manager/fields/'+p.payload.field_id,uri=prefix+'/programs/'+p.payload.program_id+'/autonomous-trial',seedUri=prefix+'/seasons/'+p.payload.season_id+'/production-inputs';
- await action('拍照补充种子标签').click();const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
+ await action('拍照补充种子标签').click();const seed=rect('种子资料');await expect(seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]')).toBeVisible();
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedUri&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
  await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL(soybean?'./fixtures/TEST_ONLY-SOYBEAN-PHONE.jpg':'./fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
  const observed=await preview;assert.equal(observed.status(),200);const recognized=(await observed.json()).item;assert.equal(recognized.crop_hint,soybean?'SOYBEAN':'MAIZE');ledger.recordManagerInputAction('SEED_PHOTO_INPUT',{channel:'BROWSER_UI'});

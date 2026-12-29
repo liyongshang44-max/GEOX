@@ -48,7 +48,15 @@ export function prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installat
  async function retain(ref,src,type,payload,t){await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[ref,new Date(t).toISOString(),src,JSON.stringify({type,payload})]);const r=await fact(pool,ref);return r&&r.source===src&&at(r.occurred_at)===t&&eq(r.record_json,{type,payload})?envelope(r):null;}
  async function readCurrentBandSourceEvidence(){try{
   if(!await authorized())return null;const a=admission();if(!a||!await assertAdmission(a))return null;
-  const [b,proof,lot,s]=await Promise.all([readBinding(),readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:assertAdmission,readConnectionGrant:installation.readConnectionGrant}),fact(pool,a.product_lot_ref),load(a)]),cap=proof.capability;
+  // The normal host's independent field-access and fertilizer-lot source
+  // was fully re-read above. Within this one native projection use its
+  // exact current identity plus a fresh service grant at each nested
+  // liveness check. The original native binding/raw/lot reads and full
+  // independent source re-read below still fence the result. No pin is
+  // reused across invocations; other hosts keep the original full checks.
+  const scopedPin=typeof fieldSource.assertBandAdmissionPinCurrent==='function';
+  const readPin=async v=>eq(v,a)&&eq(admission(),a)&&fieldSource.assertBandAdmissionPinCurrent(a)===true&&await authorized()&&eq(admission(),a)&&fieldSource.assertBandAdmissionPinCurrent(a)===true;
+  const [b,proof,lot,s]=await Promise.all([readBinding(),readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:scopedPin?readPin:assertAdmission,readConnectionGrant:installation.readConnectionGrant}),fact(pool,a.product_lot_ref),load(a)]),cap=proof.capability;
   if(!b||cap.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return null;
   // A fresh current resource projection is still mandatory on every read.
   // Identical immutable already-retained proof need not be INSERTed again.

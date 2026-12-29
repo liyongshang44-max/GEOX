@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
+import {Pool} from 'pg';
+import {readFile} from 'node:fs/promises';
+import {prepareManagerLocalSettledThermalSourceV1} from './manager-local-settled-thermal-source.mjs';
+import {openManagerLocalIsolatedI1DatabaseV1} from './manager-local-isolated-i1-database.mjs';
 import {pathToFileURL} from 'node:url';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {createManagerAuthorizerV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
@@ -12,7 +16,8 @@ import {projectManagerAutonomousSeasonPlanV1} from '../../../apps/server/src/dom
 import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
 import {validManagerLocalGenericSowingDeviceAdmissionV1,createNativeSimulatedDeviceBindingReaderV1} from './manager-local-simulated-devices.mjs';
 import {prepareManagerLocalGenericSowingAssetV1,minimumModeledSeederRunMsV1,projectModeledSeederObservedQuantityV1} from './manager-local-generic-sowing-asset.mjs';
-const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,thermalConnection=process.env.GEOX_TEST_POST_SETTLED_THERMAL_PG_CONNECTION;
+const weather='TEST_ONLY-independent-post-settlement-weather';
 const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false};
 const scope={tenant_id:'test-tenant',project_id:'test-project',group_id:'test-group',field_id:'A',season_id:'season',program_id:'plan'},program_fact_id='plan-fact',full={...scope,program_fact_id},subject='test-subject',actor_id='fdw_'+subject,device='TEST_ONLY-seeder';
 const owner=(now,until)=>({mode:'TEST_ONLY',status:'ACTIVE',reference_only:false,isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,approval_ref:'TEST_ONLY-owner',expires_at:new Date(until).toISOString(),modeled_work:{generic_sowing_approval_ref:'TEST_ONLY-sow',max_model_water_m3:0,max_model_operations:0,work_limits:[{candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:2000,max_cost:100,currency:'EUR'}]},sowing_devices:{purpose:'FIELD_SIMULATED_SOWING_DEVICE_TEST_ONLY',status:'ACTIVE',approval_ref:'TEST_ONLY-first-device-connection',installation_approval_ref:'TEST_ONLY-synthetic-device-admin',resource_approval_ref:'TEST_ONLY-seed-stock-resource',source_approval_ref:'TEST_ONLY-independent-stock-source',valid_until_ms:until,seed_drill_id:device,seed:{lot_code:'LOT-EXACT',initial_stock:5000,ready:true,unit_price:.01,currency:'EUR',throughput_seeds_per_h:36000000,minimum_device_run_ms:100,duration_ms:20000,max_age_ms:60000,source_original_sha256:'a'.repeat(64)}}});
@@ -20,25 +25,34 @@ test('one isolated generic sowing seed source; no BASE/irrigation/unknown or fra
  const n=Date.now(),a=owner(n,n+60000);assert(validManagerLocalGenericSowingDeviceAdmissionV1(a,n));assert.equal(minimumModeledSeederRunMsV1(a.sowing_devices.seed,1000),100);assert.equal(projectModeledSeederObservedQuantityV1(a.sowing_devices.seed,5000,1000,99),null);assert.equal(projectModeledSeederObservedQuantityV1(a.sowing_devices.seed,5000,1000,100),1000);
  for(const mutate of [x=>x.sowing_devices.seed.initial_stock=2.5,x=>x.sowing_devices.seed.throughput_seeds_per_h=0,x=>x.sowing_devices.source_approval_ref=x.approval_ref,x=>x.sowing_devices.valid_until_ms=n,x=>x.sowing_devices.seed.scientific_dose=100,x=>x.modeled_work.max_model_water_m3=1,x=>x.modeled_work.work_limits.push({...x.modeled_work.work_limits[0],candidate_id:'N_BASE_REFERENCE'}),x=>x.sowing_devices.seed.lot_code=' ',x=>x.physical_execution=true]){const z=structuredClone(a);mutate(z);assert.equal(validManagerLocalGenericSowingDeviceAdmissionV1(z,n),false);}
 });
-for(const combined of [false,true])test('actual original native seed registration and original modeled sow settlement '+(combined?'combined':'standalone'),{skip:!pg,timeout:60000},async t=>{
- const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify();t.after(async()=>{await app.close();await db.close();});
+for(const combined of thermalConnection?[true]:[false,true])test('actual original native seed registration and original modeled sow settlement '+(combined?'combined':'standalone')+(thermalConnection?' with independent live post-settlement MCFT source':''),{skip:!pg&&!thermalConnection,timeout:120000},async t=>{
+ let db,thermalInfrastructure;
+ if(thermalConnection){
+  // Fresh original isolated database bootstrap only. Original writer and
+  // read-only principal checks remain enabled in the MCFT source below.
+  thermalInfrastructure=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:thermalConnection});
+  const adminPool=new Pool({host:'127.0.0.1',port:55480,database:'geox_pv02_i1_test',user:'agent',password:(await readFile(process.env.GEOX_TEST_POST_SETTLED_THERMAL_PG_ADMIN_PASSWORD_FILE,'utf8')).trim(),max:1}),client=await adminPool.connect();
+  db={query:(...args)=>client.query(...args),exec:sql=>client.query(sql),close:async()=>{client.release();await adminPool.end();await thermalInfrastructure.close();}};
+ }else {const {PGlite}=await import(pathToFileURL(pg).href);db=new PGlite();}
+ const app=Fastify();t.after(async()=>{await app.close();await db.close();});
  const triple={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id},profile={scope:triple,field_id:scope.field_id},now=Date.now(),until=now+120000,a=owner(now,until),expires=a.expires_at;
- await db.exec(`CREATE TABLE facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);CREATE TABLE field_index_v1(tenant_id text,project_id text,group_id text,field_id text,PRIMARY KEY(tenant_id,field_id));INSERT INTO field_index_v1 VALUES('test-tenant','test-project','test-group','A');`);
- const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={query,connect:async()=>({query,release(){}})},writerPool={query,connect:pool.connect};
+ await db.exec(`CREATE TABLE IF NOT EXISTS facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);CREATE TABLE IF NOT EXISTS field_index_v1(tenant_id text,project_id text,group_id text,field_id text,PRIMARY KEY(tenant_id,field_id));INSERT INTO field_index_v1(tenant_id,project_id,group_id,field_id) VALUES('test-tenant','test-project','test-group','A');`);
+ const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rowCount??(r.rows.length||r.affectedRows||0)};},pool={query,connect:async()=>({query,release(){}})},writerPool={query,connect:pool.connect};
  if(combined){Object.assign(a.modeled_work,{generic_capability_set_approval_ref:'TEST_ONLY-capability-set',generic_capability_kinds:['SOWING','IRRIGATION'],generic_model_approval_ref:'TEST_ONLY-water',generic_model_allowed_kinds:['IRRIGATION'],generic_model_max_cost:10,generic_model_currency:'EUR',max_model_water_m3:3,max_model_operations:2});}
- const specs=[{device_id:device,display_name:'TEST_ONLY independently modeled seeder',device_template:'simulated_seed_drill'}];
- const f=await createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires,approvedDevices:specs,batchRoles:{[device]:'SEED_STOCK'}});
+ const specs=[{device_id:device,display_name:'TEST_ONLY independently modeled seeder',device_template:'simulated_seed_drill',role:'SEED_STOCK'},...(thermalConnection?[{device_id:weather,display_name:'TEST_ONLY independent ambient source',device_template:'ambient_node',role:'WEATHER_STATION'}]:[])];
+ const f=await createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires,approvedDevices:specs,batchRoles:Object.fromEntries(specs.map(x=>[x.device_id,x.role]))});
  const skill='geox.simulated-resource.seed_stock',def=await appendSkillDefinitionFact(pool,{...triple,skill_id:skill,version:'v1',display_name:'TEST_ONLY seed stock',category:'DEVICE',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',input_schema_digest:'a'.repeat(64),output_schema_digest:'b'.repeat(64),enabled:true,capabilities:[SIMULATED_RESOURCE_READ_CAPABILITY_V1],binding_conditions:{simulated_resource_read_v1:{adapter:'DEVICE_SIMULATOR_V1',role:'SEED_STOCK'}}});
  const binding=await appendSkillBindingFact(pool,{...triple,skill_id:skill,version:'v1',category:'DEVICE',scope_type:'DEVICE',bind_target:device,status:'ACTIVE',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',changed_by_actor_id:'TEST_ONLY-synthetic-device-admin',changed_by_token_id:'TEST_ONLY-synthetic-device-admin',change_reason:'Independent seed source'});
  const issuer='urn:TEST_ONLY',ref={issuer,id:'tenant-ref',version:'1'},membership={issuer,id:'membership-ref',version:'1'},identity={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(){return {};},authorize(){return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:ref,membership_ref:membership,membership_status:'ACTIVE',mapping_version:'1',credential_ref:'a'.repeat(64),valid_until:expires};},authorizeResource(){throw Error('not admitted');},invalidate(){}};
  const authority=createManagerAuthorizerV1({identity,canonicalTenantRef:ref,issuer,async resolveLandGrant({field_id,action}){return {...triple,field_id,action,actor_id,status:'ACTIVE',issuer,subject,canonical_tenant_ref:ref,membership_ref:membership,mapping_version:'1',source_ref:{issuer,id:'read-field-'+field_id,version:'1'},checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.parse(expires),Date.now()+15000)).toISOString()};}});
  registerManagerSimulatedDeviceConnectionV1(app,pool,authority,f.composition);
  const path='/api/v1/manager/fields/A/resources/device-connections',headers={authorization:'Bearer manager'};
- const get=await app.inject({method:'GET',url:path,headers}),proposal=get.json().connection_proposal;assert.equal(proposal.device_ids.length,1);
+ const get=await app.inject({method:'GET',url:path,headers}),proposal=get.json().connection_proposal;assert.equal(proposal.device_ids.length,specs.length);
  assert.equal((await app.inject({method:'POST',url:path+'/batch',headers,payload:{device_ids:proposal.device_ids,proposal_sha256:proposal.proposal_sha256}})).statusCode,200);
  let live=true,lotLive=true,proof=null,cp=null;
  const grant=()=>live?f.composition.resolveGrant({...triple,field_id:'A',actor_id,action:'READ_FIELD_RESOURCES'}):null;
- const installation={readConnectionGrant:grant,...createNativeSimulatedDeviceBindingReaderV1({pool,scope:{...triple,field_id:'A'},actor_id,d:a.sowing_devices,installerActor:'TEST_ONLY-synthetic-device-admin',specs:specs.map(x=>({...x,role:'SEED_STOCK'})),installedResources:new Map([[device,{def,binding,skill}]]),deviceIds:[device],qualityDef:null,sowingOnly:true,active:()=>live,readConnectionGrant:grant})};
+ const qualityDef=thermalConnection?(await query("SELECT fact_id FROM public.facts WHERE record_json->>'type'='skill_definition_v1' AND record_json#>>'{payload,skill_id}'='sensor_quality_inference_v1'")).rows[0]:null;
+ const installation={readConnectionGrant:grant,...createNativeSimulatedDeviceBindingReaderV1({pool,scope:{...triple,field_id:'A'},actor_id,d:a.sowing_devices,installerActor:'TEST_ONLY-synthetic-device-admin',specs,installedResources:new Map([[device,{def,binding,skill}]]),deviceIds:specs.map(x=>x.device_id),qualityDef,sowingOnly:true,active:()=>live,readConnectionGrant:grant})};
  const consent={test_only:true,production_hold:true,physical_execution:false,scope:full,actor_id,approval_ref:'TEST_ONLY-consent',owner_ref:a.approval_ref,...structuredClone(a.modeled_work),created_at_ms:now,valid_until_ms:until};
  const lotFact={type:'TEST_ONLY-independent-seed-lot',payload:{scope:full,lot_code:'LOT-EXACT'}},qualityFact={type:'TEST_ONLY-independent-seed-quality',payload:{scope:full,lot_code:'LOT-EXACT',field_emergence_fraction:.9}};
  for(const [id,r] of [['lot',lotFact],['quality',qualityFact]])await query('INSERT INTO facts VALUES($1,$2,$3,$4::jsonb)',[id,new Date().toISOString(),'TEST_ONLY-independent-source',JSON.stringify(r)]);
@@ -95,8 +109,38 @@ for(const combined of [false,true])test('actual original native seed registratio
   lotLive=false;assert.deepEqual(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),proof);lotLive=true;
   const altered=structuredClone(result.receipt);altered.simulated_observed_quantity++;assert.equal(await asset.fieldWork.readModeledSowingEffectProof(altered),null);
   await db.exec('BEGIN');await query("INSERT INTO facts SELECT 'duplicate-settlement',occurred_at,source,record_json FROM facts WHERE fact_id=$1",[rows[0].fact_id]);assert.equal(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),null);await db.exec('ROLLBACK');
-  await db.exec('BEGIN');await query("DELETE FROM facts WHERE fact_id=$1",[e.stock_before_ref]);assert.equal(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),null);await db.exec('ROLLBACK');
+  await db.exec('BEGIN');await query(thermalInfrastructure?"UPDATE facts SET record_json='{}'::jsonb WHERE fact_id=$1":"DELETE FROM facts WHERE fact_id=$1",[e.stock_before_ref]);assert.equal(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),null);await db.exec('ROLLBACK');
   assert.deepEqual(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),proof);
+  if(thermalInfrastructure){
+   // Existing real MCFT writer/read-only reader, original retained work
+   // receipt and independent seed effect. Only the model world's raw
+   // temperatures are inputs; no stage, Kc, dose, receipt or effect is seeded.
+   const world={scope:full,approval_ref:'TEST_ONLY-independent-post-settlement-ambient',approved_at_ms:now,valid_until_ms:until,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false,source_semantics:'INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER',weather_device_id:weather,model_start_day:'2027-05-10',model_end_day:'2027-10-01',day_interval_ms:1000,max_age_ms:90000,daily_extrema:[{min_temp_f:58,max_temp_f:80},{min_temp_f:59,max_temp_f:81}]};
+   let weatherCurrent=true;
+   const currentReceipt=async()=>{const j=await journal.readWorkReceiptState();return !j.work_pending&&j.work_receipts.length===1?j.work_receipts[0]:null;};
+   const thermal=prepareManagerLocalSettledThermalSourceV1({writerPool:thermalInfrastructure.writerPool,readerPool:thermalInfrastructure.readerPool,scope:full,consent,current:()=>live,sourceCurrent:a=>weatherCurrent&&digest(a)===digest(world),readCurrentSowingReceipt:currentReceipt,readModeledSowingEffectProof:r=>asset.fieldWork.readModeledSowingEffectProof(r),readDeviceBinding:d=>installation.readDeviceBinding(d),readCurrentThermalIdentity:async()=>({scope,program_fact_id,crop_code:'CORN',region:'CA-MB',product_type:'GRAIN_MAIZE',cultivar_id:'TEST_ONLY-cultivar',season_start:'2027-05-01',season_end:'2027-10-31'}),worldAdmission:world});
+   t.after(()=>thermal.close());
+   const rawCounts=async()=>Number((await query("SELECT count(*) n FROM facts WHERE source='test-only/independent-post-settlement-thermal/v1' AND record_json->>'type'='modeled_post_settlement_thermal_day_v1'")).rows[0].n);
+   // Invalidate independent placement raw bytes before first environmental
+   // retention. No temperature day may be minted against invalid effect.
+   await query("UPDATE facts SET record_json='{}'::jsonb WHERE fact_id=$1",[e.stock_before_ref]);
+   assert.equal(await thermal.refresh(),null);assert.equal(await rawCounts(),0);
+   const original=raws.find(r=>r.fact_id===e.stock_before_ref);
+   await query('UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1',[original.fact_id,JSON.stringify(original.record_json)]);
+   assert.deepEqual(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),proof);
+   const settle=proof.sowing_effect_retained_at_ms;
+   while(Date.now()<settle+2001)await new Promise(ok=>setTimeout(ok,50));
+   const snapshot=await thermal.refresh();assert(snapshot,'independent ambient history missing after original settled sow effect');
+   assert.equal(snapshot.days.length,2);
+   assert.equal(snapshot.sowing_effect_proof.sowing_effect_sha256,proof.sowing_effect_sha256);
+   assert.equal(await rawCounts(),2);
+   assert(snapshot.days.every(x=>x.actual_observed_at_ms>settle));
+   weatherCurrent=false;assert.equal(await thermal.refresh(),null);assert.equal(thermal.assertCurrentSettledThermalHistory(snapshot),false);
+   assert.equal(await rawCounts(),2);
+   weatherCurrent=true;
+   const restored=await thermal.refresh();assert.deepEqual(restored,snapshot);assert.equal(await rawCounts(),2);
+   console.log('POST_SETTLEMENT_NATIVE_MCFT_THERMAL_PASS',{retained_days:restored.days.length,matched_sowing_receipt:true,missing_effect_blocked:true,source_interrupted:true,source_restored:true,duplicate_days:0,test_only:true,physical_execution:false});
+  }
  }else {assert.equal(asset.fieldWork.readModeledSowingEffectProof,undefined);assert.equal(Number((await query("SELECT count(*) n FROM facts WHERE source='test-only/independent-modeled-sowing-effect/v1'")).rows[0].n),0);}
 
  live=false;assert.equal(await asset.planning.readSimulatedResources(req),null);assert.equal(await asset.fieldWork.confirmModeledReceiptEffect(result.receipt),false);
