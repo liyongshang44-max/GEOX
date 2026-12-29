@@ -18,13 +18,33 @@ const capSource='test-only/independent-modeled-band-resource-proof/v1',runSource
 const fact=async(db,ref)=>{const rows=(await db.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[ref])).rows;return rows.length===1?rows[0]:null;};
 const envelope=(r)=>r&&({...r,occurred_at:new Date(r.occurred_at).toISOString()});
 import {minimumModeledBandRunMsV1,projectModeledBandAppliedKgV1} from './manager-local-spring-band-n-asset.mjs';
+// P's initial native stock is independent of preceding N. A completed,
+// independently verified spring-band N receipt is the only admissible old
+// work; any unknown claim, malformed record, paired/seed/P history or wrong
+// consent still prevents initializing a fresh P stock stream.
+export async function canInitializeJointPAfterPriorWorkV1({pool,journal,scope:p,actor_id,approval_ref,required_n_approval_ref}){
+ try{
+  const input={scope:p,actor_id};
+  const readHistory=async()=> (await pool.query(`SELECT fact_id,source,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json->>'type'='fop_autonomous_product_model_test_only_v1' AND ${keys.map((k,i)=>`record_json#>>'{payload,${k}}'=$${i+1}`).join(' AND ')} AND record_json#>>'{payload,kind}' IN ('WORK_CLAIM','WORK_RECEIPT') ORDER BY fact_id LIMIT 3`,keys.map(k=>p[k]))).rows;
+  const row=await journal.readWorkReceiptState(input),history=await readHistory();
+  if(row?.work_pending||row?.work_receipts?.some(r=>r.prepared?.candidate_id!=='N_BASE_REFERENCE'))return false;
+  if(!required_n_approval_ref)return history.length===0&&(!row||row.work_pending===false&&row.work_receipts?.length===0);
+  const r=row?.work_receipts?.[0],w=r?.prepared;
+  if(!row||row.work_pending!==false||row.work_receipts?.length!==1||!r||!w||w.candidate_id!=='N_BASE_REFERENCE'||w.kind!=='BASE_FERTILIZATION'||!w.model_spring_band_n||w.model_spring_band_n.model_work_approval_ref!==required_n_approval_ref||w.approval_ref!==approval_ref||!validateObservedSimulatedMeasureReceiptIntegrityV1(r)||history.length!==2||typeof journal.readCurrentSpringBandNEffectState!=='function')return false;
+  const exact=(rec,kind,value)=>{const j=rec?.record_json,v=j?.payload,b=v?.body,e=b?.event,k=kind==='WORK_CLAIM'?'prepared':'receipt';return rec?.source==='fop/autonomous/product-model/test-only/v1'&&j.type==='fop_autonomous_product_model_test_only_v1'&&keys.every(key=>v?.[key]===p[key]&&b?.scope?.[key]===p[key])&&v.approval_ref===approval_ref&&b.approval_ref===approval_ref&&v.kind===kind&&e?.kind===kind&&safe({...b,production_hold:true})&&v.body_sha256===digest(b)&&rec.fact_id==='fop_product_model_'+digest([keys.map(key=>p[key]),approval_ref,kind,r.receipt_id])&&eq(e[k],value);};
+  if(history.filter(rec=>exact(rec,'WORK_CLAIM',w)).length!==1||history.filter(rec=>exact(rec,'WORK_RECEIPT',r)).length!==1)return false;
+  const effect=await journal.readCurrentSpringBandNEffectState(input);
+  return !!effect&&effect.receipt_id===r.receipt_id&&effect.modeled_placement_effect_verified===true&&effect.actual_consumption===false&&eq(await readHistory(),history);
+ }catch{return false;}
+}
 export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,installation,consent,current,serviceCurrent,readAdmission,fieldSource,journal}){
  const initial=structuredClone(readAdmission()),d=initial?.sowing_devices,x=d?.side_band_p,w=initial?.modeled_work,c=structuredClone(consent),p=c?.scope,{program_fact_id,...scope}=p??{},field=Object.fromEntries(keys.slice(0,4).map(k=>[k,p?.[k]])),device=x?.device_id;
  const limit=w?.work_limits?.find(v=>v.candidate_id===candidate_id),approval=w?.generic_joint_side_band_p_approval_ref;
  if(process.env.NODE_ENV==='production'||!pool||!writerPool||pool===writerPool||!validManagerLocalGenericSowingDeviceAdmissionV1(initial)||!same(p,p)||!id(approval)||!id(device)||typeof x?.ready!=='boolean'||!num(x.initial_stock_kg)||!num(x.unit_price)||x.currency!==limit?.currency||
  c.test_only!==true||c.production_hold!==true||c.physical_execution!==false||(c.action_authority!==undefined&&c.action_authority!==false)||c.owner_ref!==initial.approval_ref||c.generic_joint_side_band_p_approval_ref!==approval||!validGenericCapabilitySetPolicyV1(c)||!validProductGenericSowingWorkLimitsV1(c.work_limits,!!w.generic_spring_band_n_approval_ref,true)||!eq(c.work_limits,w.work_limits)||!ms(c.valid_until_ms)||c.valid_until_ms>d.valid_until_ms||
  ![current,serviceCurrent,readAdmission,installation?.readDeviceBinding,installation?.readConnectionGrant,fieldSource?.readCurrentPBandAdmission,fieldSource?.assertPBandAdmissionCurrent,fieldSource?.assertSeedPathCurrent,fieldSource?.assertJointSowingSourceCurrent,fieldSource?.assertSourceCurrent,journal?.readWorkReceiptState].every(f=>typeof f==='function'))throw Error('ISOLATED_JOINT_SIDE_BAND_P_ASSET_ADMISSION_REQUIRED');
- let closed=false,serial=Promise.resolve(),issued=null;
+ let closed=false,serial=Promise.resolve(),issued=null,lastHoldReason=null;
+ const hold=reason=>{if(reason!==lastHoldReason){lastHoldReason=reason;console.log('LOCAL_JOINT_P_INITIALIZATION_HOLD',JSON.stringify({reason,test_only:true,action_authority:false}));}return null;};
  const live=()=>{try{if(closed||current()!==true||Date.now()>=c.valid_until_ms)return false;const a=readAdmission();return validManagerLocalGenericSowingDeviceAdmissionV1(a)&&eq(a,initial)&&Date.now()<c.valid_until_ms;}catch{return false;}};
  const authorized=async()=>live()&&await serviceCurrent()===true&&live();
  const lock=fn=>{const n=serial.then(fn);serial=n.catch(()=>{});return n.catch(()=>null);};
@@ -38,22 +58,21 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
  async function load(a,expected=null){const rows=await readManagerLocalSimulatedRawBatchV1(pool,field,device,metrics(a,0).map(([m])=>m));if(!rows||rows.some(r=>!r))return null;if(rows.every(r=>r.absent))return {absent:true};if(rows.some(r=>r.absent))return null;const stock=rows[6].value,t=rows[6].max,mspec=metrics(a,expected??stock);return num(stock)&&stock<=x.initial_stock_kg&&rows.every((r,i)=>r.max===t&&r.unit===mspec[i][1]&&r.value===mspec[i][2])?{stock,t,rows}:null;}
  async function retain(ref,src,type,payload,t){await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[ref,new Date(t).toISOString(),src,JSON.stringify({type,payload})]);const r=await fact(pool,ref);return r&&r.source===src&&at(r.occurred_at)===t&&eq(r.record_json,{type,payload})?envelope(r):null;}
  async function readCurrentBandSourceEvidence(){try{
-  if(!await authorized())return null;const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return null;
-  const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),load(a)]),cap=proof.capability;
-  if(cap.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return null;
-  const path=await fact(pool,a.seed_path_ref);if(!path||path.source!=='test-only/independent-modeled-seed-path/v1'||digest(path.record_json)!==a.seed_path_sha256||!await fieldSource.assertSeedPathCurrent(path.record_json.payload))return null;
+  if(!await authorized())return null;const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');
+  const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),load(a)]),cap=proof?.capability;
+  if(cap?.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return hold('P_INDEPENDENT_CAPABILITY_LOT_OR_STOCK_NOT_CURRENT');
+  const path=await fact(pool,a.seed_path_ref);if(!path||path.source!=='test-only/independent-modeled-seed-path/v1'||digest(path.record_json)!==a.seed_path_sha256||!await fieldSource.assertSeedPathCurrent(path.record_json.payload))return hold('P_EXACT_SEED_PATH_NOT_CURRENT');
   const snapshot=await retain('model-band-resource-'+digest(cap),capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
   // Final post-retention recheck from the original native binding and raw ledger.
   const [finalBinding,finalStock]=await Promise.all([readBinding(),load(a)]);
+  if(!snapshot||!proof.snapshot||!eq(finalBinding,b)||!eq(finalStock,s))return hold('P_POST_RETENTION_NATIVE_PROOF_NOT_CURRENT');
   return snapshot&&proof.snapshot&&eq(finalBinding,b)&&eq(finalStock,s)&&await assertAdmission(a)&&Date.now()<Math.min(cap.valid_until_ms,proof.snapshot.valid_until_ms)?{resource_snapshot:proof.snapshot,capability:snapshot,admission:structuredClone(a),lot:envelope(lot),seed_path:envelope(path),product_lot_sha256:a.product_lot_sha256,product_label:a.product_label,windows:structuredClone(a.windows),device_bound_at_ms:b.field_bound_ts_ms}:null;
  }catch{return null;}}
- async function refresh(){const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return null;const old=await load(a);if(!old)return null;if(!old.absent)return readCurrentBandSourceEvidence();
-  const row=await journal.readWorkReceiptState({scope:p,actor_id:c.actor_id});if(row?.work_pending||row?.work_receipts?.some(r=>r.prepared?.candidate_id===candidate_id))return null;
-  // A missing checkpoint is legitimate before first plan projection, not
-  // evidence that a prior unknown work claim is absent.
-  const history=await pool.query(`SELECT fact_id FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json->>'type'='fop_autonomous_product_model_test_only_v1' AND ${keys.map((k,i)=>`record_json#>>'{payload,${k}}'=$${i+1}`).join(' AND ')} AND record_json#>>'{payload,approval_ref}'=$8 AND record_json#>>'{payload,kind}' IN ('WORK_CLAIM','WORK_RECEIPT') LIMIT 1`,[...keys.map(k=>p[k]),c.approval_ref]);if(history.rows.length)return null;
+ async function refresh(){const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');const old=await load(a);if(!old)return hold('P_INDEPENDENT_RAW_STOCK_CONFLICT');if(!old.absent)return readCurrentBandSourceEvidence();
+  if(!await canInitializeJointPAfterPriorWorkV1({pool,journal,scope:p,actor_id:c.actor_id,approval_ref:c.approval_ref,required_n_approval_ref:w.generic_spring_band_n_approval_ref}))return hold('PRIOR_WORK_NOT_EXACTLY_SETTLED_OR_P_HISTORY_PRESENT');
+  if(!await assertAdmission(a))return null;
   const t=Date.now();if(t<=b.field_bound_ts_ms||!(await raw('receipt_token'))?.absent||!(await raw('receipt_quantity'))?.absent)return null;
-  for(const [m,u,v] of metrics(a,x.initial_stock_kg))await ingest(m,u,v,t);return readCurrentBandSourceEvidence();
+  for(const [m,u,v] of metrics(a,x.initial_stock_kg))await ingest(m,u,v,t);const result=await readCurrentBandSourceEvidence();if(result){lastHoldReason=null;console.log('LOCAL_JOINT_P_INITIALIZATION_RETAINED',JSON.stringify({status:'P_NATIVE_STOCK_AND_CAPABILITY_CURRENT',test_only:true,action_authority:false}));}return result;
  }
  const planning={mode:'TEST_ONLY',async readSimulatedResources(req){if(!same(req.scope,scope,keys.slice(0,6))||req.program_fact_id!==program_fact_id||!req.candidate_ids.includes(candidate_id))return null;const evidence=await readCurrentBandSourceEvidence();if(!evidence)return null;const r=evidence.resource_snapshot,cap=evidence.capability.record_json.payload;if(r?.source_ref!==cap.resource_source_ref||r.rows.length!==1||!await authorized())return null;const now=Date.now(),until=Math.min(r.valid_until_ms,cap.valid_until_ms);return now<until?{...r,valid_until_ms:until,rows:r.rows.map(row=>({...row,windows:row.windows.map(w=>({start_ms:Math.max(now,w.start_ms),end_ms:Math.min(until,w.end_ms)})).filter(w=>w.start_ms<w.end_ms)}))}:null;}};
  // The paired source is a separately approved current native model
