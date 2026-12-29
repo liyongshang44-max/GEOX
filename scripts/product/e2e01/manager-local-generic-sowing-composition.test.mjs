@@ -147,3 +147,37 @@ test('batched exact retained coupled pins preserve independent row identity unde
  await db.query('DELETE FROM facts WHERE fact_id=$1',['support']);assert(!await verify(pool,pins));
  }finally{await db.close();}
 });
+
+test('normal coupled installed P pin refresh rereads independent source exactly once and never bypasses native current pins',{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE},async()=>{
+ const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite();try{
+ const {createManagerLocalManitobaCoupledHostV1:create}=await import('./manager-local-manitoba-coupled-host.mjs');
+ await db.exec('CREATE TABLE facts(fact_id text primary key, source text, record_json jsonb, occurred_at timestamptz)');
+ const now=Date.now(),until=now+600000,lab={fact_id:'lab',content_sha256:'lab-hash',product_label:'P',n_mass_pct:0,p2o5_mass_pct:40,k2o_mass_pct:0,s_mass_pct:0,valid_until:new Date(until).toISOString()};
+ const d={seed_drill_id:'seed',seed:{source_original_sha256:'seed-original'},approval_ref:'connection',valid_until_ms:until,side_band_p:{device_id:'p',source_original_sha256:'p-original',approval_ref:'p-approval',resource_approval_ref:'p-resource',max_age_ms:100000,duration_ms:1000}};
+ const a={valid_until_ms:until,p_lot:{lot_code:'lot',approval_ref:'lot-approval',valid_until_ms:until,original_sha256:'p-original',label:lab},synchronized_model:{seed_device_id:'seed',p_device_id:'p',seed_original_sha256:'seed-original',p_original_sha256:'p-original',valid_until_ms:until,window:{start_ms:now-1000,end_ms:until},seed_path_approval_ref:'path',pair_operation_ref:'pair',row_spacing_cm:50,seed_depth_cm:4,approval_ref:'sync',execution_verification_reserve_ms:1000,execution_verification_reserve_semantics:'fixture-only'}};
+ let live=true,sourceLive=true,serviceLive=true,sourceReads=0,sourceSqlReads=0,sqlReads=0,sqlWrites=0,revision=1,bindingLive=true,missing=false;
+ const pins={seed:{device_id:'seed',field_bound_ts_ms:now-2000},p:{device_id:'p',field_bound_ts_ms:now-2000}};
+ const v={admission:a,condition:{fact_id:'condition',valid_until:new Date(until).toISOString()},syncRaw:{fact_id:'sync-raw',content_sha256:'sync-hash'},lotRaw:{fact_id:'lot-raw',content_sha256:'lot-hash'},assertCurrent:()=>sourceLive&&live&&revision===1,nutrition:{settled_n:{receipt:'n'},inputs:{phosphorus_potassium:{p_fertilizer:lab}},assertCurrent:()=>sourceLive&&live&&revision===1}};
+ const pool={query:async(sql,args)=>{sqlReads++;return db.query(sql,args);}},writerPool={query:async(sql,args)=>{sqlWrites++;return db.query(sql,args);}};
+ const host=create({pool,writerPool,installation:{readDeviceBinding:async k=>bindingLive?pins[k]:null},consent:{scope,approval_ref:'consent',actor_id:'actor',valid_until_ms:until},current:()=>live,serviceCurrent:async()=>serviceLive,readAdmission:()=>({sowing_devices:d}),resourceIdentity:x=>x});
+ const rawSource={scope,original:'synthetic independent source fixture only',revision:1};
+ await db.query('INSERT INTO facts VALUES($1,$2,$3,$4)', ['source-fixture','test-only/source-fixture',JSON.stringify(rawSource),new Date(now).toISOString()]);
+ host.bindJournal({});host.setSource({readCurrentCoupledSources:async()=>{sourceReads++;sourceSqlReads++;const rows=(await db.query('SELECT record_json FROM facts WHERE fact_id=$1',['source-fixture'])).rows;return missing||rows.length!==1||!Object.keys(scope).every(k=>rows[0].record_json.scope?.[k]===scope[k])||rows[0].record_json.original!==rawSource.original||rows[0].record_json.revision!==1?null:v;}});
+ const first=await host.refreshP();assert(first);assert.equal(sqlWrites,3);assert.equal(sourceReads,1);
+ const before={sourceReads,sourceSqlReads,sqlReads,sqlWrites},start=performance.now();for(let i=0;i<8;i++)assert.equal(await host.refreshP(),first);
+ const result={source_reads:sourceReads-before.sourceReads,source_fixture_sql_reads:sourceSqlReads-before.sourceSqlReads,retained_pin_sql_reads:sqlReads-before.sqlReads,sql_writes:sqlWrites-before.sqlWrites,elapsed_ms:performance.now()-start};
+ console.log('D115_COUPLED_INSTALLED_P_REFRESH_PROFILE',JSON.stringify(result));assert.equal(result.source_reads,8,'one complete source read per idle valid installed P pin refresh');assert.equal(result.source_fixture_sql_reads,8);assert.equal(result.retained_pin_sql_reads,8);assert.equal(result.sql_writes,0);
+ console.log('PASS_D115_COUPLED_INSTALLED_P_REFRESH_PROFILE',JSON.stringify(result));
+ for(const mutation of [{...rawSource,scope:{...scope,field_id:'foreign'}},{...rawSource,revision:2},{...rawSource,original:'changed'}]){
+  await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id='source-fixture'",[JSON.stringify(mutation)]);assert.equal(await host.refreshP(),null);
+ }
+ await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id='source-fixture'",[JSON.stringify(rawSource)]);assert.equal(await host.refreshP(),first);
+ missing=true;assert.equal(await host.refreshP(),null);missing=false;
+ sourceLive=false;assert.equal(await host.refreshP(),null);sourceLive=true;
+ bindingLive=false;assert.equal(await host.refreshP(),null);bindingLive=true;
+ revision=2;assert.equal(await host.refreshP(),null);revision=1;
+ const snapshot=first.lot.record_json;await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id=$2",[JSON.stringify({type:'corrupt'}),first.lot.fact_id]);assert.equal(await host.compareP(first.admission),false);await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id=$2",[JSON.stringify(snapshot),first.lot.fact_id]);
+ serviceLive=false;assert.equal(await host.compareP(first.admission),false);serviceLive=true;
+ live=false;assert.equal(await host.refreshP(),null);assert.equal(await host.compareP(first.admission),false);
+ }finally{await db.close();}
+});

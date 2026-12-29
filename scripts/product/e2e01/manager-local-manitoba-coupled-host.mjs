@@ -92,19 +92,29 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  // authority is rooted in this predicate.
  const assertPBandPinCurrent=a=>pinCurrent()&&eq(a,pPins.admission);
  const assertSeedPathPinCurrent=v=>pinCurrent()&&eq(v,pPins.path.record_json.payload);
- const compareP=async a=>{
+ const compareP=async (a,currentRefreshInputs)=>{
   if(!pinCurrent()||!eq(a,pPins.admission))return false;
   const currentPins=pPins,d=devices();
   // Independent read-only checks share no write/claim; compare all exact
   // originals and recheck the same live pin after all reads complete.
   const [v,s,p,retained]=await Promise.all([source.readCurrentCoupledSources(),installation.readDeviceBinding(d?.seed_drill_id),installation.readDeviceBinding(d?.side_band_p?.device_id),readExactCoupledRetainedPinsV1(pool,[currentPins.lot,currentPins.path,currentPins.support])]);
-  return !!v&&eq(v.condition,currentPins.context.condition)&&eq(v.syncRaw,currentPins.context.syncRaw)&&eq(v.lotRaw,currentPins.context.lotRaw)&&eq(s,currentPins.seedBinding)&&eq(p,currentPins.pBinding)&&retained&&pPins===currentPins&&pinCurrent()&&await serviceCurrent();
+  return !!v&&eq(v.condition,currentPins.context.condition)&&eq(v.syncRaw,currentPins.context.syncRaw)&&eq(v.lotRaw,currentPins.context.lotRaw)&&eq(s,currentPins.seedBinding)&&eq(p,currentPins.pBinding)&&retained&&pPins===currentPins&&pinCurrent()&&(!currentRefreshInputs||currentRefreshInputs(v,d))&&await serviceCurrent();
+ };
+ const refreshInputs=(v,d)=>{
+  const x=d?.side_band_p,a=v?.admission,s=a?.synchronized_model,lotGrant=a?.p_lot,lab=v?.nutrition?.inputs?.phosphorus_potassium?.p_fertilizer;
+  if(!x||!v?.nutrition?.settled_n||!v.syncRaw||!v.lotRaw||!lab||!s||!lotGrant?.label||!d.seed||s.seed_device_id!==d.seed_drill_id||s.p_device_id!==x.device_id||s.seed_original_sha256!==d.seed.source_original_sha256||s.p_original_sha256!==x.source_original_sha256||lotGrant.label.product_label!==lab.product_label||!['n_mass_pct','p2o5_mass_pct','k2o_mass_pct','s_mass_pct'].every(k=>lotGrant.label[k]===lab[k]))return null;
+  return {x,a,s,lotGrant,lab};
  };
  async function refreshP(){
   if(!live()||!source)return null;
-  const v=await source.readCurrentCoupledSources(),d=devices(),x=d?.side_band_p,a=v?.admission,s=a?.synchronized_model,lotGrant=a?.p_lot,lab=v?.nutrition?.inputs?.phosphorus_potassium?.p_fertilizer;
-  if(!x||!v?.nutrition?.settled_n||!v.syncRaw||!v.lotRaw||!lab||s.seed_device_id!==d.seed_drill_id||s.p_device_id!==x.device_id||s.seed_original_sha256!==d.seed.source_original_sha256||s.p_original_sha256!==x.source_original_sha256||lotGrant.label.product_label!==lab.product_label||!['n_mass_pct','p2o5_mass_pct','k2o_mass_pct','s_mass_pct'].every(k=>lotGrant.label[k]===lab[k]))return null;
-  if(pPins&&eq(pPins.context.condition,v.condition)&&await compareP(pPins.admission))return pPins;
+  // A current installed pin can use the original final independent reader
+  // for both same-call input checks, rather than scanning the same source
+  // immediately before that reader. The final source, retained row, native
+  // bindings and service grant are all re-read; no value is cached between
+  // calls. On a miss, re-read before preparing any replacement.
+  if(pPins&&await compareP(pPins.admission,(v,d)=>!!refreshInputs(v,d)&&eq(devices(),d)&&v.assertCurrent()===true&&v.nutrition.assertCurrent()===true))return pPins;
+  const v=await source.readCurrentCoupledSources(),d=devices(),inputs=refreshInputs(v,d);if(!inputs)return null;
+  const {x,a,s,lotGrant,lab}=inputs;
   const seedBinding=await installation.readDeviceBinding(d.seed_drill_id),pBinding=await installation.readDeviceBinding(x.device_id),now=Date.now(),valid_until_ms=Math.min(a.valid_until_ms,s.valid_until_ms,lotGrant.valid_until_ms,c.valid_until_ms,d.valid_until_ms,s.window.end_ms,Date.parse(lab.valid_until),Date.parse(v.condition.valid_until));
   if(!seedBinding||!pBinding||seedBinding.device_id===pBinding.device_id||!ms(seedBinding.field_bound_ts_ms)||!ms(pBinding.field_bound_ts_ms)||now<=Math.max(seedBinding.field_bound_ts_ms,pBinding.field_bound_ts_ms)||now< s.window.start_ms||valid_until_ms<=now||!v.assertCurrent()||!v.nutrition.assertCurrent())return null;
   const lot=await retain('test-only/independent-modeled-fertilizer-lot/v1','modeled_fertilizer_lot_v1',{...safe,scope,program_fact_id,stock_role:'P_STOCK',lot_code:lotGrant.lot_code,approval_ref:lotGrant.approval_ref,source_ref:v.lotRaw.fact_id,source_evidence_sha256:v.lotRaw.content_sha256,source_original_sha256:lotGrant.original_sha256,science_fertilizer_ref:lab.fact_id,science_fertilizer_sha256:lab.content_sha256,product_label:lab.product_label,composition:Object.fromEntries(['n_mass_pct','p2o5_mass_pct','k2o_mass_pct','s_mass_pct'].map(k=>[k,lab[k]])),observed_at_ms:now,actual_retained_at_ms:now,valid_until_ms},now,'model-p-lot-');

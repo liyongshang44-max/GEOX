@@ -338,8 +338,18 @@ export async function verifyManagerSimulatedMeasureReceiptV1(prepared:PreparedSi
  }else if(consent.model_spring_band_n_approval_ref!==undefined)return stop('MODELED_SPRING_BAND_N_SOURCE_NOT_CURRENT');
  let model_sowing_run:ModeledSowingRunProofV1|undefined,joint_side_band_p:ObservedJointSideBandPV1|undefined;
  if(p.model_sowing_proof){
-  const run=await ports.readCurrentModeledSowingRun?.(prepared);
-  if(consent.model_sowing_approval_ref!==p.model_sowing_proof.model_sowing_approval_ref||!validModeledSowingSourceProofV1(p.model_sowing_proof,p,ports.clock(),consent.model_sowing_approval_ref)||!await retainedModeledSowingProofV1(ports.db,p.model_sowing_proof)||!run||!validModeledSowingRunProofV1(run,prepared,ports.clock())||run.completed_at_ms!==token.ts||!await retainedModeledSowingProofV1(ports.db,run)||!await ports.grantCurrent(consent)||ports.clock()>=p.valid_until_ms)return stop('MODELED_SOWING_INDEPENDENT_RUN_NOT_VERIFIED');
+  const runReadStarted=ports.clock(),run=await ports.readCurrentModeledSowingRun?.(prepared),sourceCheckStarted=ports.clock();
+  const rejectRun=(stage:'SOURCE_OR_WINDOW'|'SOURCE_RETAINED'|'RUN_PROVIDER'|'RUN_INTEGRITY'|'RUN_RETAINED'|'GRANT'|'WINDOW')=>{
+   if(p.joint_side_band_p)console.error('LOCAL_MODELED_SOWING_VERIFY_REJECTED',JSON.stringify({stage,run_read_elapsed_ms:Math.max(0,sourceCheckStarted-runReadStarted),remaining_ms:Math.max(0,p.valid_until_ms-ports.clock()),claim_pending:true,test_only:true}));
+   return stop('MODELED_SOWING_INDEPENDENT_RUN_NOT_VERIFIED');
+  };
+  if(consent.model_sowing_approval_ref!==p.model_sowing_proof.model_sowing_approval_ref||!validModeledSowingSourceProofV1(p.model_sowing_proof,p,ports.clock(),consent.model_sowing_approval_ref))return rejectRun('SOURCE_OR_WINDOW');
+  if(!await retainedModeledSowingProofV1(ports.db,p.model_sowing_proof))return rejectRun('SOURCE_RETAINED');
+  if(!run)return rejectRun('RUN_PROVIDER');
+  if(!validModeledSowingRunProofV1(run,prepared,ports.clock())||run.completed_at_ms!==token.ts)return rejectRun('RUN_INTEGRITY');
+  if(!await retainedModeledSowingProofV1(ports.db,run))return rejectRun('RUN_RETAINED');
+  if(!await ports.grantCurrent(consent))return rejectRun('GRANT');
+  if(ports.clock()>=p.valid_until_ms)return rejectRun('WINDOW');
   if(p.joint_side_band_p){const j=p.joint_side_band_p,q=j.qualification,bind=exactBinding(ports,p.scope,p.program_fact_id,'P_BASE_REFERENCE');if(consent.model_joint_side_band_p_approval_ref!==q.model_joint_side_band_p_approval_ref||!validJointPRunV1(run,prepared)||!await retainedJointPRunPlacementV1(ports.db,run)||!bind||digest(bind)!==j.binding_sha256||await boundTime(ports.db,bind,now)!==q.p_device_bound_at_ms)return stop('MODELED_JOINT_SIDE_BAND_P_RUN_NOT_VERIFIED');
    const ptoken=await raw(ports.db,bind,bind.receipt_token_metric,'sha256',ports.clock(),q.p_device_bound_at_ms),pqty=await raw(ports.db,bind,bind.receipt_quantity_metric,'kg',ports.clock(),q.p_device_bound_at_ms);if(!ptoken||!pqty||ptoken.value!==input_sha256||pqty.value!==q.p_quantity||ptoken.ts!==token.ts||pqty.ts!==token.ts||!await ports.grantCurrent(consent)||ports.clock()>=p.valid_until_ms)return stop('MODELED_JOINT_SIDE_BAND_P_PAIR_NOT_VERIFIED');
    joint_side_band_p={quantity:q.p_quantity,quantity_unit:'KG_PRODUCT',modeled_cost:j.modeled_cost,currency:j.currency,simulated_receipt_refs:[ptoken.ref,pqty.ref],actual_cost:null,actual_consumption:false,synchronized_operation:true};

@@ -182,6 +182,15 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  assert(emitted,'joint modeled run missing');
  const verifyBefore=Date.now(),verifyQueries=nativeQueries;const r=await verifyManagerSimulatedMeasureReceiptV1(work,nc,ports);console.log("JOINT_POSTPROOF_VERIFY_PROFILE",{queries:nativeQueries-verifyQueries,elapsed_ms:Date.now()-verifyBefore});assert.equal(r.status,'SIMULATED_OBSERVED',JSON.stringify(r));assert.equal(r.receipt.joint_side_band_p.quantity,pQuantity);assert(r.receipt.model_sowing_run.joint_side_band_p_run.synchronized_operation);assert(r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms>=runMs);
  assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal(await sAsset.fieldWork.applyModeledReceipt(r.receipt),null);
+ // Actual retained envelope: one scoped native lookup, with all original
+ // separate current P qualification / start fence and final authorization.
+ const providerStart=nativeQueries;const run=await ports.readCurrentModeledSowingRun(work);assert.deepEqual(run,r.receipt.model_sowing_run);console.log('JOINT_CURRENT_RUN_PROVIDER_PROFILE',{queries:nativeQueries-providerStart});
+ const row=(await db.query('SELECT * FROM public.facts WHERE fact_id=$1',[run.fact_id])).rows[0];assert(row);
+ await db.query('UPDATE public.facts SET occurred_at=$2 WHERE fact_id=$1',[run.fact_id,new Date(run.completed_at_ms-1).toISOString()]);assert.equal(await ports.readCurrentModeledSowingRun(work),null);
+ await db.query('UPDATE public.facts SET occurred_at=$2 WHERE fact_id=$1',[run.fact_id,row.occurred_at]);
+ const conflictingId=run.fact_id+'-conflict';await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[conflictingId,row.occurred_at,row.source,JSON.stringify(row.record_json)]);assert.equal(await ports.readCurrentModeledSowingRun(work),null);await db.query('DELETE FROM public.facts WHERE fact_id=$1',[conflictingId]);
+ assert.deepEqual(await ports.readCurrentModeledSowingRun(work),run);
+ let denied=false;const changedVerification=await verifyManagerSimulatedMeasureReceiptV1(work,nc,{...ports,readCurrentModeledSowingRun:async w=>{const v=await ports.readCurrentModeledSowingRun(w);denied=true;return v;},grantCurrent:async()=>live&&!denied});assert.equal(changedVerification.status,'HOLD');assert.equal(changedVerification.reason,'MODELED_SOWING_INDEPENDENT_RUN_NOT_VERIFIED');assert.deepEqual(await scopedState(),pending);
  const finishBefore=Date.now(),finishQueries=nativeQueries;await journal.finishWork(r.receipt,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof));console.log("JOINT_POSTPROOF_FINISH_PROFILE",{queries:nativeQueries-finishQueries,elapsed_ms:Date.now()-finishBefore});
  // Both original retained raw sets are read from one bounded snapshot each.
  const rawStart=nativeQueries;assert(await retainedJointPRunPlacementV1(pool,r.receipt.model_sowing_run));assert(await retainedJointReceiptPairsV1(pool,r.receipt));assert.equal(nativeQueries-rawStart,2);console.log('JOINT_POSTPROOF_EXACT_RAW_PROFILE',{queries:nativeQueries-rawStart,references:9});
