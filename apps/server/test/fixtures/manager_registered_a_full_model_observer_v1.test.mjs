@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary} from './manager_registered_a_full_model_observer_v1.mjs';
+import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress} from './manager_registered_a_full_model_observer_v1.mjs';
 test('immutable paired source window expiry only stops incompletely settled original scope, never updates the work authority',()=>{
  const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:200,synchronized_model:{window:{start_ms:100,end_ms:180}},current_field:{window:{start_ms:90,end_ms:190}}};
  const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},c={WORK_CLAIM:1,WORK_RECEIPT:1,CHECKPOINT:10};
@@ -20,4 +20,22 @@ test('live independent progress is count-only, omits identities and does not inv
  const end=summary({...p,terminal_reason:'MODEL_SEASON_COMPLETION_REFERENCE'},{durable_authorization_count:1,consent_fact_refs:['private']});
  assert.equal(end.durable_authorization_count,1);assert.equal(end.terminal_observed,true);assert(!JSON.stringify(end).includes('private'));
  assert.equal(summary({},null).counts.WORK_CLAIM,null);
+});
+
+
+test('new coupled typed diagnostics report current durable counts only, never prove claims or outcome',()=>{
+ const seen=new Set(),base={reason:'MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT',category:'PREPARATION_HOLD',checkpoint_revision:74,checked_at_ms:100,remaining_ms:668555,minimum_execution_budget_ms:677769,elapsed_ms:123,test_only:true,action_authority:false,private_scope:'private-scope',receipt_id:'private-id'};
+ const progress={at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:2,WORK_RECEIPT:1},source_event_ref:'private-source'};
+ const log=x=>sanitized('LOCAL_COUPLED_WORK_REPREPARE '+JSON.stringify(x));
+ const [observed]=coupledProgress(log(base),progress,seen);
+ assert.deepEqual(observed,{test_only:true,production_hold:true,physical_execution:false,diagnostic_only:true,independent_claim_or_outcome_proof:false,reason:base.reason,category:base.category,checkpoint_revision:74,checked_at_ms:100,remaining_ms:668555,minimum_execution_budget_ms:677769,elapsed_ms:123,durable_counts_observed_at_ms:101,durable_counts:{CHECKPOINT:74,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,RECEIPT:0,HARVEST_MODEL_CLAIM:0,HARVEST_MODEL_EFFECT:0,HARVEST_OBSERVATION:0}});
+ assert(!JSON.stringify(observed).includes('private'));
+ assert.deepEqual(coupledProgress(log(base),progress,seen),[]);
+ assert.equal(coupledProgress(log({...base,reason:'EXACT_PREPARED_CURRENT',category:'CURRENT'}),progress,seen).length,1);
+ assert.equal(coupledProgress(log({...base,reason:'EXACT_PREPARED_FIELD_CHANGED',category:'RESOURCE_SOURCE'}),progress,seen).length,1);
+ for(const changed of [{reason:'PRIVATE_ID'},{category:'PRIVATE_ID'},{elapsed_ms:undefined},{remaining_ms:-1},{minimum_execution_budget_ms:0},{checkpoint_revision:'74'},{checked_at_ms:102},{action_authority:true},{test_only:false}]){
+  assert.deepEqual(coupledProgress(log({...base,...changed}),progress,new Set()),[]);
+ }
+ assert.deepEqual(coupledProgress(log(base),{at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:-1}},new Set()),[]);
+ assert.deepEqual(coupledProgress(log(base),{at_ms:101},new Set()),[]);
 });

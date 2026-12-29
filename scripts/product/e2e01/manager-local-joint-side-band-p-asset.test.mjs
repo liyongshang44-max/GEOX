@@ -26,7 +26,7 @@ import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_BAND_APPLICATION_READ_CA
 import {projectManagerAutonomousSeasonPlanV1,projectManagerWorkDependencyReferencesV1,unsupportedWorkDependencyV1} from '../../../apps/server/src/domain/program/manager_autonomous_season_plan_v1.ts';
 import {createIsolatedAutonomousProductJournalV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 import {createProductHostEpochV1} from '../../../apps/server/src/services/manager_autonomous_product_host_epoch_v1.ts';
-import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
+import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,jointPreparedSelectionBudgetV1,modeledMeasurePreclaimBudgetCurrentV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
 import {createNativeSimulatedDeviceBindingReaderV1,validManagerLocalGenericSowingDeviceAdmissionV1} from './manager-local-simulated-devices.mjs';
 import {minimumModeledBandRunMsV1} from './manager-local-spring-band-n-asset.mjs';
 import {prepareManagerLocalGenericSowingAssetV1,minimumModeledSeederRunMsV1} from './manager-local-generic-sowing-asset.mjs';
@@ -41,7 +41,8 @@ test('explicit joint-only native installation policy rejects duplicate/foreign r
 });
 test('one original joint SOW claim; native P and seed stock, one actual shared timer and both original verified effects', {skip:!pg,timeout:120000},async t=>{
  const {PGlite}=await import(pg),db=new PGlite(),app=Fastify();t.after(async()=>{await app.close();await db.close();});
- const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={query,connect:async()=>({query,release(){}})},writerPool={query,connect:pool.connect};
+ let afterClaimInsert=null,journalClockOverride=null,nativeQueries=0;
+ const query=async(sql,args)=>{nativeQueries++;const r=await db.query(sql,args);if(afterClaimInsert&&sql.startsWith('INSERT INTO public.facts(fact_id,occurred_at,source,record_json)')&&args?.[1]==='fop/autonomous/product-model/test-only/v1'&&JSON.parse(args[2]).payload.kind==='WORK_CLAIM'&&r.rows.length===1){const hook=afterClaimInsert;afterClaimInsert=null;assert.equal((await db.query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='WORK_CLAIM'")).rows[0].n,1);hook();}return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={query,connect:async()=>({query,release(){}})},writerPool={query,connect:pool.connect};
  await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE field_index_v1(tenant_id text,project_id text,group_id text,field_id text,PRIMARY KEY(tenant_id,field_id)); INSERT INTO field_index_v1 VALUES('test-tenant','test-project','test-group','A');");
  const base=Date.now(),until=base+115000,a=owner(until),d=a.sowing_devices,x=d.side_band_p,trip={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id},profile={scope:trip,field_id:'A'},subject='test-subject',actor_id='fdw_'+subject,expires=a.expires_at;
  const specs=[{device_id:seed,display_name:'TEST_ONLY seed',device_template:'simulated_seed_drill'},{device_id:device,display_name:'TEST_ONLY side band',device_template:'simulated_phosphorus_applicator'}],roles={[seed]:'SEED_STOCK',[device]:'P_STOCK'};
@@ -60,7 +61,7 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  const consentFact=async(event)=>{const body={consent,event,reason:event==='TERMINAL'?'AUTHORITY_REVOKED':null};return put('fop_product_trial_'+digest([sc,approval_ref,event]),'fop/autonomous/product-consent/test-only/v1','fop_autonomous_product_consent_test_only_v1',{...sc,approval_ref,event,body,body_sha256:digest(body)});};
  await consentFact('CONSENT');const iso={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
  const epoch=createProductHostEpochV1({pool,scope:sc,actor_id,approval_ref,valid_until_ms:until,lease_duration_ms:60000,clock:Date.now,...iso});assert(await epoch.claim());
- const journal=createIsolatedAutonomousProductJournalV1({pool,scope:sc,actor_id,approval_ref,valid_until_ms:until,...a.modeled_work,interval_ms:5000,scenario_not_before_ms:base,require_product_consent_journal:true,host_epoch:epoch,grantCurrent:()=>live,clock:Date.now,...iso});
+ const journal=createIsolatedAutonomousProductJournalV1({pool,scope:sc,actor_id,approval_ref,valid_until_ms:until,...a.modeled_work,interval_ms:5000,scenario_not_before_ms:base,require_product_consent_journal:true,host_epoch:epoch,grantCurrent:()=>live,clock:()=>journalClockOverride??Date.now(),...iso});
  const agg=compute(program,evidence,{nitrogen:{...nr,credits:credits(soil,30)},phosphorus_potassium:pr}),input_sha256='b'.repeat(64),dep=projectManagerWorkDependencyReferencesV1(agg,full,program.fact_id,input_sha256,cutoff);
  assert.deepEqual(dep.map(x=>x.candidate_id),['P_BASE_REFERENCE']);
  const sowCandidate={candidate_id:'SOWING_REFERENCE',source_result_sha256:'d'.repeat(64),action_authority:false,measure:{kind:'SOWING',area_ha:1,condition:'TEST_ONLY independent sowing reference',seed_rate_seeds_per_ha:1000,depth_cm:4.445}};
@@ -103,7 +104,14 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  accessLive=false;assert.equal((await prepareManagerSimulatedMeasureV1({plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc},ports)).status,'HOLD');accessLive=true;
  assert.equal((await prepareManagerSimulatedMeasureV1({plan,candidate_id:'P_BASE_REFERENCE',source_event_ref,consent:nc},ports)).status,'HOLD');
  const prepareInput={plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc};
+ const selectionStart=Date.now(),selectionMono=performance.now(),beforeSelectQueries=nativeQueries;
  const prepared=await prepareManagerSimulatedMeasureV1(prepareInput,ports);assert.equal(prepared.status,'PREPARED',JSON.stringify(prepared));const work=prepared.prepared;
+ const selectedAt=Date.now(),selectedElapsed=Math.ceil(Math.max(selectedAt-selectionStart,performance.now()-selectionMono)),selectedQueries=nativeQueries-beforeSelectQueries;
+ const preclaimBudget=jointPreparedSelectionBudgetV1(work,selectedElapsed,selectedAt);assert(preclaimBudget);assert(modeledMeasurePreclaimBudgetCurrentV1(work,preclaimBudget,Date.now()));
+ assert(!modeledMeasurePreclaimBudgetCurrentV1(work,{...preclaimBudget,joint_selection:{...preclaimBudget.joint_selection,resource_source_ref:'wrong-resource'}},Date.now()));
+ assert(!modeledMeasurePreclaimBudgetCurrentV1(work,{...preclaimBudget,joint_selection:{...preclaimBudget.joint_selection,model_qualification_sha256:'a'.repeat(64)}},Date.now()));
+ const d110Remaining=712169,d110Budget=677769,d110Observed=49027;assert(d110Remaining>d110Budget&&d110Remaining<d110Budget+d110Observed);
+ console.log('PASS_JOINT_SELECTION_NATIVE_OVERHEAD',{selected_elapsed_ms:selectedElapsed,selected_queries:selectedQueries,d110_observed_preclaim_gap_ms:d110Remaining-d110Budget,d110_observed_recheck_ms:d110Observed});
  // This native adapter regression explicitly covers the original scheduler's
  // second preparation before and after the durable claim. The product's
  // normal-host scheduler crossing N -> paired sow remains a separate test.
@@ -115,7 +123,7 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
   assert(Date.now()+work.model_sowing_proof.minimum_execution_budget_ms<oldUntil,'same prepared work must still fit exact original minimum budget');
   return next.prepared;
  };
- const reprepareBefore=await samePrepared();
+ const reprepareBefore=work; // Original selected full preparation is the preclaim read.
  const scopedState=async()=>{const state=await journal.readWorkReceiptState({scope:sc,actor_id});assert(state);assert.equal(state.approval_ref,approval_ref);const rows=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}' IN ('WORK_CLAIM','WORK_RECEIPT') ORDER BY fact_id")).rows;return {rows,pending:state.work_pending,receipts:state.work_receipts.map(r=>r.receipt_id)};};
  const beforeClaim=await scopedState();assert.equal(beforeClaim.rows.length,0);assert.equal(beforeClaim.pending,false);assert.deepEqual(beforeClaim.receipts,[]);
  // A read only at the original budget boundary cannot prepare, even though
@@ -127,7 +135,16 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  const budgetHold=await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,clock:()=>exhaustedAt});
  assert.equal(budgetHold.status,'HOLD');assert.equal(budgetHold.reason,'MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT');
  assert.deepEqual(await scopedState(),beforeClaim);
- assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal((await journal.claimWork(work,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof))).status,'CLAIMED');
+ // Original journal savepoint: an exact provisional claim must rollback
+ // when the original execution minimum fits but observed recheck reserve
+ // no longer fits. Only this diagnostic journal clock is injected.
+ const budgetBoundary=work.valid_until_ms-work.model_sowing_proof.minimum_execution_budget_ms-1;
+ assert(budgetBoundary>Date.now()&&preclaimBudget.observed_recheck_ms>1);
+ afterClaimInsert=()=>{journalClockOverride=budgetBoundary;};
+ const declined=await journal.claimWork(work,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof),preclaimBudget);journalClockOverride=null;
+ assert.deepEqual(declined,{status:'NO_NEW_CLAIM',reason:'MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT'});assert.equal(afterClaimInsert,null);assert.deepEqual(await scopedState(),beforeClaim);
+ assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal((await journal.claimWork(work,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof),preclaimBudget)).status,'CLAIMED');
+
  const reprepareAfter=await samePrepared(),pending=await scopedState();
  assert.equal(pending.rows.length,1);assert.equal(pending.rows[0].record_json.payload.kind,'WORK_CLAIM');assert.equal(pending.rows[0].record_json.payload.body.event.prepared.receipt_id,work.receipt_id);assert.equal(pending.pending,true);assert.deepEqual(pending.receipts,[]);
  // The fresh valid preflight is not a second claim. The original exact
@@ -135,6 +152,11 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  assert.equal((await journal.claimWork(reprepareAfter,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof))).status,'UNKNOWN');assert.deepEqual(await scopedState(),pending);
  accessLive=false;assert.equal((await prepareManagerSimulatedMeasureV1(prepareInput,ports)).status,'HOLD');assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.deepEqual(await scopedState(),pending);accessLive=true;
  const revoked=await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,grantCurrent:async()=>false});assert.equal(revoked.status,'HOLD');assert.equal(revoked.reason,'SCOPED_SIMULATION_CONSENT_OR_BINDING_MISSING');assert.deepEqual(await scopedState(),pending);
+ // Fresh proof may become stale after the independent pair source read.
+ // Use actual existing native raw stock mutation; reject and restore
+ // before original exact claimed input's one real mechanical run.
+ let changed=null;const changedPrepare=await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,readCurrentModeledSowingProof:async input=>{const q=await ports.readCurrentModeledSowingProof(input);assert(q);changed=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[seed])).rows[0];assert(changed);await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{payload,value}',to_jsonb(1::int)) WHERE fact_id=$1",[changed.fact_id]);return q;}});
+ assert.equal(changedPrepare.status,'HOLD');assert.equal(changedPrepare.reason,'MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');await db.query('UPDATE public.facts SET record_json=$2::jsonb WHERE fact_id=$1',[changed.fact_id,JSON.stringify(changed.record_json)]);assert.deepEqual(await scopedState(),pending);
  assert.equal(reprepareBefore.receipt_id,reprepareAfter.receipt_id);
  console.log('PASS_JOINT_NATIVE_REPREPARE_AND_PENDING_GUARDS',{same_receipt_identity:reprepareAfter.receipt_id===work.receipt_id,preclaim_work_rows:beforeClaim.rows.length,postclaim_work_rows:pending.rows.length,work_pending:pending.pending,budget_hold:budgetHold.reason,grant_hold:revoked.reason,physical_execution:false});
  assert(await sAsset.fieldWork.emitModeledDeviceReceipt(work),'joint modeled run missing');

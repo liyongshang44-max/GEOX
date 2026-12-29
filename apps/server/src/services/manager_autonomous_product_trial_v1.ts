@@ -13,7 +13,7 @@ import type {AutonomousNativeScopeV1 as Scope} from '../auth/manager_autonomous_
 import {readCurrentManagerProgramV1,ProgramHoldV1,type ProgramFactV1} from '../domain/program/manager_field_program_v1.js';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 import {readIsolatedAutonomousModelStatusV1,createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1,validProductGenericSowingWorkLimitsV1,validProductPreseasonWorkLimitsV1,validProductSeasonNTopWorkLimitsV1,validGenericModeledIrrigationPolicyV1,type GenericModeledIrrigationPolicyV1,validGenericModeledHarvestPolicyV1,genericHarvestPolicyIdentityV1,type GenericModeledHarvestPolicyV1,type HarvestModelCurrentPortsV1,type ModeledSeasonCompletionPortsV1,type AutonomousSeasonCompletionReviewV1,validGenericModelCombinationPolicyV1,genericModelCombinationIdentityV1,type GenericModelCombinationPolicyV1,validGenericCapabilitySetPolicyV1,genericCapabilitySetIdentityV1,type GenericCapabilitySetPolicyV1,currentPreseasonBaseSatisfiedV1,type ProductModeledWorkLimitV1} from '../domain/program/manager_autonomous_native_checkpoint_store_v1.js';
-import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,currentEngineeringMeasureQualificationV1,type PreparedSimulatedMeasureV1,type ObservedSimulatedMeasureReceiptV1,type SimulatedMeasurePortsV1,type SimulatedMeasureConsentV1,type ModeledSowingSourceProofV1,type ModeledJointSideBandPQualificationV1,type PreparedModeledWorkPreflightV1,type ModeledMeasurePreclaimBudgetV1,validPreparedModeledWorkPreflightV1,modeledMeasurePreclaimBudgetCurrentV1} from './manager_simulated_measure_receipt_v1.js';
+import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,currentEngineeringMeasureQualificationV1,type PreparedSimulatedMeasureV1,type ObservedSimulatedMeasureReceiptV1,type SimulatedMeasurePortsV1,type SimulatedMeasureConsentV1,type ModeledSowingSourceProofV1,type ModeledJointSideBandPQualificationV1,type PreparedModeledWorkPreflightV1,type ModeledMeasurePreclaimBudgetV1,validPreparedModeledWorkPreflightV1,modeledMeasurePreclaimBudgetCurrentV1,jointPreparedSelectionBudgetV1,modeledMeasurePreclaimBudgetReasonV1} from './manager_simulated_measure_receipt_v1.js';
 import {projectCommittedHarvestDeviceRawV1,consumeCommittedSimulatedHarvestEffectV1,type SimulatedHarvestDeviceClaimV1,type SimulatedHarvestDeviceRunV1} from './manager_simulated_harvest_device_effect_v1.js';
 import {readManagerSimulatedHarvestObservationV1,type SimulatedHarvestPortsV1} from './manager_simulated_harvest_observation_v1.js';
 import {simulatedScenarioCalendarDigestV1,simulatedEnvironmentalAdmissionsV1,projectSimulatedEnvironmentalObservationsV1,type SimulatedScenarioCalendarV1} from './manager_simulated_scenario_calendar_v1.js';
@@ -681,7 +681,9 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
       const scope=plan.scope,consent:SimulatedMeasureConsentV1={scope,program_fact_id:c.scope.program_fact_id,approval_ref:c.approval_ref,grant_ref:'bounded-'+bound.candidate_id,candidate_id:bound.candidate_id,kind:bound.kind,max_quantity:bound.max_quantity,quantity_unit:bound.quantity_unit,valid_until_ms:c.valid_until_ms,...(genericSowing&&bound.kind==='SOWING'?{model_sowing_approval_ref:c.generic_sowing_approval_ref}:{}),...(bandN&&bound.kind==='BASE_FERTILIZATION'?{model_spring_band_n_approval_ref:c.generic_spring_band_n_approval_ref}:{}),...(jointLimit?{model_joint_side_band_p_approval_ref:c.generic_joint_side_band_p_approval_ref,joint_p_max_quantity:jointLimit.max_quantity,joint_p_max_cost:jointLimit.max_cost,joint_p_currency:jointLimit.currency}:{}),...(bound.engineering_source_ref?{engineering_source_ref:bound.engineering_source_ref}:{}),test_only:true,production_hold:true,physical_execution:false,action_authority:false};
       const ports:SimulatedMeasurePortsV1={...prepared.fieldWork!.ports,...(qualificationLimits.length?{readEngineeringQualifications:scopedEngineering}:{}),clock,grantCurrent:async value=>{if(!isOpen()||!await liveUnderConsent(l)||digest(value)!==digest(consent))return false;const token=await reader.getCredential();return !!token&&await reader.authority.grantCurrent(token);}};
       if(!await prepared.fieldWork!.assertSourceCurrent(checkpoint.source_event_ref))return holdPrecondition('SIMULATED_WORK_SOURCE_CHANGED');
+      const selectedStart=clock(),selectedMono=performance.now();
       const selected=await prepareManagerSimulatedMeasureV1({plan,candidate_id:bound.candidate_id,source_event_ref:checkpoint.source_event_ref,consent},ports);
+      const selectedEnd=clock(),selectedElapsed=Math.ceil(Math.max(selectedEnd-selectedStart,performance.now()-selectedMono));
       if(selected.status==='HOLD')return holdPrecondition(selected.reason);
       const work=selected.prepared;
       const sowingCurrent=()=>!genericSowing||work.kind!=='SOWING'||!!work.model_sowing_proof&&prepared.fieldWork!.assertModeledSowingProofCurrent!(work.model_sowing_proof)&&(!work.joint_side_band_p||!!prepared.fieldWork!.assertModeledJointSideBandPQualificationCurrent?.(work.joint_side_band_p.qualification));
@@ -714,10 +716,19 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
        if(!fresh.valid||!preflight.valid||!fresh.value||!validPreparedModeledWorkPreflightV1(preflight.value,work,clock()))return holdPrecondition('MODELED_SPRING_BAND_N_PREFLIGHT_SOURCE_NOT_CURRENT');
        preclaimBudget={preflight:preflight.value,observed_recheck_ms:fresh.elapsed+preflight.elapsed};
        if(!modeledMeasurePreclaimBudgetCurrentV1(work,preclaimBudget,clock()))return holdPrecondition('MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT');
+      }else if(work.joint_side_band_p){
+       // The full selected prepare immediately above pins the exact
+       // plan/source/consent/resource and native stock/price/binding.
+       // No async call or write intervenes before this branch. Retain the
+       // live source/qualification and native journal checks below, plus
+       // the full fresh exact reprepare AFTER claim. Reserve measured time.
+       if(!Number.isSafeInteger(selectedEnd)||selectedEnd<selectedStart)return holdPrecondition('MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT');
+       preclaimBudget=jointPreparedSelectionBudgetV1(work,selectedElapsed,selectedEnd)??undefined;
+       if(!preclaimBudget||!modeledMeasurePreclaimBudgetCurrentV1(work,preclaimBudget,clock()))return holdPrecondition('MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT');
       }else if(strictWork&&!await workStillCurrent())return holdPrecondition('SIMULATED_WORK_SOURCE_OR_RESOURCE_CHANGED');
       if(!await prepared.fieldWork!.assertSourceCurrent(checkpoint.source_event_ref)||!await currentEngineeringMeasureQualificationV1(work.engineering_qualification,consent,ports))return {handled:true,followup:null};
       if(!topCurrent())return holdPrecondition('MODELED_N_TOP_QUALIFICATION_NOT_CURRENT');if(!sowingCurrent()||!bandCurrent())return holdPrecondition('SIMULATED_WORK_SOURCE_CHANGED');
-      if(preclaimBudget&&!modeledMeasurePreclaimBudgetCurrentV1(work,preclaimBudget,clock()))return holdPrecondition('MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT');
+      if(preclaimBudget&&!modeledMeasurePreclaimBudgetCurrentV1(work,preclaimBudget,clock()))return holdPrecondition(modeledMeasurePreclaimBudgetReasonV1(work));
       const claim=await journal.claimWork(work,modeledTop?topCurrent:bandN&&work.kind==='BASE_FERTILIZATION'?bandCurrent:genericSowing?sowingCurrent:undefined,preclaimBudget);
       if(claim.status==='RECORDED')continue;
       if(claim.status==='NO_NEW_CLAIM')return holdPrecondition(claim.reason);

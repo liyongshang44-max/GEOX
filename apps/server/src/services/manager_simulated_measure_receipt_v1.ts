@@ -43,7 +43,16 @@ export type PreparedModeledWorkPreflightV1={
  observed_at_ms:number;valid_until_ms:number;semantics:'INDEPENDENT_TEST_ONLY_MODELED_WORK_PREFLIGHT_NOT_EXECUTION';
  test_only:true;production_hold:true;physical_execution:false;action_authority:false;content_sha256:string;
 };
-export type ModeledMeasurePreclaimBudgetV1={preflight:PreparedModeledWorkPreflightV1;observed_recheck_ms:number};
+// The paired selection is the controller's full original prepare, not an
+// independent device preflight. Reserve its observed cost for the original
+// required fresh post-claim recheck, on exactly the selected input.
+type JointPreparedSelectionV1={prepared_input_sha256:string;receipt_id:string;source_event_ref:string;resource_source_ref:string;binding_sha256:string;model_qualification_sha256:string;observed_at_ms:number;valid_until_ms:number};
+export type ModeledMeasurePreclaimBudgetV1={preflight:PreparedModeledWorkPreflightV1;observed_recheck_ms:number;joint_selection?:never}|{joint_selection:JointPreparedSelectionV1;observed_recheck_ms:number;preflight?:never};
+export function jointPreparedSelectionBudgetV1(w:PreparedSimulatedMeasureV1,observed_recheck_ms:number,now:number):ModeledMeasurePreclaimBudgetV1|null{
+ if(!w.joint_side_band_p||!w.model_sowing_proof||!validatePreparedSimulatedMeasureIntegrityV1(w)||!Number.isSafeInteger(observed_recheck_ms)||observed_recheck_ms<0||!ms(now)||now<w.prepared_at_ms)return null;
+ return {joint_selection:{prepared_input_sha256:w.input_sha256,receipt_id:w.receipt_id,source_event_ref:w.source_event_ref,resource_source_ref:w.resource_source_ref,binding_sha256:w.binding_sha256,model_qualification_sha256:w.joint_side_band_p.qualification.content_sha256,observed_at_ms:now,valid_until_ms:w.valid_until_ms},observed_recheck_ms};
+}
+export const modeledMeasurePreclaimBudgetReasonV1=(w:PreparedSimulatedMeasureV1)=>w.joint_side_band_p?'MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT' as const:'MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT' as const;
 export function validPreparedModeledWorkPreflightV1(v:PreparedModeledWorkPreflightV1|null|undefined,w:PreparedSimulatedMeasureV1,now:number):v is PreparedModeledWorkPreflightV1{
  try{
   if(!v||!w.model_spring_band_n||w.kind!=='BASE_FERTILIZATION'||w.candidate_id!=='N_BASE_REFERENCE')return false;
@@ -56,9 +65,18 @@ export function validPreparedModeledWorkPreflightV1(v:PreparedModeledWorkPreflig
 // every live grant/source check remain in force. No timing estimate grants
 // permission or proves that a later device run will be completed.
 export function modeledMeasurePreclaimBudgetCurrentV1(w:PreparedSimulatedMeasureV1,p:ModeledMeasurePreclaimBudgetV1,now:number){
- if(!validPreparedModeledWorkPreflightV1(p?.preflight,w,now)||!Number.isSafeInteger(p.observed_recheck_ms)||p.observed_recheck_ms<0)return false;
- const budget=w.model_spring_band_n!.minimum_execution_budget_ms+p.observed_recheck_ms;
- return Number.isSafeInteger(budget)&&Number.isSafeInteger(now+budget)&&now+budget<Math.min(w.valid_until_ms,p.preflight.valid_until_ms);
+ if(!p||!ms(now)||!Number.isSafeInteger(p.observed_recheck_ms)||p.observed_recheck_ms<0)return false;
+ let minimum:number,until:number;
+ if(p.joint_selection){
+  const v=p.joint_selection,q=w.joint_side_band_p?.qualification,m=w.model_sowing_proof;
+  if(p.preflight||!q||!m||w.kind!=='SOWING'||v.prepared_input_sha256!==w.input_sha256||v.receipt_id!==w.receipt_id||v.source_event_ref!==w.source_event_ref||v.resource_source_ref!==w.resource_source_ref||v.binding_sha256!==w.binding_sha256||v.model_qualification_sha256!==q.content_sha256||!ms(v.observed_at_ms)||v.observed_at_ms<w.prepared_at_ms||v.observed_at_ms>now||v.valid_until_ms!==w.valid_until_ms)return false;
+  minimum=Math.max(q.minimum_joint_execution_budget_ms,m.minimum_execution_budget_ms);until=v.valid_until_ms;
+ }else{
+  if(!validPreparedModeledWorkPreflightV1(p.preflight,w,now))return false;
+  minimum=w.model_spring_band_n!.minimum_execution_budget_ms;until=p.preflight.valid_until_ms;
+ }
+ const budget=minimum+p.observed_recheck_ms;
+ return Number.isSafeInteger(budget)&&Number.isSafeInteger(now+budget)&&now+budget<Math.min(w.valid_until_ms,until);
 }
 
 export type ObservedSimulatedMeasureReceiptV1={receipt_id:string;input_sha256:string;prepared:PreparedSimulatedMeasureV1;simulated_observed_quantity:number;quantity_unit:Unit;simulated_observed_at_ms:number;simulated_receipt_refs:string[];model_sowing_run?:ModeledSowingRunProofV1;model_spring_band_n_run?:ModeledSpringBandNRunProofV1;joint_side_band_p?:ObservedJointSideBandPV1;modeled_cost:number;currency:'CNY'|'EUR';actual_cost:null;actual_consumption:false;native_receipt:false;formal_eligible:false;test_only:true;production_hold:true;physical_execution:false;action_authority:false};
@@ -195,7 +213,8 @@ export async function prepareManagerSimulatedMeasureV1(input:SimulatedMeasurePre
  const shared=r.rows.filter(x=>x.resource_ref===b.resource_ref&&!(modeledTop&&(x.candidate_id==='N_TOP_REFERENCE'||plan.settled_candidate_ids?.includes(x.candidate_id))));
  if(shared.some(x=>x.quantity_unit!==rr.quantity_unit||x.available_quantity!==rr.available_quantity)||shared.reduce((sum,x)=>{const p=plan.lines.find(l=>l.candidate_id===x.candidate_id);return sum+(p&&nonnegative(p.required_quantity)?p.required_quantity:Infinity);},0)>rr.available_quantity)return stop('SIMULATED_SHARED_RESOURCE_CONFLICT');
  const bt=await boundTime(ports.db,b,now);if(bt===null)return stop('DEVICE_FIELD_BINDING_MISSING');
- const [cap,price]=await Promise.all([raw(ports.db,b,b.capability_metric,'bool',now,bt),raw(ports.db,b,b.price_metric,b.currency+'/'+(k==='SOWING'?'seed':'kg'),now,bt)]);
+ const [cap,price,seedStock]=await Promise.all([raw(ports.db,b,b.capability_metric,'bool',now,bt),raw(ports.db,b,b.price_metric,b.currency+'/'+(k==='SOWING'?'seed':'kg'),now,bt),c.model_joint_side_band_p_approval_ref?raw(ports.db,b,'stock_quantity','seed',now,bt):null]);
+ if(c.model_joint_side_band_p_approval_ref&&(!seedStock||seedStock.value!==rr.available_quantity))return stop('CURRENT_SIMULATED_RESOURCE_NOT_ESTABLISHED');
  if(!cap||!(cap.value===true||cap.value===1)||!price||!nonnegative(price.value))return stop('SIMULATED_DEVICE_OR_PRICE_EVIDENCE_MISSING');
  const cost=Math.round(q*price.value*100)/100;
  let until=Math.min(c.valid_until_ms,r.valid_until_ms,cap.valid_until_ms,price.valid_until_ms,w.end_ms,eq?.valid_until_ms??Infinity);
@@ -217,7 +236,11 @@ export async function prepareManagerSimulatedMeasureV1(input:SimulatedMeasurePre
    if(!c.model_joint_side_band_p_approval_ref||coupled&&j?.minimum_joint_execution_budget_ms!==coupled.minimum_joint_execution_budget_ms||!validJointPInPlanV1(j,plan,source_event_ref,ports.clock())||j.model_joint_side_band_p_approval_ref!==c.model_joint_side_band_p_approval_ref||j.approval_ref!==c.approval_ref||j.seed_device_id!==b.device_id||j.seed_device_bound_at_ms!==bt||j.p_quantity>c.joint_p_max_quantity!||!bind||bind.kind!=='BASE_FERTILIZATION'||bind.resource_ref!==j.p_resource_ref||bind.device_id!==j.p_device_id||bind.currency!==c.joint_p_currency||bind.source!=='device_simulator_v1'||b.source!=='device_simulator_v1'||bind.receipt_token_metric!=='receipt_token'||bind.receipt_quantity_metric!=='receipt_quantity'||b.receipt_token_metric!=='receipt_token'||b.receipt_quantity_metric!=='receipt_quantity'||!await retainedJointSideBandPProofV1(ports.db,j))return stop('MODELED_JOINT_SIDE_BAND_P_SOURCE_NOT_CURRENT');
    const stocks=r.rows.filter(x=>x.candidate_id==='P_BASE_REFERENCE'),pr=stocks[0];if(stocks.length!==1||pr.resource_ref!==j.p_resource_ref||pr.quantity_unit!=='KG_PRODUCT'||!nonnegative(pr.available_quantity)||pr.available_quantity<j.p_quantity||!ms(pr.duration_ms)||pr.duration_ms<j.minimum_joint_execution_budget_ms||!pr.windows.some(x=>x.start_ms<=now&&x.end_ms>=w.end_ms)||r.rows.some(x=>x.candidate_id!=='P_BASE_REFERENCE'&&x.resource_ref===pr.resource_ref))return stop('MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');
    const pb=await boundTime(ports.db,bind,now);if(pb!==j.p_device_bound_at_ms)return stop('MODELED_JOINT_SIDE_BAND_P_BINDING_CHANGED');
-   const pcap=await raw(ports.db,bind,bind.capability_metric,'bool',now,pb),pprice=await raw(ports.db,bind,bind.price_metric,bind.currency+'/kg',now,pb);if(!pcap||!(pcap.value===true||pcap.value===1)||!pprice||!nonnegative(pprice.value))return stop('MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');
+   const [pcap,pprice,pstock]=await Promise.all([raw(ports.db,bind,bind.capability_metric,'bool',now,pb),raw(ports.db,bind,bind.price_metric,bind.currency+'/kg',now,pb),raw(ports.db,bind,'stock_quantity','kg',now,pb)]);if(!pcap||!(pcap.value===true||pcap.value===1)||!pprice||!nonnegative(pprice.value)||!pstock||pstock.value!==pr.available_quantity)return stop('MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');
+   // Fence direct native identity and stock/ready/price after slower source
+   // reads inside this one full selection. No cross-call resource cache.
+   const checkNow=ports.clock(),[seedBound,pBound,seedFinal,seedCapFinal,seedPriceFinal,pStockFinal,pCapFinal,pPriceFinal]=await Promise.all([boundTime(ports.db,b,checkNow),boundTime(ports.db,bind,checkNow),raw(ports.db,b,'stock_quantity','seed',checkNow,bt),raw(ports.db,b,b.capability_metric,'bool',checkNow,bt),raw(ports.db,b,b.price_metric,b.currency+'/seed',checkNow,bt),raw(ports.db,bind,'stock_quantity','kg',checkNow,pb),raw(ports.db,bind,bind.capability_metric,'bool',checkNow,pb),raw(ports.db,bind,bind.price_metric,bind.currency+'/kg',checkNow,pb)]);
+   if(seedBound!==bt||pBound!==pb||!seedStock||digest([seedFinal,seedCapFinal,seedPriceFinal,pStockFinal,pCapFinal,pPriceFinal])!==digest([seedStock,cap,price,pstock,pcap,pprice])||!await ports.grantCurrent(c))return stop('MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');
    const pCost=Math.round(j.p_quantity*pprice.value*100)/100;if(!nonnegative(pCost)||pCost>c.joint_p_max_cost!)return stop('MODELED_JOINT_SIDE_BAND_P_COST_LIMIT_REACHED');until=Math.min(until,j.valid_until_ms,pcap.valid_until_ms,pprice.valid_until_ms);joint_side_band_p={qualification:structuredClone(j),binding_sha256:digest(bind),capability_fact_ref:pcap.ref,price_fact_ref:pprice.ref,unit_price:pprice.value,currency:bind.currency,modeled_cost:pCost,actual_cost:null};
   }
   until=Math.min(until,proof.valid_until_ms);if(ports.clock()+proof.minimum_execution_budget_ms>=until||!await ports.grantCurrent(c))return stop('MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT');

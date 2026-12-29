@@ -20,7 +20,7 @@ import {validAutonomousClosedHourCycleProofV1,nextAutonomousClosedHourCycleV1,ne
 import {validAutonomousEnvironmentReferenceV1,unavailableAutonomousEnvironmentV1,type AutonomousEnvironmentReferenceV1,type AutonomousReferenceCheckpointV1 as Checkpoint} from '../../services/manager_autonomous_reference_loop_v1.js';
 import {nativeAutonomousDispatchAdmissionV1} from '../../services/manager_autonomous_native_dispatch_v1.js';
 import type {PreparedSimulatedMeasureV1,ObservedSimulatedMeasureReceiptV1,ModeledMeasurePreclaimBudgetV1} from '../../services/manager_simulated_measure_receipt_v1.js';
-import {modeledMeasurePreclaimBudgetCurrentV1,validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1,validModeledSowingSourceProofV1,retainedModeledSowingProofV1,retainedModeledSpringBandNProofV1,validJointPInPlanV1,retainedJointSideBandPProofV1,retainedJointPRunPlacementV1,retainedJointReceiptPairsV1} from '../../services/manager_simulated_measure_receipt_v1.js';
+import {modeledMeasurePreclaimBudgetCurrentV1,modeledMeasurePreclaimBudgetReasonV1,validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1,validModeledSowingSourceProofV1,retainedModeledSowingProofV1,retainedModeledSpringBandNProofV1,validJointPInPlanV1,retainedJointSideBandPProofV1,retainedJointPRunPlacementV1,retainedJointReceiptPairsV1} from '../../services/manager_simulated_measure_receipt_v1.js';
 import {type projectManitobaSimulatedHarvestWindowV1} from '../../services/manager_simulated_manitoba_harvest_window_v1.js';
 import {prepareSimulatedHarvestDeviceEffectV1,validateSimulatedHarvestDeviceEffectV1,type SimulatedHarvestDeviceStateV1,type SimulatedHarvestDeviceClaimV1,type SimulatedHarvestDeviceRunV1,type SimulatedHarvestDeviceEffectV1} from '../../services/manager_simulated_harvest_device_effect_v1.js';
 type HarvestModelWindow=Extract<ReturnType<typeof projectManitobaSimulatedHarvestWindowV1>,{status:'TEST_ONLY_CONDITIONAL_HARVEST_WINDOW'}>;
@@ -1129,14 +1129,14 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     const modelBudget=prepared.model_sowing_proof?.minimum_execution_budget_ms??prepared.model_spring_band_n?.minimum_execution_budget_ms;
     if(isSow||isBand){
      if(!sourceCurrent?.()||config.clock()+modelBudget!>=prepared.valid_until_ms)return {status:'UNKNOWN' as const};
-     if(preclaimBudget&&!modeledMeasurePreclaimBudgetCurrentV1(prepared,preclaimBudget,config.clock()))return {status:'NO_NEW_CLAIM' as const,reason:'MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT' as const};
+     if(preclaimBudget&&!modeledMeasurePreclaimBudgetCurrentV1(prepared,preclaimBudget,config.clock()))return {status:'NO_NEW_CLAIM' as const,reason:modeledMeasurePreclaimBudgetReasonV1(prepared)};
      await c.query('SAVEPOINT modeled_sowing_claim_budget');
     }
     await append(c,{kind:'WORK_CLAIM',prepared});
     if(isSow||isBand){
      const sourceLive=!!sourceCurrent?.()&&grant()&&config.clock()+modelBudget!<prepared.valid_until_ms;
      const budgetLive=!preclaimBudget||modeledMeasurePreclaimBudgetCurrentV1(prepared,preclaimBudget,config.clock());
-     if(!sourceLive||!budgetLive){await c.query('ROLLBACK TO SAVEPOINT modeled_sowing_claim_budget');await c.query('RELEASE SAVEPOINT modeled_sowing_claim_budget');return sourceLive?{status:'NO_NEW_CLAIM' as const,reason:'MODELED_SPRING_BAND_N_PREFLIGHT_BUDGET_NOT_CURRENT' as const}:{status:'UNKNOWN' as const};}
+     if(!sourceLive||!budgetLive){await c.query('ROLLBACK TO SAVEPOINT modeled_sowing_claim_budget');await c.query('RELEASE SAVEPOINT modeled_sowing_claim_budget');return sourceLive?{status:'NO_NEW_CLAIM' as const,reason:modeledMeasurePreclaimBudgetReasonV1(prepared)}:{status:'UNKNOWN' as const};}
      await c.query('RELEASE SAVEPOINT modeled_sowing_claim_budget');
     }
     if(isTop)need(sourceCurrent?.()&&config.clock()<prepared.valid_until_ms,'PRODUCT_N_TOP_MODELED_WINDOW_EXPIRED');return {status:'CLAIMED' as const};
