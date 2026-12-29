@@ -17,7 +17,7 @@ const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v
 const lineKey=(l:{source_ref:string;line_ref:string})=>JSON.stringify([l.source_ref,l.line_ref]);
 export type ModeledSeasonOperatingVoucherV1={
  scope:Scope;actor_id:string;consent_ref:string;world_ref:string;approval_ref:string;model_completion_sha256:string;
- source_original_sha256:string;source_admission_sha256:string;observed_at_ms:number;valid_until_ms:number;records:RecordedOperationsV1;
+ source_original_sha256:string;source_admission_sha256:string;buyer_source_document_sha256?:string;observed_at_ms:number;valid_until_ms:number;records:RecordedOperationsV1;
  sale_allocations:readonly {source_ref:string;line_ref:string;batch_ref:string;quantity_kg:number}[];
  semantics:'INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL';test_only:true;physical_execution:false;action_authority:false;
  content_sha256:string;
@@ -49,7 +49,7 @@ export async function readModeledSeasonOperatingReferenceV1(tx:Pick<PoolClient,'
   if(!v||!id(v.fact_id)||!await ports.assertCurrent(tx,v.fact_id,v.evidence)||!grantCurrent())return null;
   const x=v.evidence,{content_sha256,...body}=x,parsed=recordedOperations.safeParse(x.records),now=clock();
   if(!hash(content_sha256)||digest(body)!==content_sha256||!x.scope||!keys.every(k=>x.scope[k]===completion.scope[k])||x.actor_id!==completion.actor_id||x.consent_ref!==completion.consent_ref||x.world_ref!==completion.world_ref||
-   !id(x.approval_ref)||[completion.approval_ref,completion.consent_ref].includes(x.approval_ref)||x.model_completion_sha256!==completion.content_sha256||!hash(x.source_original_sha256)||!hash(x.source_admission_sha256)||x.semantics!=='INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL'||x.test_only!==true||x.physical_execution!==false||x.action_authority!==false||
+   !id(x.approval_ref)||[completion.approval_ref,completion.consent_ref].includes(x.approval_ref)||x.model_completion_sha256!==completion.content_sha256||!hash(x.source_original_sha256)||!hash(x.source_admission_sha256)||x.buyer_source_document_sha256!==undefined&&!hash(x.buyer_source_document_sha256)||x.semantics!=='INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL'||x.test_only!==true||x.physical_execution!==false||x.action_authority!==false||
    !uint(x.observed_at_ms)||!uint(x.valid_until_ms)||x.observed_at_ms<completion.observed_at_ms||x.observed_at_ms>now||now>=x.valid_until_ms||x.valid_until_ms>completion.valid_until_ms||!parsed.success||
    parsed.data.program_id!==completion.scope.program_id||parsed.data.program_fact_id!==completion.scope.program_fact_id||!Array.isArray(x.sale_allocations))return null;
   // Require exactly one independently retained financial voucher for this

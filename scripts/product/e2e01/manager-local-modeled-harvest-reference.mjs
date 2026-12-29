@@ -508,6 +508,53 @@ const sourceRefValid=r=>exact(r,['source_ref','source_sha256'])&&id(r.source_ref
 // Owner source admission and original bytes are separate from the ordinary
 // generic harvest consent. Strict shape prevents a target/yield/receipt or a
 // manager's field notes being smuggled in as source data.
+// Shared exact source-line schema; financial values are independently
+// supplied originals, never derived from yield or requested transfers.
+function validIndependentOperatingDocuments(docs,start,end){
+ return exact(docs,['semantics','costs','sales'])&&docs.semantics==='INDEPENDENT_EXTERNAL_MODELED_VOUCHER_DOCUMENTS_NOT_ACTUAL'&&Array.isArray(docs.costs)&&docs.costs.length>0&&docs.costs.length<=20&&Array.isArray(docs.sales)&&docs.sales.length>0&&docs.sales.length<=16&&docs.costs.every(l=>l.kind==='COST')&&docs.sales.every(l=>l.kind==='SALE'&&l.unit==='kg'&&whole(l.quantity)&&l.quantity>0)&&(!start||!end||[...docs.costs,...docs.sales].every(l=>l.occurred_on>=start&&l.occurred_on<=end))&&recordedOperations.safeParse({program_id:'SCOPE_NOT_YET_BOUND',program_fact_id:'SCOPE_NOT_YET_BOUND',lines:[...docs.costs,...docs.sales]}).success;
+}
+const operatingDay=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&iso(Date.parse(x)).slice(0,10)===x;
+function validIndependentBuyerContract(x){
+ return exact(x,['semantics','buyer_source_ref','price_minor_per_kg','currency','sale_start_day','sale_end_day','costs'])&&x.semantics==='INDEPENDENT_PREAPPROVED_MODELED_BUYER_CONTRACT_NOT_ACTUAL'&&id(x.buyer_source_ref)&&whole(x.price_minor_per_kg)&&x.price_minor_per_kg>0&&['USD','GBP','CNY','EUR'].includes(x.currency)&&operatingDay(x.sale_start_day)&&operatingDay(x.sale_end_day)&&x.sale_start_day<=x.sale_end_day&&Array.isArray(x.costs)&&x.costs.length>0&&x.costs.length<=20&&x.costs.every(v=>v?.kind==='COST'&&v.currency===x.currency&&operatingDay(v.occurred_on)&&v.occurred_on<=x.sale_end_day)&&recordedOperations.safeParse({program_id:'SCOPE_NOT_YET_BOUND',program_fact_id:'SCOPE_NOT_YET_BOUND',lines:x.costs}).success;
+}
+// Independent modeled buyer: prices come from the immutable authorized source
+// contract; quantities from the actual independent storage instrument. No
+// product plan, requested transfer, predicted yield or product receipt input.
+export function sealIndependentABuyerStorageContractV1(body){
+ return signed({...body,...sourceFlags,mode:'TEST_ONLY',schema:'geox.independent-A-model-buyer-contract.v1',status:'ACTIVE'});
+}
+export async function readIndependentABuyerStorageDocumentsV1({db,readContract,expected_contract_sha256,assertContractCurrent,readCurrentEndpoint,clock=Date.now}={}){
+ try{
+  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!db||![readContract,assertContractCurrent,readCurrentEndpoint].every(f=>typeof f==='function')||!isHash(expected_contract_sha256))return null;
+  const c=readContract(),now=clock(),current=()=>{const x=readContract();return signOk(x)&&x.content_sha256===expected_contract_sha256&&isDeepStrictEqual(x,c)&&assertContractCurrent(x)===true&&clock()<x.valid_until_ms;};
+  if(!exact(c,['scope','actor_id','consent_ref','world_ref','approval_ref','route_approval_ref','endpoint_approval_ref','storage_device_id','buyer_source_ref','source_original_sha256','approved_at_ms','valid_until_ms','logical_day','price_minor_per_kg','currency','costs',...Object.keys(sourceFlags),'mode','schema','status','content_sha256'])||!signOk(c)||c.content_sha256!==expected_contract_sha256||!Object.entries(sourceFlags).every(([k,v])=>c[k]===v)||c.mode!=='TEST_ONLY'||c.schema!=='geox.independent-A-model-buyer-contract.v1'||c.status!=='ACTIVE'||!same(c.scope,c.scope,keys)||
+     ![c.actor_id,c.consent_ref,c.world_ref,c.approval_ref,c.route_approval_ref,c.endpoint_approval_ref,c.storage_device_id,c.buyer_source_ref].every(id)||new Set([c.consent_ref,c.world_ref,c.approval_ref,c.route_approval_ref,c.endpoint_approval_ref,c.storage_device_id,c.buyer_source_ref]).size!==7||!isHash(c.source_original_sha256)||
+     !whole(c.approved_at_ms)||c.approved_at_ms>now||!whole(c.valid_until_ms)||now>=c.valid_until_ms||!operatingDay(c.logical_day)||!whole(c.price_minor_per_kg)||c.price_minor_per_kg===0||!['USD','GBP','CNY','EUR'].includes(c.currency)||!Array.isArray(c.costs)||!c.costs.length||c.costs.length>20||c.costs.some(v=>v?.kind!=='COST'||v.currency!==c.currency||!whole(v.amount_minor)||!operatingDay(v.occurred_on)||v.occurred_on>c.logical_day||![v.source_ref,v.line_ref].every(id))||!current())return null;
+  const endpoint=await readCurrentEndpoint(),e=endpoint?.evidence;
+  if(!id(endpoint?.fact_id)||!signOk(e)||!Object.entries(mflags).every(([k,v])=>e[k]===v)||!same(e.scope,c.scope,keys)||e.actor_id!==c.actor_id||e.consent_ref!==c.consent_ref||e.world_ref!==c.world_ref||e.approval_ref!==c.endpoint_approval_ref||e.source_original_sha256!==c.source_original_sha256||e.remaining_standing_wet_kg!==0||e.crop_presence!=='NO_ACTIVE_MODELED_GRAIN_CROP_REMAINS'||!whole(e.observed_at_ms)||e.observed_at_ms>now||!whole(e.valid_until_ms)||now>=e.valid_until_ms||!Array.isArray(e.route_source_refs)||e.route_source_refs.length<3||e.route_source_refs.length>48||e.route_source_refs.length%3||new Set(e.route_source_refs).size!==e.route_source_refs.length||!current())return null;
+  const rows=(await db.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=ANY($1::text[])',[e.route_source_refs])).rows;
+  if(rows.length!==e.route_source_refs.length||new Set(rows.map(r=>r.fact_id)).size!==rows.length)return null;
+  const stored=[];
+  // The validated endpoint is the independent coverage boundary. Check each
+  // exact source original again; sale quantity comes solely from the final
+  // storage instrument, never a harvest result or an expected batch size.
+  for(let i=0;i<e.route_source_refs.length;i+=3){
+   let prior=null,batch=null;
+   for(const [j,kind] of ['TRANSPORT_RECEIVED','DRYING_FINISHED','STORAGE_RECEIVED'].entries()){
+    const ref=e.route_source_refs[i+j],row=rows.find(r=>r.fact_id===ref),p=row?.record_json?.payload;
+    if(!row||row.source!=='test-only/independent-harvest-route-observation/v1'||row.record_json.type!=='modeled_harvest_route_observation_v1'||!signOk(p)||!Object.entries(mflags).every(([k,v])=>p[k]===v)||!same(p.scope,c.scope,keys)||p.consent_ref!==c.consent_ref||p.approval_ref!==c.route_approval_ref||p.world_ref!==c.world_ref||p.source_original_sha256!==c.source_original_sha256||p.kind!==kind||!id(p.batch_ref)||j>0&&p.batch_ref!==batch||ref!=='modeled-harvest-route-'+digest([p.scope,p.consent_ref,p.world_ref,p.batch_ref,p.kind])||p.previous_stage_ref!==(prior?.fact_id??null)||p.previous_stage_sha256!==(prior?.payload.content_sha256??null)||!whole(p.device_started_at_ms)||!whole(p.observed_at_ms)||!whole(p.minimum_device_duration_ms)||p.minimum_device_duration_ms<=0||p.observed_at_ms<p.device_started_at_ms+p.minimum_device_duration_ms||p.observed_at_ms>now||p.observed_at_ms>=Math.min(c.valid_until_ms,e.valid_until_ms)||new Date(row.occurred_at).getTime()!==p.observed_at_ms||p.quantity_unit!=='kg'||!whole(p.mass_kg)||p.mass_kg===0||j>0&&p.device_started_at_ms<prior.payload.observed_at_ms)return null;
+    batch=p.batch_ref;prior={fact_id:ref,payload:p};
+    if(j===2){if(p.device_id!==c.storage_device_id||p.input_mass_kg!==p.mass_kg||p.after_state?.stored_dry_kg!==p.mass_kg||p.after_state?.reservation_wet_kg!==0||stored.some(x=>x.batch_ref===batch))return null;stored.push({batch_ref:batch,quantity:p.mass_kg,stored_at_ms:p.observed_at_ms,fact_id:ref,content_sha256:p.content_sha256});}
+   }
+  }
+  stored.sort((a,b)=>a.stored_at_ms-b.stored_at_ms);
+  if(stored.some((x,i)=>i>0&&x.stored_at_ms<=stored[i-1].stored_at_ms||!Number.isSafeInteger(x.quantity*c.price_minor_per_kg))||!current()||digest(await readCurrentEndpoint())!==digest(endpoint)||!current())return null;
+  const sales=stored.map((x,i)=>({kind:'SALE',source_ref:c.buyer_source_ref,line_ref:String(i+1),item:'independent modeled dry grain',occurred_on:c.logical_day,quantity:x.quantity,unit:'kg',amount_minor:x.quantity*c.price_minor_per_kg,currency:c.currency}));
+  if(!recordedOperations.safeParse({program_id:c.scope.program_id,program_fact_id:c.scope.program_fact_id,lines:[...c.costs,...sales]}).success)return null;
+  return signed({...sourceFlags,semantics:'INDEPENDENT_MODEL_BUYER_STORAGE_DOCUMENT_NOT_ACTUAL',scope:c.scope,actor_id:c.actor_id,consent_ref:c.consent_ref,world_ref:c.world_ref,approval_ref:c.approval_ref,contract_sha256:expected_contract_sha256,endpoint_fact_id:endpoint.fact_id,endpoint_sha256:e.content_sha256,storage_source_refs:stored.map(({fact_id,content_sha256})=>({fact_id,content_sha256})),valid_until_ms:Math.min(c.valid_until_ms,e.valid_until_ms),operating_documents:{semantics:'INDEPENDENT_EXTERNAL_MODELED_VOUCHER_DOCUMENTS_NOT_ACTUAL',costs:structuredClone(c.costs),sales}});
+ }catch{return null;}
+}
+
 export function readRegisteredBModelSourceV1({readIndependentSourceAdmission,readSourceOriginal,owner,policy,clock=Date.now}){
  try{
   const a=structuredClone(readIndependentSourceAdmission()),now=clock(),r=a?.harvest_review_devices,refs=a?.source_approvals;
@@ -528,10 +575,7 @@ export function readRegisteredBModelSourceV1({readIndependentSourceAdmission,rea
   if(route){const d=m.route_model;
    if(!exact(d,['semantics','durations_ms','target_moisture_pct'])||d.semantics!=='INDEPENDENT_VIRTUAL_REMAINING_HARVEST_ROUTE_MODEL_TEST_ONLY'||!exact(d.durations_ms,['TRANSPORT_RECEIVED','DRYING_FINISHED','STORAGE_RECEIVED'])||!Object.values(d.durations_ms).every(v=>whole(v)&&v>=100&&v<=300000)||!Number.isFinite(d.target_moisture_pct)||d.target_moisture_pct<0||d.target_moisture_pct>15||d.target_moisture_pct!==m.raw_role_values.drying[2]||s.transport_loaded_kg!==0||s.downstream_reserved_kg!==0)return null;
   }
-  if(operating){
-   const docs=m.operating_documents;
-   if(!exact(docs,['semantics','costs','sales'])||docs.semantics!=='INDEPENDENT_EXTERNAL_MODELED_VOUCHER_DOCUMENTS_NOT_ACTUAL'||!Array.isArray(docs.costs)||!docs.costs.length||docs.costs.length>20||!Array.isArray(docs.sales)||!docs.sales.length||docs.sales.length>16||![...docs.costs,...docs.sales].every(l=>l.occurred_on>=m.season_start&&l.occurred_on<=day)||docs.costs.some(l=>l.kind!=='COST')||docs.sales.some(l=>l.kind!=='SALE'||l.unit!=='kg'||!whole(l.quantity)||l.quantity<=0)||!recordedOperations.safeParse({program_id:'SCOPE_NOT_YET_BOUND',program_fact_id:'SCOPE_NOT_YET_BOUND',lines:[...docs.costs,...docs.sales]}).success)return null;
-  }
+  if(operating&&!validIndependentOperatingDocuments(m.operating_documents,m.season_start,day))return null;
   return {a,m,source_sha256:a.model_original.source_sha256.slice(7),admission_sha256:digest(a)};
  }catch{return null;}
 }
@@ -634,7 +678,7 @@ export function createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consen
     return {...mixed,scope:consent.scope,actor_id,consent_ref:consent.approval_ref,world_ref:m.world_ref,approval_ref:a.source_approvals.route,checkpoint_revision:cp.revision,plan_semantic_sha256:cp.plan_review.semantic_sha256,science_sha256:cp.plan_review.source_science_sha256,resource_source_ref:cp.plan_review.resource_source_ref,last_harvest_state_sha256:x.last_harvest_state_sha256,remaining_work_status:'NO_REMAINING_SUPPORTED_WORK_IN_COMPLETE_MODEL_SCOPE',valid_until_ms:Math.min(until,rr.valid_until_ms),semantics:'INDEPENDENT_MODELED_SEASON_COMPLETION_EVIDENCE_NOT_ACTUAL',test_only:true,physical_execution:false,action_authority:false,batches:rr.batches};
    }
    const completionSource='test-only/independent-season-completion/v1',completionId=body=>'modeled-season-completion-'+digest([consent.scope,consent.approval_ref,body.checkpoint_revision,body.plan_semantic_sha256,body.last_harvest_state_sha256]);
-   async function readCompletion(db){try{const body=await completionBody(db);if(!body)return null;const id=completionId(body),rows=(await db.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[id])).rows,rr=rows[0],p=rr?.record_json?.payload,{content_sha256,observed_at_ms,...f}=p??{};if(rows.length!==1||rr.source!==completionSource||rr.record_json.type!=='modeled_season_completion_evidence_v1'||!signOk(p)||digest(f)!==digest(body)||!whole(observed_at_ms)||observed_at_ms>clock()||clock()>=body.valid_until_ms||new Date(rr.occurred_at).getTime()!==observed_at_ms||!live())return null;return {fact_id:id,evidence:p};}catch{return null;}}
+   async function readCompletion(db){try{const body=await completionBody(db);if(!body)return null;const id=completionId(body),rows=(await db.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[id])).rows,rr=rows[0],p=rr?.record_json?.payload,{content_sha256,observed_at_ms,...f}=p??{};if(rows.length!==1||rr.source!==completionSource||rr.record_json.type!=='modeled_season_completion_evidence_v1'||!signOk(p)||digest(f)!==digest(body)||!whole(observed_at_ms)||observed_at_ms>clock()||clock()>=body.valid_until_ms||new Date(rr.occurred_at).getTime()!==observed_at_ms||!live())return null;const buyerVoucher=m.operating_contract?await readOperatingForCompletion(db,p):null;if(m.operating_contract&&!buyerVoucher)return null;return {fact_id:id,evidence:p,...(buyerVoucher?{buyerVoucher}:{})};}catch{return null;}}
    // Opt-in, independently authorized TEST_ONLY external buyer/dryer
    // documents. Do not calculate a sale price or quantity from a plan target
    // or the harvest authorization. Read after the exact independent storage
@@ -642,14 +686,37 @@ export function createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consen
    // custody. No financial action or actual ledger/close write.
    const voucherSource='test-only/independent-season-operating-voucher/v1',voucherType='modeled_season_operating_voucher_v1';
    const voucherId=e=>'modeled-operating-voucher-'+digest([consent.scope,consent.approval_ref,e.content_sha256]);
-   function operatingBody(e){
-    if(!m.operating_documents||!a.source_approvals.operating||!live()||clock()>=e.valid_until_ms)return null;
-    const docs=m.operating_documents,batches=[...e.batches].sort((x,y)=>x.stored_at_ms-y.stored_at_ms);
+   async function operatingBody(e,db){
+    if(!(m.operating_documents||m.operating_contract)||!a.source_approvals.operating||!live()||clock()>=e.valid_until_ms)return null;
+    let docs=m.operating_documents,buyer_source_document_sha256;
+    const batches=[...e.batches].sort((x,y)=>x.stored_at_ms-y.stored_at_ms);
+    if(origin==='A'){
+     // Current independent A logical day, not wall UTC or a plan estimate.
+     const p=readPrepared(),day=p?.history?.admissions?.at(-1)?.modeled_day,start=consent.scenario_calendar?.start_day??p?.calendar?.start_day;
+     if(!start||!day)return null;
+     if(m.operating_contract){
+      const c=m.operating_contract;
+      if(!validIndependentBuyerContract(c)||day<c.sale_start_day||day>c.sale_end_day)return null;
+      // Derive the scoped view of the already approved, pinned original
+      // contract. The observed logical date comes from the independent device
+      // source. live() independently rechecks owner/consent and original.
+      const contract=sealIndependentABuyerStorageContractV1({scope:consent.scope,actor_id,consent_ref:consent.approval_ref,world_ref:m.world_ref,approval_ref:a.source_approvals.operating,route_approval_ref:a.source_approvals.route,endpoint_approval_ref:a.completion_scope_approval_ref,storage_device_id:devices.storage,buyer_source_ref:c.buyer_source_ref,source_original_sha256:r.source_sha256,approved_at_ms:a.approved_at_ms,valid_until_ms:until,logical_day:day,price_minor_per_kg:c.price_minor_per_kg,currency:c.currency,costs:c.costs});
+      const buyer=await readIndependentABuyerStorageDocumentsV1({db,readContract:()=>contract,expected_contract_sha256:contract.content_sha256,assertContractCurrent:()=>live(),readCurrentEndpoint:()=>readEndpoint(db),clock});
+      if(!buyer||!signOk(buyer)||buyer.storage_source_refs.length!==batches.length||batches.some((b,i)=>buyer.storage_source_refs[i].fact_id!==b.route_source_refs[2]))return null;
+      docs=buyer.operating_documents;buyer_source_document_sha256=buyer.content_sha256;
+     }
+     if(!validIndependentOperatingDocuments(docs,start,day))return null;
+    }
     if(docs.sales.length!==batches.length||batches.some((b,i)=>b.dry_mass_kg!==docs.sales[i].quantity||i>0&&b.stored_at_ms<=batches[i-1].stored_at_ms))return null;
-    return {scope:consent.scope,actor_id,consent_ref:consent.approval_ref,world_ref:m.world_ref,approval_ref:a.source_approvals.operating,model_completion_sha256:e.content_sha256,source_original_sha256:r.source_sha256,source_admission_sha256:r.admission_sha256,valid_until_ms:e.valid_until_ms,records:{program_id:consent.scope.program_id,program_fact_id:consent.scope.program_fact_id,lines:[...docs.costs,...docs.sales]},sale_allocations:docs.sales.map((v,i)=>({source_ref:v.source_ref,line_ref:v.line_ref,batch_ref:batches[i].batch_ref,quantity_kg:v.quantity})),semantics:'INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL',test_only:true,physical_execution:false,action_authority:false};
+    return {scope:consent.scope,actor_id,consent_ref:consent.approval_ref,world_ref:m.world_ref,approval_ref:a.source_approvals.operating,model_completion_sha256:e.content_sha256,source_original_sha256:r.source_sha256,source_admission_sha256:r.admission_sha256,...(buyer_source_document_sha256?{buyer_source_document_sha256}:{}),valid_until_ms:e.valid_until_ms,records:{program_id:consent.scope.program_id,program_fact_id:consent.scope.program_fact_id,lines:[...docs.costs,...docs.sales]},sale_allocations:docs.sales.map((v,i)=>({source_ref:v.source_ref,line_ref:v.line_ref,batch_ref:batches[i].batch_ref,quantity_kg:v.quantity})),semantics:'INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL',test_only:true,physical_execution:false,action_authority:false};
    }
-   const operatingVoucher=!!m.operating_documents&&a.source_approvals.operating?{
-    readCurrent:async(db,sc,ref,completionHash)=>{try{if(!same(sc,consent.scope)||ref!==consent.approval_ref||!live())return null;const completed=await readCompletion(db);if(!completed||completed.evidence.content_sha256!==completionHash)return null;const e=completed.evidence,id=voucherId(e),body=operatingBody(e);if(!body)return null;const rows=(await db.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[id])).rows,rr=rows[0],p=rr?.record_json?.payload,{content_sha256,observed_at_ms,...f}=p??{};return rows.length===1&&rr.source===voucherSource&&rr.record_json.type===voucherType&&signOk(p)&&digest(f)===digest(body)&&whole(observed_at_ms)&&observed_at_ms>=e.observed_at_ms&&observed_at_ms<=clock()&&new Date(rr.occurred_at).getTime()===observed_at_ms&&live()?{fact_id:id,evidence:p}:null;}catch{return null;}},
+   async function readOperatingForCompletion(db,e){
+    const id=voucherId(e),body=await operatingBody(e,db);if(!body)return null;
+    const rows=(await db.query("SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,scope,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,consent_ref}'=$10 AND record_json#>>'{payload,model_completion_sha256}'=$11 LIMIT 2",[voucherSource,voucherType,...keys.map(k=>consent.scope[k]),consent.approval_ref,e.content_sha256])).rows,rr=rows[0],p=rr?.record_json?.payload,{content_sha256,observed_at_ms,...f}=p??{};
+    return rows.length===1&&rr.fact_id===id&&rr.source===voucherSource&&rr.record_json.type===voucherType&&signOk(p)&&digest(f)===digest(body)&&whole(observed_at_ms)&&observed_at_ms>=e.observed_at_ms&&observed_at_ms<=clock()&&observed_at_ms<e.valid_until_ms&&new Date(rr.occurred_at).getTime()===observed_at_ms&&live()?{fact_id:id,evidence:p}:null;
+   }
+   const operatingVoucher=!!(m.operating_documents||m.operating_contract)&&a.source_approvals.operating?{
+    readCurrent:async(db,sc,ref,completionHash)=>{try{if(!same(sc,consent.scope)||ref!==consent.approval_ref||!live())return null;const completed=await readCompletion(db);if(!completed||completed.evidence.content_sha256!==completionHash)return null;return completed.buyerVoucher??await readOperatingForCompletion(db,completed.evidence);}catch{return null;}},
     assertCurrent:async(db,id,e)=>{const x=await operatingVoucher.readCurrent(db,consent.scope,consent.approval_ref,e.model_completion_sha256);return !!x&&x.fact_id===id&&digest(x.evidence)===digest(e);}
    }:null;
    const seasonCompletionEvidence={readCurrent:(db,sc,ref)=>same(sc,consent.scope)&&ref===consent.approval_ref?readCompletion(db):null,assertCurrent:async(db,id,e)=>{const x=await readCompletion(db);return !!x&&x.fact_id===id&&digest(x.evidence)===digest(e);},...(operatingVoucher?{operatingVoucher}:{})};
@@ -659,7 +726,26 @@ export function createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consen
     if(chain.state.revision>readWorld().revision){
      if(chain.state.revision!==readWorld().revision+1||!chain.batches.at(-1)||!await completeRoute(chain.batches.at(-1))||!await storageObservation(chain.state))return wait('CURRENT_INDEPENDENT_HARVEST_ROUTE_OR_WORLD_NOT_ESTABLISHED');
     }
-    if(readWorld()?.recoverable_standing_wet_kg===0){if(origin==='A'&&!await retainEndpoint())return;if(await readCompletion(readerPool))return;const body=await completionBody(readerPool);if(!body||clock()>=body.valid_until_ms||!live())return;const evidence=signed({...body,observed_at_ms:clock()}),id=completionId(body);const operating=operatingBody(evidence);if(operating){const v=signed({...operating,observed_at_ms:clock()});if(live()&&clock()<v.valid_until_ms)await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[voucherId(evidence),iso(v.observed_at_ms),voucherSource,JSON.stringify({type:voucherType,payload:v})]);}await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[id,iso(evidence.observed_at_ms),completionSource,JSON.stringify({type:'modeled_season_completion_evidence_v1',payload:evidence})]);if(await readCompletion(readerPool))console.log('REGISTERED_'+origin+'_MODELED_COMPLETION_RETAINED',JSON.stringify({test_only:true,batches:evidence.batches.length,stored_dry_kg:evidence.batches.reduce((n,b)=>n+b.dry_mass_kg,0),actual_harvest_kg:null,physical_execution:false}));}
+    if(readWorld()?.recoverable_standing_wet_kg===0){
+     if(origin==='A'&&!await retainEndpoint())return;
+     if(await readCompletion(readerPool))return;
+     const body=await completionBody(readerPool);if(!body||clock()>=body.valid_until_ms||!live())return;
+     const evidence=signed({...body,observed_at_ms:clock()}),id=completionId(body),operating=await operatingBody(evidence,readerPool),v=operating?signed({...operating,observed_at_ms:clock()}):null;
+     const completeRecord=JSON.stringify({type:'modeled_season_completion_evidence_v1',payload:evidence});
+     if(m.operating_contract){
+      // The opted-in dynamic model requires the independent buyer document.
+      // One existing facts statement retains both or neither; uniqueness may
+      // not orphan a voucher or cause a second simulated sale on retry.
+      if(!v||!live()||clock()>=v.valid_until_ms)return wait('INDEPENDENT_MODELED_BUYER_DOCUMENT_NOT_ESTABLISHED');
+      try{await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb),($5,$6,$7,$8::jsonb)',[voucherId(evidence),iso(v.observed_at_ms),voucherSource,JSON.stringify({type:voucherType,payload:v}),id,iso(evidence.observed_at_ms),completionSource,completeRecord]);}
+      catch{return wait('INDEPENDENT_MODELED_BUYER_VOUCHER_NOT_RETAINED');}
+     }else{
+      // Preserve existing default A and fixed-source B semantics exactly.
+      if(v&&live()&&clock()<v.valid_until_ms)await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[voucherId(evidence),iso(v.observed_at_ms),voucherSource,JSON.stringify({type:voucherType,payload:v})]);
+      await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[id,iso(evidence.observed_at_ms),completionSource,completeRecord]);
+     }
+     if(await readCompletion(readerPool))console.log('REGISTERED_'+origin+'_MODELED_COMPLETION_RETAINED',JSON.stringify({test_only:true,batches:evidence.batches.length,stored_dry_kg:evidence.batches.reduce((n,b)=>n+b.dry_mass_kg,0),actual_harvest_kg:null,physical_execution:false}));
+    }
    }
    return {advanceWorld,routeReview,readCurrentHarvestAllowance,readCurrentHarvestCompletionState,seasonCompletionEvidence,readCurrentModeledCropEndpoint};
 }
@@ -856,15 +942,16 @@ export async function prepareManagerLocalSettledAHarvestProviderV1(config){
 // initial standing stock is an explicit independent TEST_ONLY input.
 export function readRegisteredAHarvestWorldSourceV1({consent,readWorldAdmission,readSourceOriginal,clock=Date.now}={}){
  try{
-  const a=readWorldAdmission(),now=clock(),sc=consent.scope,refs=[consent.approval_ref,consent.owner_ref,...Object.entries(consent).filter(([k,v])=>k.startsWith('generic_')&&k.endsWith('_approval_ref')&&id(v)).map(([,v])=>v),a.approval_ref,a.route_approval_ref,...(a.completion_scope_approval_ref?[a.completion_scope_approval_ref]:[])];
+  const a=readWorldAdmission(),now=clock(),sc=consent.scope,refs=[consent.approval_ref,consent.owner_ref,...Object.entries(consent).filter(([k,v])=>k.startsWith('generic_')&&k.endsWith('_approval_ref')&&id(v)).map(([,v])=>v),a.approval_ref,a.route_approval_ref,...(a.completion_scope_approval_ref?[a.completion_scope_approval_ref]:[]),...(a.operating_approval_ref?[a.operating_approval_ref]:[])];
   if(!signOk(a)||!goodFlags(a)||a.status!=='ACTIVE'||a.purpose!=='INDEPENDENT_A_HARVEST_WORLD_TEST_ONLY'||!same(a.scope,sc)||a.actor_id!==consent.actor_id||a.consent_ref!==consent.approval_ref||a.world_ref!==consent.generic_harvest_world_ref||!refs.every(id)||new Set(refs).size!==refs.length||!exact(a.devices,Object.keys(roleNames))||!Object.values(a.devices).every(id)||new Set(Object.values(a.devices)).size!==11||!isHash(a.source_original_sha256)||!whole(a.approved_at_ms)||a.approved_at_ms>now||!whole(a.valid_until_ms)||now>=Math.min(a.valid_until_ms,consent.valid_until_ms))return null;
   const bytes=readSourceOriginal(a.source_original_sha256);if(!(bytes instanceof Uint8Array)||!bytes.byteLength||bytes.byteLength>1024*1024||sha(bytes)!==a.source_original_sha256)return null;
   const m=JSON.parse(Buffer.from(bytes).toString('utf8')),s=m.initial_state,d=m.route_model;
-  if(!exact(m,['schema','semantics','scope','actor_id','consent_ref','world_ref','initial_state','device_run_ms','route_model',...(a.completion_scope_approval_ref?['completion_scope']:[]),...Object.keys(sourceFlags)])||!Object.entries(sourceFlags).every(([k,v])=>m[k]===v)||m.schema!=='geox.independent-virtual-A-harvest-world.v1'||m.semantics!=='INDEPENDENT_VIRTUAL_RECOVERABLE_STANDING_GRAIN_STOCK_NOT_YIELD_FORECAST'||!same(m.scope,sc)||m.actor_id!==consent.actor_id||m.consent_ref!==consent.approval_ref||m.world_ref!==a.world_ref)return null;
+  if(!exact(m,['schema','semantics','scope','actor_id','consent_ref','world_ref','initial_state','device_run_ms','route_model',...(a.completion_scope_approval_ref?['completion_scope']:[]),...(a.operating_approval_ref?(Object.hasOwn(m,'operating_contract')?['operating_contract']:['operating_documents']):[]),...Object.keys(sourceFlags)])||!Object.entries(sourceFlags).every(([k,v])=>m[k]===v)||m.schema!=='geox.independent-virtual-A-harvest-world.v1'||m.semantics!=='INDEPENDENT_VIRTUAL_RECOVERABLE_STANDING_GRAIN_STOCK_NOT_YIELD_FORECAST'||!same(m.scope,sc)||m.actor_id!==consent.actor_id||m.consent_ref!==consent.approval_ref||m.world_ref!==a.world_ref)return null;
   if(!exact(s,['recoverable_standing_wet_kg','simulated_grain_moisture_pct','simulated_moisture_uncertainty_pct','combine_throughput_kg_per_hour','transport_free_kg','transport_loaded_kg','wet_receiving_unreserved_kg','dryer_unreserved_kg','dry_storage_unreserved_kg','downstream_reserved_kg','combine_ready'])||![s.recoverable_standing_wet_kg,s.transport_free_kg,s.transport_loaded_kg,s.wet_receiving_unreserved_kg,s.dryer_unreserved_kg,s.dry_storage_unreserved_kg,s.downstream_reserved_kg].every(whole)||s.recoverable_standing_wet_kg<=0||!Number.isFinite(s.simulated_grain_moisture_pct)||s.simulated_grain_moisture_pct<0||s.simulated_grain_moisture_pct>100||!Number.isFinite(s.simulated_moisture_uncertainty_pct)||s.simulated_moisture_uncertainty_pct<0||!positive(s.combine_throughput_kg_per_hour)||typeof s.combine_ready!=='boolean'||s.transport_loaded_kg!==0||s.downstream_reserved_kg!==0||!whole(m.device_run_ms)||m.device_run_ms<100||m.device_run_ms>300000)return null;
   if(!exact(d,['semantics','durations_ms','target_moisture_pct'])||d.semantics!=='INDEPENDENT_VIRTUAL_REMAINING_HARVEST_ROUTE_MODEL_TEST_ONLY'||!exact(d.durations_ms,['TRANSPORT_RECEIVED','DRYING_FINISHED','STORAGE_RECEIVED'])||!Object.values(d.durations_ms).every(v=>whole(v)&&v>=100&&v<=300000)||!Number.isFinite(d.target_moisture_pct)||d.target_moisture_pct<0||d.target_moisture_pct>15)return null;
   if(a.completion_scope_approval_ref){const c=m.completion_scope;if(!exact(c,['approval_ref','semantics','model_scope','modeled_crop_presence_before_completion','modeled_crop_presence_after_verified_completion','coverage'])||c.approval_ref!==a.completion_scope_approval_ref||c.semantics!=='INDEPENDENT_MODEL_GRAIN_CROP_PRESENCE_BY_COMPLETE_STANDING_HARVEST_AND_ROUTE_TEST_ONLY'||c.model_scope!=='CURRENT_GRAIN_PRODUCTION_MODEL_ONLY'||c.modeled_crop_presence_before_completion!=='ACTIVE_MODELED_GRAIN_CROP'||c.modeled_crop_presence_after_verified_completion!=='NO_ACTIVE_MODELED_GRAIN_CROP_REMAINS'||c.coverage!=='COMPLETE_MODEL_STANDING_GRAIN_STOCK_NOT_ACTUAL_FIELD_CENSUS')return null;}
-  return {a:{...a,source_approvals:{route:a.route_approval_ref}},m,source_sha256:a.source_original_sha256,admission_sha256:digest(a)};
+  if(a.operating_approval_ref&&(!a.completion_scope_approval_ref||Object.values(a.devices).includes(a.operating_approval_ref)||!(m.operating_contract?validIndependentBuyerContract(m.operating_contract):validIndependentOperatingDocuments(m.operating_documents))))return null;
+  return {a:{...a,source_approvals:{route:a.route_approval_ref,...(a.operating_approval_ref?{operating:a.operating_approval_ref}:{})}},m,source_sha256:a.source_original_sha256,admission_sha256:digest(a)};
  }catch{return null;}
 }
 
@@ -966,7 +1053,8 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
  const readCurrentHarvestCompletionState=(s,p,tx)=>custody?.readCurrentHarvestCompletionState(s,p,tx)??null;
  return {refresh,readWorldState:async db=>{const chain=await readChain(db);return prepared&&worldState&&chain&&digest(chain.state)===digest(worldState)&&live()&&await assertSourceCurrent(db,prepared)?structuredClone(worldState):null;},
   readCurrentHarvestAllowance:(db,v)=>custody?.readCurrentHarvestAllowance(db,v)??null,readCurrentHarvestCompletionState,readCurrentModeledCropEndpoint:(tx,x)=>custody?.readCurrentModeledCropEndpoint(tx,x)??null,
-  seasonCompletionEvidence:{readCurrent:(db,s,ref)=>custody?.seasonCompletionEvidence.readCurrent(db,s,ref)??null,assertCurrent:(db,id,e)=>custody?.seasonCompletionEvidence.assertCurrent(db,id,e)??false},
+  seasonCompletionEvidence:{readCurrent:(db,s,ref)=>custody?.seasonCompletionEvidence.readCurrent(db,s,ref)??null,assertCurrent:(db,id,e)=>custody?.seasonCompletionEvidence.assertCurrent(db,id,e)??false,
+   ...(a.source_approvals.operating?{operatingVoucher:{readCurrent:(db,s,ref,h)=>custody?.seasonCompletionEvidence.operatingVoucher?.readCurrent(db,s,ref,h)??null,assertCurrent:(db,id,e)=>custody?.seasonCompletionEvidence.operatingVoucher?.assertCurrent(db,id,e)??false}}:{})},
   readObservationPermit:()=>devices&&live()?{...mflags,scope:sc,actor_id,status:'ACTIVE',purpose:'GENERIC_MODELED_HARVEST_OBSERVATION_TEST_ONLY',approval_ref:consent.generic_harvest_observation_approval_ref,world_ref:m.world_ref,device_id:devices.equipment,source:'device_simulator_v1',approved_at_ms:a.approved_at_ms,valid_until_ms:until,max_age_ms:60000}:null,
   readIndependentRunDurationMs:(w,v)=>devicePorts?.readIndependentRunDurationMs(w,v)??null,runDevice:c=>devicePorts?.runDevice(c)??null,readCurrentRun:(db,s,h)=>devicePorts?.readCurrentRun(db,s,h)??null,
   async close(){closed=true;while(busy)await new Promise(ok=>setTimeout(ok,20));}};

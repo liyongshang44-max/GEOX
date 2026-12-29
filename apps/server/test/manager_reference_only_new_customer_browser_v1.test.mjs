@@ -99,7 +99,39 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const rect=name=>page.getByRole('region',{name,exact:true});
  const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
  console.log('PHASE login');await page.goto(address+'/manager/decisions');await page.getByRole('link',{name:'经理登录'}).click();
- console.log('PHASE field');await page.getByLabel('第一块田名称').fill('TEST_ONLY 新客户田块');await action('确认登记第一块田').click();await expect(action('打开首块田边界')).toBeVisible();intervention.recordManagerInputAction('FIELD_REGISTRATION');
+ console.log('PHASE field');const firstInput=page.getByLabel('第一块田名称'),fieldButton=action('确认登记第一块田'),suggestedName=owner.farm_name+' · 田块 1';
+ await expect(firstInput).toHaveValue(suggestedName);
+ await expect(page.getByText(/名称不代表实际范围、面积或权属/)).toBeVisible();
+ const fieldPosts=[];page.on('request',r=>{if(new URL(r.url()).pathname==='/api/v1/manager/fields'&&r.method()==='POST')fieldPosts.push(r.postDataJSON());});
+ assert.deepEqual(fieldPosts,[]);assert.equal((await query('SELECT count(*)::int n FROM public.field_index_v1')).rows[0].n,0);
+ // A deliberately cleared suggestion must not be reinserted behind a manager's back.
+ await firstInput.fill('');await expect(fieldButton).toBeDisabled();
+ await firstInput.fill('TEST_ONLY 经理自定义标签');await expect(fieldButton).toBeEnabled();
+ // The unchanged original CREATE_FIELD grant is independent of the label.
+ owner.create_status='REVOKED';owner.revision++;
+ const deniedCreate=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/manager/fields'&&r.request().method()==='POST');
+ await fieldButton.click();assert.equal((await deniedCreate).status(),403);
+ await expect(firstInput).toHaveValue('TEST_ONLY 经理自定义标签');
+ assert.deepEqual(fieldPosts,[{name:'TEST_ONLY 经理自定义标签'}]);
+ assert.equal((await query('SELECT count(*)::int n FROM public.field_index_v1')).rows[0].n,0);
+ assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='field_created_v1'")).rows[0].n,0);
+ owner.create_status='ACTIVE';owner.revision++;await page.reload();
+ await expect(firstInput).toHaveValue(suggestedName);
+ // Fresh normal entry: observe actual DOM input/change events and one explicit
+ // confirmation, never count the separate negative test as a removed action.
+ await page.evaluate(()=>{window.__firstFieldActions={name_input_events:0,confirm_clicks:0};for(const event of ['input','change'])document.addEventListener(event,e=>{if(e.target instanceof HTMLInputElement&&e.target.getAttribute('aria-label')==='第一块田名称')window.__firstFieldActions.name_input_events++;},true);document.addEventListener('click',e=>{if(e.target instanceof Element&&e.target.closest('button')?.textContent?.trim()==='确认登记第一块田')window.__firstFieldActions.confirm_clicks++;},true);});
+ const confirmedField=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/manager/fields'&&r.request().method()==='POST');
+ await fieldButton.click();const fieldRegistration=await confirmedField;assert.equal(fieldRegistration.status(),200);const fieldReceipt=await fieldRegistration.json();
+ assert.equal(fieldReceipt.field_id,A);assert.equal(fieldReceipt.field_access_grant_issued,false);
+ await expect(action('打开首块田边界')).toBeVisible();intervention.recordManagerInputAction('FIELD_REGISTRATION');
+ const fieldActions=await page.evaluate(()=>window.__firstFieldActions);assert.deepEqual(fieldActions,{name_input_events:0,confirm_clicks:1});
+ assert.deepEqual(fieldPosts,[{name:'TEST_ONLY 经理自定义标签'},{name:suggestedName}]);
+ const storedLabel=(await query('SELECT name,area_ha,area_m2,geojson_json FROM public.field_index_v1 WHERE field_id=$1',[A])).rows[0];assert.deepEqual(storedLabel,{name:suggestedName,area_ha:null,area_m2:null,geojson_json:null});
+ assert.equal((await query('SELECT count(*)::int n FROM public.field_polygon_v1 WHERE field_id=$1',[A])).rows[0].n,0);
+ const labelFact=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[fieldReceipt.creation_fact_id])).rows[0].record_json;
+ assert.equal(labelFact.payload.name,suggestedName);assert.equal(labelFact.payload.area_ha,null);assert.equal(labelFact.payload.external_source,undefined);
+ const fieldEntryEvidence={...fieldActions,confirmed_create_requests:1,custom_name_edit_authorization_denied:true,cleared_label_blocks_registration:true,retained_name:suggestedName,initial_area_unknown:true,no_boundary_or_external_source:true,field_access_grant_issued:false,field_id:fieldReceipt.field_id};
+ console.log('PASS_FIRST_FIELD_AUTHORIZED_WORKSPACE_LABEL_WITHOUT_REENTRY',JSON.stringify(fieldEntryEvidence));
  console.log('PHASE boundary');await action('打开首块田边界').click();
  const polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.203,52.1],[5.203,52.103],[5.2,52.103],[5.2,52.1]]]};
  const land=rect('田块档案');
@@ -113,7 +145,7 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const planResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/manager/fields/'+A+'/programs'&&r.request().method()==='POST');
  await action('保存种植方案').click();const response=await planResponse;assert.equal(response.status(),200);const p=(await response.json()).item;intervention.recordManagerInputAction('PRODUCTION_PLAN_AND_SEASON_SAVE');
  const {fact_id:program_fact_id}=p,scope={...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id};
- assert.equal(p.payload.targets.yield_kg_per_ha,10000);
+ assert.equal(p.payload.targets.yield_kg_per_ha,10000);assert.equal(p.payload.field_id,fieldEntryEvidence.field_id);
  const url='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial',actions=[];
  page.on('request',r=>{if(new URL(r.url()).pathname===url&&r.method()==='POST')actions.push(r.postDataJSON().action);});
  console.log('PHASE prep');await expect(rect('自主运行准备状态')).toBeVisible();await expect(action('批准并开始自主试运行')).toHaveCount(0);
@@ -191,7 +223,7 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  for(let i=0;i<100&&stopped.state!=='STOPPED';i++){await new Promise(ok=>setTimeout(ok,100));stopped=await call('GET');}
  assert.equal(stopped.state,'STOPPED');await expect(life.getByText('已停止',{exact:true})).toBeVisible();assert.deepEqual(actions,['START','STOP']);intervention.recordManagerInputAction('STOP_AUTHORIZATION');
  const durable=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;const business=intervention.summarize({observed_business_scope:'REFERENCE_ONLY_NO_DEVICES_OR_WORK_NOT_FULL_BUSINESS',durable_authorization_count:durable,business_stage_status:{observed:[{stage:'REFERENCE_ONLY_AUTONOMOUS_PUBLIC_WEATHER',provider_calls:providerCalls,source_withdrawn:withdrawn.environment_reference.status==='WEATHER_REFERENCE_UNAVAILABLE',work_receipts:receipts}],uncompleted:['FIELD_SENSING_AND_RESOURCE_CONSUMPTION','PRODUCTION_MEASURES_AND_EXECUTION','OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);
- const evidence={status:'PASS_NEW_CUSTOMER_NORMAL_BROWSER_REFERENCE_ONLY_TEST_ONLY',new_field_created_by_manager:true,new_plan_created_by_manager:true,seed_original_sha256:recognized.original_sha256,seed_confirmations:business.summary.seed_confirmations,seed_direct_entry:{observed_clicks:actualSeedEntryClicks,observed_posts:labelPosts,seed_versions_after_preview:beforeConfirm.versions.length,seed_versions_after_confirm:seedRead.versions.length,read_revocation_denied:true,current_record_reopen_no_editor:true},no_plan_preseed:true,actual_normal_browser:true,zero_work_scope_visible:true,only_one_start:business.summary.user_start_authorizations===1,program_fact_id,user_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,provider_calls:providerCalls,raw_device_facts:raw,device_bindings:devices,model_receipts:receipts,source_reference_only:true,no_real_source_requests:true,
+ const evidence={status:'PASS_NEW_CUSTOMER_NORMAL_BROWSER_REFERENCE_ONLY_TEST_ONLY',new_field_created_by_manager:true,first_field_entry:fieldEntryEvidence,new_plan_created_by_manager:true,seed_original_sha256:recognized.original_sha256,seed_confirmations:business.summary.seed_confirmations,seed_direct_entry:{observed_clicks:actualSeedEntryClicks,observed_posts:labelPosts,seed_versions_after_preview:beforeConfirm.versions.length,seed_versions_after_confirm:seedRead.versions.length,read_revocation_denied:true,current_record_reopen_no_editor:true},no_plan_preseed:true,actual_normal_browser:true,zero_work_scope_visible:true,only_one_start:business.summary.user_start_authorizations===1,program_fact_id,user_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,provider_calls:providerCalls,raw_device_facts:raw,device_bindings:devices,model_receipts:receipts,source_reference_only:true,no_real_source_requests:true,
   initial:initial.environment_reference.status,first_reference:a,successor_reference:second.environment_reference.trace,withdrawn:withdrawn.environment_reference,terminal_state:stopped.state,test_only:true,production_hold:true,physical_execution:false,actual_customer_acceptance:false};
  if(process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT){const output=process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT;await mkdir(dirname(output),{recursive:true});await writeFile(output,JSON.stringify(evidence,null,2));}
  console.log(JSON.stringify(evidence));

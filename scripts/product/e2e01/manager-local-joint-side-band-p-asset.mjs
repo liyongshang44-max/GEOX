@@ -57,8 +57,16 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
  const assertAdmission=async a=>eq(admission(),a)&&await fieldSource.assertPBandAdmissionCurrent(a)===true&&await authorized();
  async function load(a,expected=null){const rows=await readManagerLocalSimulatedRawBatchV1(pool,field,device,metrics(a,0).map(([m])=>m));if(!rows||rows.some(r=>!r))return null;if(rows.every(r=>r.absent))return {absent:true};if(rows.some(r=>r.absent))return null;const stock=rows[6].value,t=rows[6].max,mspec=metrics(a,expected??stock);return num(stock)&&stock<=x.initial_stock_kg&&rows.every((r,i)=>r.max===t&&r.unit===mspec[i][1]&&r.value===mspec[i][2])?{stock,t,rows}:null;}
  async function retain(ref,src,type,payload,t){await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[ref,new Date(t).toISOString(),src,JSON.stringify({type,payload})]);const r=await fact(pool,ref);return r&&r.source===src&&at(r.occurred_at)===t&&eq(r.record_json,{type,payload})?envelope(r):null;}
- async function readCurrentBandSourceEvidence(){try{
-  if(!await authorized())return null;const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');
+ // Public callers always perform the original initial full check.
+ // Only refresh's immediately preceding same-lock read of an already
+ // existing stock can pass the private start pin. No write has occurred
+ // and no pin is retained or shared across calls. Native proof and final
+ // full independent source/binding/raw stock rechecks always run.
+ async function readCurrentBandSourceEvidence(){return readBandSourceEvidence(null);}
+ async function readBandSourceEvidence(start){try{
+  if(!await authorized())return null;
+  const a=start?.admission??admission(),b=start?.binding??await readBinding();
+  if(!a||!b||(start?!eq(admission(),a)||!start.stock||start.stock.absent:!await assertAdmission(a)))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');
   // The normal coupled host's exact independent source check has just
   // succeeded. The nested native planner's repeated liveness and seed path
   // reads use that same pin plus fresh authority; the full independent
@@ -68,16 +76,18 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
   const scopedPins=typeof fieldSource.assertPBandPinCurrent==='function'&&typeof fieldSource.assertSeedPathPinCurrent==='function';
   const readPin=async v=>eq(v,a)&&eq(admission(),a)&&fieldSource.assertPBandPinCurrent(a)===true&&await authorized()&&eq(admission(),a)&&fieldSource.assertPBandPinCurrent(a)===true;
   const pathPin=async v=>fieldSource.assertSeedPathPinCurrent(v)===true&&await readPin(a)&&fieldSource.assertSeedPathPinCurrent(v)===true;
-  const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:scopedPins?readPin:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:scopedPins?pathPin:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),load(a)]),cap=proof?.capability;
+  const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:scopedPins?readPin:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:scopedPins?pathPin:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),start?.stock??load(a)]),cap=proof?.capability;
   if(cap?.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return hold('P_INDEPENDENT_CAPABILITY_LOT_OR_STOCK_NOT_CURRENT');
   const path=await fact(pool,a.seed_path_ref);if(!path||path.source!=='test-only/independent-modeled-seed-path/v1'||digest(path.record_json)!==a.seed_path_sha256||!await fieldSource.assertSeedPathCurrent(path.record_json.payload))return hold('P_EXACT_SEED_PATH_NOT_CURRENT');
-  const snapshot=await retain('model-band-resource-'+digest(cap),capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
+  // A previously retained immutable capability is independently read
+  // and must match exactly. Never rewrite a conflict or duplicate INSERT.
+  const ref='model-band-resource-'+digest(cap),stored=await fact(pool,ref),snapshot=stored?(stored.source===capSource&&at(stored.occurred_at)===cap.observed_at_ms&&eq(stored.record_json,{type:'modeled_band_resource_snapshot_v1',payload:cap})?envelope(stored):null):await retain(ref,capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
   // Final post-retention recheck from the original native binding and raw ledger.
   const [finalBinding,finalStock]=await Promise.all([readBinding(),load(a)]);
   if(!snapshot||!proof.snapshot||!eq(finalBinding,b)||!eq(finalStock,s))return hold('P_POST_RETENTION_NATIVE_PROOF_NOT_CURRENT');
   return snapshot&&proof.snapshot&&eq(finalBinding,b)&&eq(finalStock,s)&&await assertAdmission(a)&&Date.now()<Math.min(cap.valid_until_ms,proof.snapshot.valid_until_ms)?{resource_snapshot:proof.snapshot,capability:snapshot,admission:structuredClone(a),lot:envelope(lot),seed_path:envelope(path),product_lot_sha256:a.product_lot_sha256,product_label:a.product_label,windows:structuredClone(a.windows),device_bound_at_ms:b.field_bound_ts_ms}:null;
  }catch{return null;}}
- async function refresh(){const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');const old=await load(a);if(!old)return hold('P_INDEPENDENT_RAW_STOCK_CONFLICT');if(!old.absent)return readCurrentBandSourceEvidence();
+ async function refresh(){const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');const old=await load(a);if(!old)return hold('P_INDEPENDENT_RAW_STOCK_CONFLICT');if(!old.absent)return readBandSourceEvidence({admission:a,binding:b,stock:old});
   if(!await canInitializeJointPAfterPriorWorkV1({pool,journal,scope:p,actor_id:c.actor_id,approval_ref:c.approval_ref,required_n_approval_ref:w.generic_spring_band_n_approval_ref}))return hold('PRIOR_WORK_NOT_EXACTLY_SETTLED_OR_P_HISTORY_PRESENT');
   if(!await assertAdmission(a))return null;
   const t=Date.now();if(t<=b.field_bound_ts_ms||!(await raw('receipt_token'))?.absent||!(await raw('receipt_quantity'))?.absent)return null;

@@ -23,6 +23,25 @@ test('identical independently approved A model original reuses only immutable co
   const identity={scope:{...scope,season_id:consent.scope.season_id,program_id:consent.scope.program_id},program_fact_id:consent.scope.program_fact_id,boundary_version:String(now-1000),boundary_sha256:digest({geometry,updated_ts_ms:String(now-1000)}),region:'CA-MB',crop_code:'CORN',product_type:'GRAIN_MAIZE',cultivar_id:independent.cultivar_id,seed_label_sha256:independent.seed_label_sha256,season_start:independent.season_start,season_end:independent.season_end};
   const request={profile,policy:owner.modeled_work,consent,identity};
   const admitted=registry.readScopedSourceAdmissions(request);assert(admitted);
+  // Explicit independently scoped sale documents are optional, never
+  // automatically inherited from an ordinary harvest/route admission.
+  assert.equal(admitted.world.operating_approval_ref,undefined);
+  const {content_sha256:oldHash,...original}=independent;
+  const operating_documents={semantics:'INDEPENDENT_EXTERNAL_MODELED_VOUCHER_DOCUMENTS_NOT_ACTUAL',costs:[{kind:'COST',source_ref:'independent-dryer',line_ref:'1',item:'modeled drying',occurred_on:'2027-10-01',amount_minor:900,currency:'USD'}],sales:[{kind:'SALE',source_ref:'independent-buyer',line_ref:'1',item:'modeled grain',occurred_on:'2027-10-01',quantity:30,unit:'kg',amount_minor:3000,currency:'USD'}]};
+  const completion='TEST_ONLY-A-complete-model',operating='TEST_ONLY-A-independent-voucher';
+  let financeOriginal=sealApprovedAHarvestFixtureSourceV1({...original,source_refs:{...original.source_refs,completion_scope:completion,operating},world_model:{...original.world_model,operating_documents,completion_scope:{approval_ref:completion,semantics:'INDEPENDENT_MODEL_GRAIN_CROP_PRESENCE_BY_COMPLETE_STANDING_HARVEST_AND_ROUTE_TEST_ONLY',model_scope:'CURRENT_GRAIN_PRODUCTION_MODEL_ONLY',modeled_crop_presence_before_completion:'ACTIVE_MODELED_GRAIN_CROP',modeled_crop_presence_after_verified_completion:'NO_ACTIVE_MODELED_GRAIN_CROP_REMAINS',coverage:'COMPLETE_MODEL_STANDING_GRAIN_STOCK_NOT_ACTUAL_FIELD_CENSUS'}}});
+  const financeRegistry=createManagerLocalApprovedAHarvestFixtureRegistryV1({clock,readProductOwnerAdmission:()=>owner,readIndependentOwnerSource:()=>financeOriginal});
+  const finance=financeRegistry.readScopedSourceAdmissions(request);assert(finance);assert.equal(finance.world.operating_approval_ref,operating);
+  const financialProof=createRegisteredAHarvestImmutableSourceProofV1({kind:'WORLD',consent,readAdmission:()=>financeRegistry.readScopedSourceAdmissions(request)?.world,readSourceOriginal:financeRegistry.readSourceOriginal,clock});assert(financialProof);assert.equal(financialProof.current(),true);assert.deepEqual(financialProof.initial.m.operating_documents,operating_documents);
+  // A separately approved dynamic contract is pinned as original source
+  // without inventing the sale quantity before the independent scale reads.
+  const {content_sha256:fixedHash,...financeBody}=financeOriginal,{operating_documents:fixedDocs,...worldBody}=financeBody.world_model;
+  const dynamicOriginal=sealApprovedAHarvestFixtureSourceV1({...financeBody,world_model:{...worldBody,operating_contract:{semantics:'INDEPENDENT_PREAPPROVED_MODELED_BUYER_CONTRACT_NOT_ACTUAL',buyer_source_ref:'independent-buyer-contract',currency:'USD',price_minor_per_kg:100,sale_start_day:'2027-10-01',sale_end_day:'2027-10-31',costs:fixedDocs.costs}}});
+  const dynamicRegistry=createManagerLocalApprovedAHarvestFixtureRegistryV1({clock,readProductOwnerAdmission:()=>owner,readIndependentOwnerSource:()=>dynamicOriginal});
+  const dynamicProof=createRegisteredAHarvestImmutableSourceProofV1({kind:'WORLD',consent,readAdmission:()=>dynamicRegistry.readScopedSourceAdmissions(request)?.world,readSourceOriginal:dynamicRegistry.readSourceOriginal,clock});assert(dynamicProof);assert.equal(dynamicProof.current(),true);assert.equal(dynamicProof.initial.m.operating_contract.price_minor_per_kg,100);assert.equal(dynamicProof.initial.m.operating_documents,undefined);
+  const {content_sha256:fh,...fb}=financeOriginal;financeOriginal=sealApprovedAHarvestFixtureSourceV1({...fb,source_refs:{...fb.source_refs,operating:fb.source_refs.route}});
+  assert.equal(financeRegistry.readScopedSourceAdmissions(request),null);assert.equal(financialProof.current(),false);
+
   const rawOriginal=registry.readSourceOriginal(admitted.raw.source_original_sha256);assert(rawOriginal);
   assert.equal(createHash('sha256').update(rawOriginal).digest('hex'),admitted.raw.source_original_sha256);
   assert.equal(digest(registry.readScopedSourceAdmissions(request)),digest(admitted));

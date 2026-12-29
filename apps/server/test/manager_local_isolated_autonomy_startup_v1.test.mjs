@@ -104,6 +104,8 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   assert.equal(await page.getByLabel('计划开始日期').inputValue(),'');assert.equal(await page.getByLabel('计划结束日期').inputValue(),'');
   ledger.recordManagerInputAction('PRODUCTION_GOAL_INPUT',{channel:'BROWSER_UI',detail:{crop:'SOYBEAN',yield_target_basis:'SOYBEAN_GRAIN',date_known:false}});
   const targetResponse=page.waitForResponse(r=>/\/programs$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST'&&r.request().postDataJSON()?.intent_only===true);
+  await page.evaluate(()=>{window.__pendingTargetActions={save_clicks:0,continue_clicks:0,date_input_events:0};document.addEventListener('click',e=>{const name=e.target instanceof Element?e.target.closest('button')?.textContent?.trim():null;if(name==='先保存生产目标（日期待定）')window.__pendingTargetActions.save_clicks++;if(name==='继续这份生产目标')window.__pendingTargetActions.continue_clicks++;},true);for(const event of ['input','change'])document.addEventListener(event,e=>{if(e.target instanceof HTMLInputElement&&['计划开始日期','计划结束日期'].includes(e.target.getAttribute('aria-label')))window.__pendingTargetActions.date_input_events++;},true);});
+  const intentWrites=[];const intentWriteObserver=r=>{if(/\/programs(?:\/[^/]+)?$/.test(new URL(r.url()).pathname)&&['POST','PUT'].includes(r.method()))intentWrites.push({method:r.method(),payload:r.postDataJSON()});};page.on('request',intentWriteObserver);
   await action('先保存生产目标（日期待定）').click();
   const target=await targetResponse;assert.equal(target.status(),200);const submitted=target.request().postDataJSON(),intent=(await target.json()).item;
   assert.equal(Object.hasOwn(submitted,'season_id'),false);assert.equal(Object.hasOwn(submitted,'planned_season_period'),false);assert.equal(Object.hasOwn(submitted,'active_season_intake'),false);
@@ -119,12 +121,18 @@ test('normal manager executable starts with empty admitted infrastructure, one a
    await expect(action('批准并开始自主试运行')).toHaveCount(0);
   };
   await expect(rect('已保存待确定作物季的生产目标')).toBeVisible();await assertUnbound();
+  await expect(page.getByText(/目标不需要重复录入/)).toBeVisible();await expect(page.getByLabel('目标产量 t/ha')).toHaveCount(0);
+  await expect(page.getByLabel('计划开始日期')).toHaveValue('');await expect(page.getByLabel('计划结束日期')).toHaveValue('');await expect(action('保存种植方案')).toBeDisabled();
+  const pendingTargetActions=await page.evaluate(()=>window.__pendingTargetActions);assert.deepEqual(pendingTargetActions,{save_clicks:1,continue_clicks:0,date_input_events:0});
+  assert.deepEqual(intentWrites.map(x=>[x.method,x.payload.intent_only]),[['POST',true]]);page.off('request',intentWriteObserver);
+  console.log('PASS_IMMEDIATE_RETAINED_TARGET_NO_CONTINUE_CLICK_OR_BIND',JSON.stringify({...pendingTargetActions,posts:1,puts:0}));
   await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();
   ledger.recordTechnicalAction('REOPEN_ORDINARY_MANAGER_TO_VERIFY_PENDING_TARGET',{no_runtime_started:true});
   context=await createContext();page=await context.newPage();page.setDefaultTimeout(12000);await page.goto(login);
   await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
   await nav().getByRole('button',{name:'生产季计划',exact:true}).click();
   await expect(rect('已保存待确定作物季的生产目标')).toBeVisible();await assertUnbound();
+  await expect(page.getByText(/目标不需要重复录入/)).toHaveCount(0);
   await rect('已保存待确定作物季的生产目标').getByRole('button',{name:'继续这份生产目标',exact:true}).click();
   await expect(page.getByText(/目标不需要重复录入/)).toBeVisible();await expect(page.getByLabel('目标产量 t/ha')).toHaveCount(0);
   // Known TEST_ONLY business period independently supplied before run by owner/test fixture.
@@ -139,7 +147,7 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   ledger.recordManagerInputAction('PRODUCTION_TARGET_BIND_REAL_SEASON',{channel:'BROWSER_UI'});
   await expect(rect('已保存待确定作物季的生产目标')).toHaveCount(0);
   const bound=await readCatalog();assert.equal(bound.status,200);assert.deepEqual(bound.item.pending_intents,[]);assert.equal(bound.item.programs.length,1);assert.equal(bound.item.programs[0].fact_id,p.fact_id);assert.equal(bound.item.seasons.length,1);assert.equal(bound.item.seasons[0].season_id,p.payload.season_id);assert.equal(bound.item.seasons[0].start_date,independentPeriod.start_date);assert.equal(bound.item.seasons[0].end_date,independentPeriod.end_date);
-  intentEvidence={pending_readback_before_and_after_relogin:true,no_actual_program_or_season_before_binding:true,no_runtime_start_before_binding:true,pending_program_id:intent.payload.program_id,pending_fact_id:intent.fact_id,actual_program_id:p.payload.program_id,actual_program_fact_id:p.fact_id,intent_predecessor_fact_id:p.payload.intent_predecessor_fact_id,real_test_business_period:independentPeriod,actual_sowing_claim:false,browser_readback_actual_programs_after_binding:1,browser_readback_actual_seasons_after_binding:1};
+  intentEvidence={immediate_retained_target_actions:pendingTargetActions,explicit_continue_after_relogin:true,no_immediate_bind_request:true,pending_readback_before_and_after_relogin:true,no_actual_program_or_season_before_binding:true,no_runtime_start_before_binding:true,pending_program_id:intent.payload.program_id,pending_fact_id:intent.fact_id,actual_program_id:p.payload.program_id,actual_program_fact_id:p.fact_id,intent_predecessor_fact_id:p.payload.intent_predecessor_fact_id,real_test_business_period:independentPeriod,actual_sowing_claim:false,browser_readback_actual_programs_after_binding:1,browser_readback_actual_seasons_after_binding:1};
  }else{
   const planResponse=page.waitForResponse(r=>/\/programs$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST');
   await action('保存种植方案').click();const response=await planResponse;assert.equal(response.status(),200);p=(await response.json()).item;

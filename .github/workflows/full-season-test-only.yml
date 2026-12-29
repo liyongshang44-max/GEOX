@@ -80,6 +80,8 @@ jobs:
           tesseract --version
       - name: Execute exactly one existing ordinary manager full-season model
         shell: bash
+        env:
+          GEOX_TEST_A_OPERATING_CONTRACT_MODE: INDEPENDENT_MODEL_BUYER_TEST_ONLY
         run: bash scripts/product/e2e01/run-full-season-ci-test-only.sh
       - name: Preserve isolated evidence even if source, test or completion fails
         if: always()

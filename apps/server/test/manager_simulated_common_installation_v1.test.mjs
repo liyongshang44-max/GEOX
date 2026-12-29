@@ -9,7 +9,8 @@ import {createManagerSimulatedDeviceConnectionFixtureV1} from './manager_simulat
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../src/domain/skill_registry/facts.ts';
 import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_ROLES_V1} from '../src/services/manager_simulated_device_resource_reader_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
-import {validManagerLocalGenericSowingDeviceAdmissionV1,validManagerLocalCommonInstallationAdmissionV1,resolveManagerLocalCommonInstallationV1,prepareManagerLocalCommonDevicesV1,createNativeSimulatedDeviceBindingReaderV1} from '../../../scripts/product/e2e01/manager-local-simulated-devices.mjs';
+import {validManagerLocalGenericSowingDeviceAdmissionV1,validManagerLocalCommonInstallationAdmissionV1,resolveManagerLocalCommonInstallationV1,prepareManagerLocalCommonDevicesV1,currentManagerLocalCommonInstallationStateV1,createNativeSimulatedDeviceBindingReaderV1} from '../../../scripts/product/e2e01/manager-local-simulated-devices.mjs';
+import {createManagerLocalRegisteredCommonDeviceProviderV1} from '../../../scripts/product/e2e01/manager-local-post-sowing-capabilities.mjs';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const harvestRoles=['HARVEST_KERNEL','HARVEST_PHENOLOGY','HARVEST_ACCESS','HARVEST_WEATHER','HARVEST_EQUIPMENT','HARVEST_RISK','HARVEST_CALIBRATION','HARVEST_TRANSPORT','HARVEST_RECEPTION','HARVEST_DRYING','HARVEST_STORAGE'];
@@ -36,6 +37,27 @@ test('full owner capabilities need actual independent common source partitions; 
  for(const mutate of [z=>delete z.common_device_installation,z=>z.common_device_installation.partitions[0].source_sha256='a'.repeat(64),z=>z.common_device_installation.partitions[1].device_ids[0]=id('SEED_STOCK'),z=>z.common_device_installation.partitions[3].source_approval_ref=z.modeled_work.generic_model_approval_ref,z=>z.common_device_installation.partitions.shift(),z=>z.common_device_installation.valid_until_ms=now-1]){let z=structuredClone(a);mutate(z);if(z.common_device_installation)seal(z);const g=()=>z.common_device_installation?grantFor(z):null;assert.equal(resolveManagerLocalCommonInstallationV1({...cfg,admission:z,readCommonGrant:g,readPartGrants:z.common_device_installation?bindings(z,g):[]}),null);}
  const expired=readPartGrants.slice();expired[3]=()=>null;assert.equal(resolveManagerLocalCommonInstallationV1({...cfg,readPartGrants:expired}),null);
  const wrong=readPartGrants.slice();wrong[4]=()=>({...readPartGrants[4](),source_ref:'TEST_ONLY-foreign-source'});assert.equal(resolveManagerLocalCommonInstallationV1({...cfg,readPartGrants:wrong}),null);
+});
+test('same synchronous full 18-device six-partition installation reads owner 3 to 2 and originals 18 to 12, preserving both grant brackets and every current original',()=>{
+ const now=Date.now(),a=owner(now,Object.keys(roleSets).filter(k=>k!=='HARVEST')),originals=new Map(a.common_device_installation.partitions.map(p=>[p.source_ref,Buffer.from(p.kind)]));
+ let wall=now,change=null,reads,restored=null;const reset=()=>{reads={owner:0,original:0,original_bytes:0,common:0,part:0};};reset();
+ const provider=createManagerLocalRegisteredCommonDeviceProviderV1({clock:()=>wall,readInstallationAdmission:()=>a.common_device_installation,
+  readIndependentPartitionOriginal:ref=>{reads.original++;const bytes=change==='ORIGINAL'&&reads.original===7?Buffer.from('tampered'):originals.get(ref);reads.original_bytes+=bytes.length;return bytes;},
+  readNativeConnectionGrant:()=>{reads.common++;return change==='COMMON'&&reads.common===2?null:grantFor(a);},
+  readIndependentPartitionGrant:({partition})=>{reads.part++;if(change==='PART'&&reads.part===7)return null;const g=grantFor(a);return {kind:partition.kind,source_ref:partition.source_ref,source_sha256:partition.source_sha256,source_approval_ref:partition.source_approval_ref,grant:{...g,device_ids:partition.device_ids,device_roles:Object.fromEntries(partition.device_ids.map(id=>[id,g.device_roles[id]]))}};}});
+ const args={profile,readAdmission:()=>{reads.owner++;if(change==='EXPIRE'&&reads.owner===2)wall=Date.parse(a.expires_at);const c=change==='STALE'?restored:provider.readAdmission({profile,policy:a.modeled_work});if(!c)return null;restored=c;return {...a,approval_ref:change==='OWNER'&&reads.owner===2?'TEST_ONLY-foreign-owner':a.approval_ref,common_device_installation:c};}};
+ const legacy=()=>{const admission=args.readAdmission();return resolveManagerLocalCommonInstallationV1({admission,profile,readCurrentSnapshot:()=>provider.readCurrentSnapshot(args),clock:()=>wall});};
+ const initialPlan=legacy();assert(initialPlan);assert.equal(initialPlan.specs.length,18);const baseline={...reads};assert.equal(baseline.owner,3);assert.equal(baseline.original,18);assert.equal(baseline.common,2);assert.equal(baseline.part,12);
+ const current=()=>currentManagerLocalCommonInstallationStateV1({initial:a,initialPlan,profile,readCurrentAdmissionSnapshot:()=>provider.readCurrentAdmissionSnapshot(args),clock:()=>wall});
+ reset();assert.equal(current(),true);const optimized={...reads};assert.equal(optimized.owner,2);assert.equal(optimized.original,12);assert.equal(optimized.original_bytes*3,baseline.original_bytes*2);assert.equal(optimized.common,2);assert.equal(optimized.part,12);
+ for(const v of ['ORIGINAL','COMMON','PART','OWNER','EXPIRE']){reset();change=v;wall=now;assert.equal(current(),false,v);}
+ wall=now;change='STALE';reset();const first=a.common_device_installation.partitions[0];originals.set(first.source_ref,Buffer.from('changed'));assert.equal(current(),false,'stale object cannot replace original');
+ originals.set(first.source_ref,Buffer.from(first.kind));change=null;reset();assert.equal(current(),true);assert.deepEqual(reads,optimized);
+ // Same actual six-partition, 18-role fixture, both methods repeatedly
+ // consume fresh original bytes and grants. Time is illustrative only.
+ const trials=40,measure=fn=>{reset();const t=performance.now();for(let i=0;i<trials;i++)assert(fn());return {elapsed_ms:Number((performance.now()-t).toFixed(3)),...reads};};
+ const old=measure(legacy),fresh=measure(current);assert.equal(old.owner,3*trials);assert.equal(fresh.owner,2*trials);assert.equal(old.original,18*trials);assert.equal(fresh.original,12*trials);assert.equal(old.common,fresh.common);assert.equal(old.part,fresh.part);
+ console.log('FULL_COMMON_SAME_CALL_SOURCE_READS',{trials,baseline:old,optimized:fresh,originals_per_invocation:'18->12',both_grant_brackets_preserved:true,foreign_owner_tamper_expiry_rejected:true,test_only:true,physical_execution:false});
 });
 test('explicit Manitoba A harvest source variant retains old B one-metric contract and rejects wrong partition identity',()=>{
  const now=Date.now(),a=owner(now,Object.keys(roleSets).filter(k=>k!=='HARVEST')),g=()=>grantFor(a),cfg={admission:a,profile,readCommonGrant:g,readPartGrants:bindings(a,g),clock:()=>now};

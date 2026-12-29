@@ -67,7 +67,7 @@ export function createManagerLocalRegisteredCommonDeviceProviderV1({readInstalla
  // owner, grant, or expiry survives this invocation. All six original
  // source bytes and their scoped owner admission are reread at both ends;
  // the common grant and each independent partition grant are also reread.
- const readCurrentSnapshot=args=>{try{
+ const readCurrentAdmissionSnapshot=args=>{try{
   const first=admitted(args);if(!first)return null;
   const exactGrants=v=>{
    const context={profile:args.profile,policy:structuredClone(v.a.modeled_work),admission:structuredClone(v.c)};
@@ -81,9 +81,13 @@ export function createManagerLocalRegisteredCommonDeviceProviderV1({readInstalla
   const pinned=exactGrants(first);if(!pinned)return null;
   const reread=exactGrants(first);if(!reread||!eq(pinned,reread))return null;
   const second=admitted(args);if(!second||!eq(first.a,second.a)||!eq(first.c,second.c)||clock()>=second.c.valid_until_ms)return null;
-  return pinned;
+  // Both reads revalidated all independent originals and grants. Return
+  // the exact bracketed admission with its grant snapshot to the original
+  // synchronous native installer; not a cached or caller-supplied admission.
+  return {admission:structuredClone(second.a),snapshot:pinned};
  }catch{return null;}};
- return Object.freeze({...flags,readAdmission:read,readCurrentSnapshot,readCommonGrant:args=>{try{const v=admitted(args);if(!v)return null;const g=readNativeConnectionGrant({profile:args.profile,policy:structuredClone(v.a.modeled_work),admission:v.c});const again=admitted(args);return g&&again&&eq(v.c,again.c)?structuredClone(g):null;}catch{return null;}},
+ const readCurrentSnapshot=args=>readCurrentAdmissionSnapshot(args)?.snapshot??null;
+ return Object.freeze({...flags,readAdmission:read,readCurrentSnapshot,readCurrentAdmissionSnapshot,readCommonGrant:args=>{try{const v=admitted(args);if(!v)return null;const g=readNativeConnectionGrant({profile:args.profile,policy:structuredClone(v.a.modeled_work),admission:v.c});const again=admitted(args);return g&&again&&eq(v.c,again.c)?structuredClone(g):null;}catch{return null;}},
  readPartGrants:args=>{const first=admitted(args);if(!first)return [];
   return first.c.partitions.map(part=>()=>{try{const v=admitted(args);if(!v||!eq(first.c,v.c))return null;
    const g=readIndependentPartitionGrant({profile:args.profile,policy:structuredClone(v.a.modeled_work),admission:v.c,partition:structuredClone(part)});
@@ -262,7 +266,9 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
  // harvest worker has no current source. No fake installation or model world.
  const harvestModel={
   bindCurrentSettledSowingOriginReader(r){originReader=typeof r==='function'?r:null;active('HARVEST')?.harvestModel.bindCurrentSettledSowingOriginReader?.(r);},
-  seasonCompletionEvidence:{readCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.readCurrent(...a)??deny(),assertCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.assertCurrent(...a)??Promise.resolve(false)},
+  seasonCompletionEvidence:{readCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.readCurrent(...a)??deny(),assertCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.assertCurrent(...a)??Promise.resolve(false),
+   readCurrentCompositeResourceSnapshot:(...a)=>readCurrentCompositeResourceSnapshot(...a),
+   operatingVoucher:{readCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.operatingVoucher?.readCurrent(...a)??deny(),assertCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.operatingVoucher?.assertCurrent(...a)??Promise.resolve(false)}},
   readCurrentHarvestCompletionState:(...a)=>active('HARVEST')?.harvestModel.readCurrentHarvestCompletionState?.(...a)??deny(),
   readCurrentQualifications:(...a)=>active('HARVEST')?.harvestModel.readCurrentQualifications(...a)??Promise.resolve([]),
   readCurrentSelection:(...a)=>active('HARVEST')?.harvestModel.readCurrentSelection(...a)??deny(),

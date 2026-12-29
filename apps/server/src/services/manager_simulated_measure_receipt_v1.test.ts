@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1,type SimulatedMeasureConsentV1,type SimulatedMeasurePrepareInputV1,type SimulatedMeasurePortsV1,type SimulatedMeasureBindingV1} from './manager_simulated_measure_receipt_v1.js';
+import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1,projectCoupledWorkPreclaimDiagnosticV1,type SimulatedMeasureConsentV1,type SimulatedMeasurePrepareInputV1,type SimulatedMeasurePortsV1,type SimulatedMeasureBindingV1} from './manager_simulated_measure_receipt_v1.js';
 const now=Date.parse('2027-04-01T00:00:00Z'),end=now+3600000;
 const scope={tenant_id:'tenant',project_id:'project',group_id:'group',field_id:'field',season_id:'season',program_id:'program'};
 const program='program-fact',device='device',source='sim-device-test';
@@ -207,4 +207,29 @@ test('forecast-only original seed arrangement can never be prepared even if wall
  assert.equal(r.status,'HOLD');assert.equal(r.reason,'SCIENTIFIC_TIMING_NOT_CURRENT');
  const plain={...preview,future_sowing_forecast_only:undefined};
  assert.equal((await prepareManagerSimulatedMeasureV1({...f.input,plan:{...f.input.plan,lines:[plain]}},f.ports)).status,'HOLD');
+});
+
+test('coupled preclaim diagnostic gives original prepare HOLD without making a claim or leaking identities',async()=>{
+ const f=fixture(),line=f.input.plan.lines[0],forecast={...line,reason:'INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION',future_sowing_forecast_only:{native_resource_source_ref:'native-seed',native_resource_snapshot_sha256:'f'.repeat(64)}};
+ const held=await prepareManagerSimulatedMeasureV1({...f.input,plan:{...f.input.plan,lines:[forecast]}},f.ports);assert.equal(held.status,'HOLD');
+ if(held.status!=='HOLD')assert.fail('original prepare must hold');
+ const observed={phase:'SELECTION',reason:held.reason,checkpoint_revision:74,checked_at_ms:now,elapsed_ms:12,remaining_ms:null,minimum_execution_budget_ms:null,program_fact_id:'private-plan',source_event_ref:'private-source'};
+ assert.deepEqual(projectCoupledWorkPreclaimDiagnosticV1(observed),{phase:'SELECTION',reason:'SCIENTIFIC_TIMING_NOT_CURRENT',checkpoint_revision:74,checked_at_ms:now,elapsed_ms:12,remaining_ms:null,minimum_execution_budget_ms:null,claim_state:'NOT_ATTEMPTED',test_only:true,action_authority:false});
+});
+
+test('coupled preclaim diagnostic preserves measured selection and budget rejection, not unmeasured values',()=>{
+ const base={checkpoint_revision:74,checked_at_ms:now,elapsed_ms:49027,remaining_ms:712169,minimum_execution_budget_ms:677769};
+ const selected=projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'SELECTION',reason:'EXACT_PREPARED_CURRENT'});assert.equal(selected?.remaining_ms,712169);
+ assert.equal(selected?.elapsed_ms,49027);assert.equal(selected?.claim_state,'NOT_ATTEMPTED');
+ const budget=projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'BUDGET',reason:'MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT'});assert.equal(budget?.claim_state,'NOT_ATTEMPTED');
+ const invalid=projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'BEFORE_CLAIM_SOURCE',reason:'SIMULATED_WORK_SOURCE_CHANGED',elapsed_ms:NaN,remaining_ms:-1});assert.equal(invalid?.elapsed_ms,null);assert.equal(invalid?.remaining_ms,null);
+});
+
+test('coupled preclaim diagnostic native UNKNOWN is not no-new-claim; fixed phase/reason whitelist',()=>{
+ const base={checkpoint_revision:74,checked_at_ms:now,elapsed_ms:42,remaining_ms:2,minimum_execution_budget_ms:100};
+ assert.equal(projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'NATIVE_CLAIM',reason:'NATIVE_CLAIM_UNKNOWN'})?.claim_state,'UNKNOWN');
+ assert.equal(projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'NATIVE_CLAIM',reason:'MODELED_JOINT_SOWING_PRECLAIM_BUDGET_NOT_CURRENT'})?.claim_state,'NO_NEW_CLAIM');
+ assert.equal(projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'NATIVE_CLAIM',reason:'raw-secret-token'}),null);
+ assert.equal(projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'SELECTION',reason:'NATIVE_CLAIM_UNKNOWN'}),null);
+ assert.equal(projectCoupledWorkPreclaimDiagnosticV1({...base,phase:'__proto__',reason:'NATIVE_CLAIM_UNKNOWN'}),null);
 });

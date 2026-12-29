@@ -1,6 +1,6 @@
 import test from 'node:test';
-import assert from 'node:assert/strict';
-import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress} from './manager_registered_a_full_model_observer_v1.mjs';
+import assert from 'node:assert/strict';import {digest} from '../../src/domain/field/soil_csv_p2_v1.ts';
+import {expiredUnclaimedMandatoryCoupledV1 as expired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress,observedCoupledPreclaimProgressV1 as preclaimProgress,observedCheckpointReferenceSummaryV1 as checkpointReference,assertObservedFullAModeledOperatingV1 as assertOperating} from './manager_registered_a_full_model_observer_v1.mjs';
 test('immutable paired source window expiry only stops incompletely settled original scope, never updates the work authority',()=>{
  const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:200,synchronized_model:{window:{start_ms:100,end_ms:180}},current_field:{window:{start_ms:90,end_ms:190}}};
  const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},c={WORK_CLAIM:1,WORK_RECEIPT:1,CHECKPOINT:10};
@@ -16,7 +16,7 @@ test('coupled reprepare logs only typed exact comparison or actual reason and ef
 
 test('live independent progress is count-only, omits identities and does not invent authorization',()=>{
  const p={at_ms:100,checkpoint_revision:94,counts:{CHECKPOINT:94,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,HARVEST_MODEL_CLAIM:-1,PRIVATE_KEY:123},source_event_ref:'private-source',reason:'PRIVATE_RAW_REASON',plan_lines:[{candidate_id:'SECRET'}],terminal_reason:null};
- assert.deepEqual(summary(p,null),{test_only:true,production_hold:true,physical_execution:false,observed_at_ms:100,checkpoint_revision:94,counts:{CHECKPOINT:94,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,RECEIPT:0,HARVEST_MODEL_CLAIM:null,HARVEST_MODEL_EFFECT:0,HARVEST_OBSERVATION:0},durable_authorization_count:null,terminal_observed:false});
+ assert.deepEqual(summary(p,null),{test_only:true,production_hold:true,physical_execution:false,observed_at_ms:100,checkpoint_revision:94,counts:{CHECKPOINT:94,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,RECEIPT:0,HARVEST_MODEL_CLAIM:null,HARVEST_MODEL_EFFECT:0,HARVEST_OBSERVATION:0},durable_authorization_count:null,terminal_observed:false,checkpoint_reference:{reference_only:true,independent_qualification_or_work_outcome_proof:false,state:null,reason:null,plan_lines_observed:true,all_line_names_supported:false,independent_joint_p_qualification_observed:null,candidates:[]}});
  const end=summary({...p,terminal_reason:'MODEL_SEASON_COMPLETION_REFERENCE'},{durable_authorization_count:1,consent_fact_refs:['private']});
  assert.equal(end.durable_authorization_count,1);assert.equal(end.terminal_observed,true);assert(!JSON.stringify(end).includes('private'));
  assert.equal(summary({},null).counts.WORK_CLAIM,null);
@@ -38,4 +38,52 @@ test('new coupled typed diagnostics report current durable counts only, never pr
  }
  assert.deepEqual(coupledProgress(log(base),{at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:-1}},new Set()),[]);
  assert.deepEqual(coupledProgress(log(base),{at_ms:101},new Set()),[]);
+});
+
+test('opted-in full-A observer requires independent exact storage sales, original price/hash and no actual operating authority',()=>{
+ const flags={test_only:true,physical_execution:false,action_authority:false},scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'pf'},consent={scope,actor_id:'manager',approval_ref:'consent'},signed=x=>({...x,content_sha256:digest(x)}),day='2027-09-25',source_hash='a'.repeat(64),completion_hash='b'.repeat(64);
+ const c={buyer_source_ref:'buyer-doc',price_minor_per_kg:125,currency:'USD',sale_start_day:day,sale_end_day:'2027-10-01',costs:[{kind:'COST',source_ref:'dryer-doc',line_ref:'1',item:'flat model service',occurred_on:day,amount_minor:2500,currency:'USD'}]},originalOperating={approval_ref:'independent-buyer',contract:c};
+ const batches=[{batch_ref:'b1',dry_mass_kg:30,stored_at_ms:100,route_source_refs:['t1','d1','s1']},{batch_ref:'b2',dry_mass_kg:15,stored_at_ms:200,route_source_refs:['t2','d2','s2']}],completion={content_sha256:completion_hash,world_ref:'model-world',observed_at_ms:250,valid_until_ms:1000,batches},closureFact={record_json:{payload:completion}};
+ const rows=batches.map(b=>({fact_id:b.route_source_refs[2],source:'test-only/independent-harvest-route-observation/v1',occurred_at:new Date(b.stored_at_ms).toISOString(),record_json:{type:'modeled_harvest_route_observation_v1',payload:signed({...flags,scope,consent_ref:consent.approval_ref,world_ref:completion.world_ref,source_original_sha256:source_hash,kind:'STORAGE_RECEIVED',batch_ref:b.batch_ref,mass_kg:b.dry_mass_kg,after_state:{stored_dry_kg:b.dry_mass_kg}})}}));
+ const sales=batches.map((b,i)=>({kind:'SALE',source_ref:c.buyer_source_ref,line_ref:String(i+1),item:'model dry grain',occurred_on:day,quantity:b.dry_mass_kg,unit:'kg',amount_minor:b.dry_mass_kg*c.price_minor_per_kg,currency:c.currency})),voucher=signed({...flags,scope,actor_id:consent.actor_id,consent_ref:consent.approval_ref,world_ref:completion.world_ref,approval_ref:originalOperating.approval_ref,model_completion_sha256:completion_hash,buyer_source_document_sha256:'c'.repeat(64),source_original_sha256:source_hash,source_admission_sha256:'d'.repeat(64),observed_at_ms:300,valid_until_ms:1000,semantics:'INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL',records:{program_id:scope.program_id,program_fact_id:scope.program_fact_id,lines:[...c.costs,...sales]},sale_allocations:sales.map((s,i)=>({source_ref:s.source_ref,line_ref:s.line_ref,batch_ref:batches[i].batch_ref,quantity_kg:s.quantity}))});
+ const voucherRow={fact_id:'voucher',source:'test-only/independent-season-operating-voucher/v1',occurred_at:new Date(voucher.observed_at_ms).toISOString(),record_json:{type:'modeled_season_operating_voucher_v1',payload:voucher}},op={...flags,scope,status:'MODEL_OPERATING_REFERENCE',semantics:'MODELED_RECORDED_LINES_ONLY_NOT_ACTUAL_NOT_NET_PROFIT',completion_sha256:completion_hash,voucher_fact_id:voucherRow.fact_id,voucher_sha256:voucher.content_sha256,modeled_stored_dry_kg:45,modeled_sold_dry_kg:45,modeled_remaining_unsold_kg:0,years:[{year:'2027',totals:[{currency:'USD',modeled_cost_minor:2500,modeled_sales_minor:5625,modeled_difference_minor:3125}]}],actual_cost:null,actual_revenue:null,current_season_close_authority:false};
+ const args={originalOperating,closure:{modeled_operating_reference:op},closureFact,independentRows:[...rows,voucherRow],consent,stored:45};assert.equal(assertOperating(args).actual_business_complete,false);
+ assert.throws(()=>assertOperating({...args,independentRows:[...args.independentRows,{...voucherRow,fact_id:'duplicate'}]}));
+ assert.throws(()=>assertOperating({...args,independentRows:args.independentRows.filter(r=>r.fact_id!=='s1')}));
+ assert.throws(()=>assertOperating({...args,originalOperating:{...originalOperating,contract:{...c,price_minor_per_kg:1}}}));
+ assert.throws(()=>assertOperating({...args,closure:{modeled_operating_reference:{...op,current_season_close_authority:true}}}));
+ const {content_sha256,...vb}=structuredClone(voucher);vb.records.lines.find(x=>x.kind==='SALE').quantity++;const replaced=signed(vb);
+ assert.throws(()=>assertOperating({...args,closure:{modeled_operating_reference:{...op,voucher_sha256:replaced.content_sha256}},independentRows:[...rows,{...voucherRow,record_json:{...voucherRow.record_json,payload:replaced}}]}));
+});
+
+test('heartbeat reports only original checkpoint reference fields, including the coupled release marker, never P qualification or outcome',()=>{
+ const progress={at_ms:200,checkpoint_revision:79,state:'REVIEW_REQUIRED',reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',source_event_ref:'PRIVATE_SOURCE',counts:{CHECKPOINT:79,WORK_CLAIM:1,WORK_RECEIPT:1},plan_lines:[
+  {candidate_id:'N_BASE_REFERENCE',status:'NO_WORK_NEEDED',reason:'ZERO_REFERENCE_QUANTITY_NO_WORK',modeled_spring_band_n_present:false,private_id:'PRIVATE_N'},
+  {candidate_id:'P_BASE_REFERENCE',status:'AWAIT_SCIENCE_WINDOW',reason:'COUPLED_OPERATION_CAPABILITY_NOT_ESTABLISHED',modeled_spring_band_n_present:true,qualification:{private:'PRIVATE_P'}},
+  {candidate_id:'SOWING_REFERENCE',status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION',current_coupled_sowing_release_present:true,future_sowing_forecast_only_present:false,scope:{private:'PRIVATE_SCOPE'}}
+ ]};
+ const out=summary(progress,null).checkpoint_reference;
+ assert.deepEqual(out,{reference_only:true,independent_qualification_or_work_outcome_proof:false,state:progress.state,reason:progress.reason,plan_lines_observed:true,all_line_names_supported:true,independent_joint_p_qualification_observed:null,candidates:[
+  {candidate_id:'N_BASE_REFERENCE',status:'NO_WORK_NEEDED',reason:'ZERO_REFERENCE_QUANTITY_NO_WORK',modeled_spring_band_n_present:false,current_coupled_sowing_release_present:null,future_sowing_forecast_only_present:null},
+  {candidate_id:'P_BASE_REFERENCE',status:'AWAIT_SCIENCE_WINDOW',reason:'COUPLED_OPERATION_CAPABILITY_NOT_ESTABLISHED',modeled_spring_band_n_present:null,current_coupled_sowing_release_present:null,future_sowing_forecast_only_present:null},
+  {candidate_id:'SOWING_REFERENCE',status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION',modeled_spring_band_n_present:null,current_coupled_sowing_release_present:true,future_sowing_forecast_only_present:false}
+ ]});
+ assert(!JSON.stringify(out).includes('PRIVATE'));
+ const bad=checkpointReference({...progress,state:'PRIVATE_STATE',reason:'PRIVATE_REASON',plan_lines:[
+  {candidate_id:'PRIVATE_CANDIDATE',status:'NO_WORK_NEEDED',reason:'PRIVATE_REASON'},
+  {candidate_id:'SOWING_REFERENCE',status:'PRIVATE_STATUS',reason:'PRIVATE_REASON',current_coupled_sowing_release_present:{private:'PRIVATE'},future_sowing_forecast_only_present:'false'}
+ ]});
+ assert.equal(bad.state,null);assert.equal(bad.reason,null);assert.equal(bad.all_line_names_supported,false);
+ assert.deepEqual(bad.candidates,[{candidate_id:'SOWING_REFERENCE',status:null,reason:null,modeled_spring_band_n_present:null,current_coupled_sowing_release_present:null,future_sowing_forecast_only_present:null}]);
+ assert(!JSON.stringify(bad).includes('PRIVATE'));assert.equal(checkpointReference({...progress,plan_lines:[progress.plan_lines[0],progress.plan_lines[0]]}).candidates.length,0);
+ assert.equal(checkpointReference({...progress,checkpoint_revision:null}),null);assert.equal(checkpointReference({...progress,plan_lines:null}).plan_lines_observed,false);
+});
+
+test('preclaim diagnostic preserves nullable measurements and unknown native state, never inferred outcome or secret fields',()=>{
+ const raw={phase:'NATIVE_CLAIM',reason:'NATIVE_CLAIM_UNKNOWN',checkpoint_revision:79,checked_at_ms:100,elapsed_ms:null,remaining_ms:null,minimum_execution_budget_ms:null,claim_state:'UNKNOWN',test_only:true,action_authority:false,secret:'PRIVATE_VALUE'};
+ const line=o=>'LOCAL_COUPLED_WORK_PRECLAIM '+JSON.stringify(o);
+ const dx=sanitized([line(raw),line({...raw,claim_state:'NO_NEW_CLAIM'}),line({...raw,reason:'PRIVATE_UPPERCASE'}),line({...raw,test_only:false})].join('\n'));
+ assert.equal(dx.entries.length,1);assert.equal(dx.entries[0].claim_state,'UNKNOWN');assert.equal(dx.entries[0].elapsed_ms,null);assert(!JSON.stringify(dx).includes('PRIVATE'));
+ const p={at_ms:101,checkpoint_revision:79,counts:{CHECKPOINT:79,WORK_CLAIM:1,WORK_RECEIPT:1}},seen=new Set();
+ const live=preclaimProgress(dx,p,seen);assert.equal(live.length,1);assert.equal(live[0].claim_state,'UNKNOWN');assert.equal(live[0].independent_claim_or_outcome_proof,false);assert.equal(live[0].durable_counts.WORK_CLAIM,1);assert.deepEqual(preclaimProgress(dx,p,seen),[]);assert.deepEqual(preclaimProgress(dx,{...p,at_ms:99},new Set()),[]);
 });

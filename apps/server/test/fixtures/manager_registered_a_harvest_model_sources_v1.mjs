@@ -57,8 +57,8 @@ export function createManagerLocalApprovedAHarvestFixtureRegistryV1({readProduct
   try{const a=readIndependentOwnerSource(),o=readProductOwnerAdmission(),now=clock(),p=o?.modeled_work;
    if(!isDeepStrictEqual(a,expected)||a.schema!=='geox.independent-A-harvest-fixture-owner.v1'||a.status!=='ACTIVE'||a.mode!=='TEST_ONLY'||a.source_lane!=='SIMULATED_DEV_ONLY'||!Object.entries(flags).every(([k,v])=>a[k]===v)||!o||o.approval_ref!==a.owner_ref||o.status!=='ACTIVE'||o.subject!==a.subject||!p||!whole(a.approved_at_ms)||!whole(a.valid_until_ms)||now<a.approved_at_ms||now>=Math.min(a.valid_until_ms,Date.parse(o.expires_at))||
      !same(a.scope,a.scope,fieldKeys)||!id(a.actor_id)||!id(a.cultivar_id)||!hash(a.seed_label_sha256)||!day(a.season_start)||!day(a.season_end)||a.region!=='CA-MB'||a.crop_code!=='CORN'||a.product_type!=='GRAIN_MAIZE'||!a.geometry||!exact(a.devices,roles)||!Object.values(a.devices).every(id)||new Set(Object.values(a.devices)).size!==11||
-     !exact(a.policy_refs,['generic_capability_set_approval_ref','generic_harvest_approval_ref','generic_harvest_observation_approval_ref','generic_harvest_world_ref'])||Object.entries(a.policy_refs).some(([k,v])=>!id(v)||p[k]!==v)||!exact(a.source_refs,['raw_owner','raw','method','review','world_owner','route',...(a.source_refs?.completion_scope?['completion_scope']:[])])||!Object.values(a.source_refs).every(id)||
-     !Array.isArray(a.raw_observations)||!a.raw_observations.length||!a.world_model)return null;
+     !exact(a.policy_refs,['generic_capability_set_approval_ref','generic_harvest_approval_ref','generic_harvest_observation_approval_ref','generic_harvest_world_ref'])||Object.entries(a.policy_refs).some(([k,v])=>!id(v)||p[k]!==v)||!exact(a.source_refs,['raw_owner','raw','method','review','world_owner','route',...(a.source_refs?.completion_scope?['completion_scope']:[]),...(a.source_refs?.operating?['operating']:[])])||!Object.values(a.source_refs).every(id)||
+     !Array.isArray(a.raw_observations)||!a.raw_observations.length||!a.world_model||!!a.source_refs?.operating!==!!(a.world_model.operating_documents||a.world_model.operating_contract)||a.world_model.operating_documents&&a.world_model.operating_contract||a.source_refs?.operating&&!a.source_refs?.completion_scope)return null;
    const refs=[a.owner_ref,...Object.values(a.policy_refs),...Object.values(a.source_refs),...Object.values(a.devices)];if(new Set(refs).size!==refs.length)return null;
    // Independently preapproved exact common native partition, not a new
    // binding or a manager-requested device capability.
@@ -83,11 +83,20 @@ export function createManagerLocalApprovedAHarvestFixtureRegistryV1({readProduct
    const world={...common,schema:'geox.independent-virtual-A-harvest-world.v1',semantics:'INDEPENDENT_VIRTUAL_RECOVERABLE_STANDING_GRAIN_STOCK_NOT_YIELD_FORECAST',...structuredClone(a.world_model)};
    const store=obj=>{const bytes=Buffer.from(JSON.stringify(obj)),h=sha(bytes);originalBytes.set(h,bytes);return h;};const rawSha=store(raw),worldSha=store(world);
    const admission={...flags,status:'ACTIVE',scope:common.scope,actor_id:common.actor_id,consent_ref:common.consent_ref,world_ref:common.world_ref,devices:structuredClone(a.devices),approved_at_ms:a.approved_at_ms,valid_until_ms:until};
-   const admissions={raw:seal({...admission,purpose:'INDEPENDENT_A_CURRENT_HARVEST_RAW_SOURCE_TEST_ONLY',approval_ref:a.source_refs.raw_owner,raw_approval_ref:a.source_refs.raw,method_approval_ref:a.source_refs.method,review_approval_ref:a.source_refs.review,source_original_sha256:rawSha,source_digest:a.source_digest,direct_maturity_source_sha256:a.direct_maturity_source_sha256,boundary_sha256:identity.boundary_sha256,cultivar_id:identity.cultivar_id,max_age_ms:a.max_age_ms,kernel_support:'INDEPENDENT_REPRESENTATIVE_WET_BASIS_PREHARVEST',phenology_support:'INDEPENDENT_REPRESENTATIVE_BLACK_LAYER_PREHARVEST'}),world:seal({...admission,purpose:'INDEPENDENT_A_HARVEST_WORLD_TEST_ONLY',approval_ref:a.source_refs.world_owner,route_approval_ref:a.source_refs.route,...(a.source_refs.completion_scope?{completion_scope_approval_ref:a.source_refs.completion_scope}:{}),source_original_sha256:worldSha})};
+   const admissions={raw:seal({...admission,purpose:'INDEPENDENT_A_CURRENT_HARVEST_RAW_SOURCE_TEST_ONLY',approval_ref:a.source_refs.raw_owner,raw_approval_ref:a.source_refs.raw,method_approval_ref:a.source_refs.method,review_approval_ref:a.source_refs.review,source_original_sha256:rawSha,source_digest:a.source_digest,direct_maturity_source_sha256:a.direct_maturity_source_sha256,boundary_sha256:identity.boundary_sha256,cultivar_id:identity.cultivar_id,max_age_ms:a.max_age_ms,kernel_support:'INDEPENDENT_REPRESENTATIVE_WET_BASIS_PREHARVEST',phenology_support:'INDEPENDENT_REPRESENTATIVE_BLACK_LAYER_PREHARVEST'}),world:seal({...admission,purpose:'INDEPENDENT_A_HARVEST_WORLD_TEST_ONLY',approval_ref:a.source_refs.world_owner,route_approval_ref:a.source_refs.route,...(a.source_refs.completion_scope?{completion_scope_approval_ref:a.source_refs.completion_scope}:{}),...(a.source_refs.operating?{operating_approval_ref:a.source_refs.operating}:{}),source_original_sha256:worldSha})};
    scopedOriginal={key:structuredClone(key),admissions:structuredClone(admissions)};return admissions;
   }catch{return null;}
  };
  return Object.freeze({supportsIndependentSourcePolicy,readScopedSourceAdmissions,readSourceOriginal:h=>{const a=active(),b=originalBytes.get(h);return a&&b?Buffer.from(b):null;}});
+}
+
+// Explicit, separate TEST_ONLY buyer source for the opt-in normal full-A
+// scenario. These are independent fixture contract terms, not market prices,
+// estimated output, actual expenses or an actual trading authorization.
+export function buildApprovedAIndependentBuyerContractFixtureV1({owner,modelCalendar}={}){
+ if(process.env.NODE_ENV!=='test'||process.env.MCFT_I1_TEST_ONLY!=='1'||owner?.mode!=='TEST_ONLY'||owner.status!=='ACTIVE'||owner.production_hold!==true||owner.physical_execution!==false||!id(owner.approval_ref)||Date.parse(owner.expires_at)<=Date.now()||modelCalendar?.season_start!=='2027-05-01'||modelCalendar?.season_end!=='2027-10-31'||modelCalendar?.last_logical_day!=='2027-10-01')throw Error('A_BUYER_FIXTURE_EXPLICIT_MODEL_SCOPE_REQUIRED');
+ const prefix='TEST_ONLY-A-HARVEST-'+sha(owner.approval_ref).slice(0,12);
+ return {operating_approval_ref:prefix+'-source-independent-buyer-contract',operating_contract:{semantics:'INDEPENDENT_PREAPPROVED_MODELED_BUYER_CONTRACT_NOT_ACTUAL',buyer_source_ref:prefix+'-independent-buyer-document',price_minor_per_kg:125,currency:'USD',sale_start_day:'2027-09-25',sale_end_day:'2027-10-01',costs:[{kind:'COST',source_ref:prefix+'-independent-flat-service-invoice',line_ref:'1',item:'independent modeled drying and storage service',occurred_on:'2027-09-25',amount_minor:2500,currency:'USD'}]}};
 }
 
 // Existing normal-host test observer convenience. The caller has already
@@ -101,7 +110,13 @@ export function writeRegisteredAHarvestModelFixtureV1({write,owner,profile,geome
  const roleNames=Object.fromEntries(Object.entries(devices).map(([key,d])=>[d,{role:key==='phenology'?'HARVEST_PHENOLOGY_A':'HARVEST_'+key.toUpperCase(),template_code:'simulated_review_source'}]));
  const modelData=model??buildApprovedAHarvestFixtureModelV1({devices,start:iso(Date.parse(modelCalendar.model_start_day)+86400000).slice(0,10),end:modelCalendar.last_logical_day});
  const policy_refs=Object.fromEntries(['generic_capability_set_approval_ref','generic_harvest_approval_ref','generic_harvest_observation_approval_ref','generic_harvest_world_ref'].map(k=>[k,policy[k]]));if(!Object.values(policy_refs).every(id))throw Error('A_FIXTURE_HARVEST_POLICY_REQUIRED');
- const source_refs=Object.fromEntries(['raw_owner','raw','method','review','world_owner','route','completion_scope'].map(k=>[k,prefix+'-source-'+k]));
+ const source_refs=Object.fromEntries(['raw_owner','raw','method','review','world_owner','route','completion_scope',...(modelData.world_model.operating_documents?['operating']:[])].map(k=>[k,prefix+'-source-'+k]));
+ // A dynamic contract must carry its own approval in the independently
+ // signed pre-plan model template. Merely supplying prices cannot mint it.
+ if(modelData.world_model.operating_contract){
+  if(modelData.world_model.operating_documents||!id(modelData.operating_approval_ref)||[owner.approval_ref,...Object.values(policy_refs),...Object.values(source_refs),...Object.values(devices)].includes(modelData.operating_approval_ref))throw Error('A_FIXTURE_INDEPENDENT_BUYER_APPROVAL_REQUIRED');
+  source_refs.operating=modelData.operating_approval_ref;
+ }else if(modelData.operating_approval_ref!==undefined)throw Error('A_FIXTURE_UNBOUND_BUYER_APPROVAL');
  const approvedWorld={...modelData.world_model,completion_scope:{approval_ref:source_refs.completion_scope,semantics:'INDEPENDENT_MODEL_GRAIN_CROP_PRESENCE_BY_COMPLETE_STANDING_HARVEST_AND_ROUTE_TEST_ONLY',model_scope:'CURRENT_GRAIN_PRODUCTION_MODEL_ONLY',modeled_crop_presence_before_completion:'ACTIVE_MODELED_GRAIN_CROP',modeled_crop_presence_after_verified_completion:'NO_ACTIVE_MODELED_GRAIN_CROP_REMAINS',coverage:'COMPLETE_MODEL_STANDING_GRAIN_STOCK_NOT_ACTUAL_FIELD_CENSUS'}};
  // Hashes are the original retained Manitoba provincial source manifest
  // and direct maturity original. Actual source/copyright/licence/growth
@@ -120,3 +135,7 @@ export function registeredAHarvestFixtureV1({readPrivateJson,readProductOwnerAdm
  const registry=createManagerLocalApprovedAHarvestFixtureRegistryV1({readProductOwnerAdmission,readIndependentOwnerSource:()=>readPrivateJson('a-harvest-independent-owner-source.json'),clock});
  return createHarvestCapability({...registry,readRetainedOriginals,clock});
 }
+
+// Earlier isolated fixture entry names alias the single independent source
+// adapter. No financial verification logic is duplicated in tests.
+export {sealIndependentABuyerStorageContractV1 as sealIndependentABuyerFixtureContractV1,readIndependentABuyerStorageDocumentsV1 as readIndependentABuyerStorageDocumentsFixtureV1} from '../../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs';

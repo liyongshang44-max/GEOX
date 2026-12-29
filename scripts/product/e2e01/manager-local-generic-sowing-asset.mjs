@@ -88,17 +88,21 @@ export function prepareManagerLocalGenericSowingAssetV1({pool,writerPool,install
   if(await existingWork()||!(await raw('receipt_token'))?.absent||!(await raw('receipt_quantity'))?.absent)return null;
   const when=await nowAfter(Math.max(b.field_bound_ts_ms,b.admitted_since_ms));return when&&await publishStock(b,x.initial_stock,when)?(await loadStock(b,x.initial_stock))?.pin??null:null;
  }
- const planning={mode:'TEST_ONLY',async readSimulatedResources(req){
+ // The private pin belongs only to the enclosing seed evidence read.
+ // Never let callers supply a pin, or reuse one across calls. The native
+ // planner and all original independent final exact checks still run.
+ async function readSeedResourceSnapshot(req,pin=null){
   if(!same(req.scope,scope,keys.slice(0,6))||req.program_fact_id!==program_fact_id||!req.candidate_ids.includes(candidate_id)||!await authorized())return null;
-  const lot=await readLot(),b=await readBinding(),stock=b&&await loadStock(b);if(!lot||!stock||stock.absent)return null;
+  const lot=pin?pin.lot:await readLot(),b=pin?pin.b:await readBinding(),stock=pin?pin.stock:b&&await loadStock(b);if(!lot||!b||!stock||stock.absent)return null;
   const r=await native.readSimulatedResources(req),row=r?.rows?.find(y=>y.candidate_id===candidate_id),expiry=Math.min(r?.valid_until_ms??0,stock.at+x.max_age_ms,lot.valid_until_ms);
   if(!row||row.resource_ref!==resource_ref||row.quantity_unit!=='SEEDS'||row.available_quantity!==stock.stock||row.duration_ms!==x.duration_ms||Date.now()>=expiry||!eq(await readBinding(),b)||!eq(await loadStock(b),stock)||!eq(await readLot(),lot)||!await authorized())return null;
   return {...r,source_ref:'sim-seed-resource-'+digest([r.source_ref,stock.pin,b.native_binding_sha256,lot.seed_lot_sha256,lot.seed_quality_sha256,d.source_approval_ref]),valid_until_ms:expiry,rows:[{...row,windows:row.windows.map(w=>({...w,end_ms:Math.min(w.end_ms,expiry)})).filter(w=>w.start_ms<w.end_ms)}]};
- }};
+ }
+ const planning={mode:'TEST_ONLY',readSimulatedResources:req=>readSeedResourceSnapshot(req)};
  async function readCurrentSeedResourceEvidence(){
   if(!await authorized())return null;const b=await readBinding(),lot=await readLot(),s=b&&await loadStock(b);
   if(!b||!lot||!s||s.absent)return null;
-  const r=await planning.readSimulatedResources({scope,program_fact_id,candidate_ids:[candidate_id]});if(!r||!await authorized()||!eq(await readBinding(),b)||!eq(await loadStock(b),s))return null;
+  const r=await readSeedResourceSnapshot({scope,program_fact_id,candidate_ids:[candidate_id]},{lot,b,stock:s});if(!r||!await authorized()||!eq(await readBinding(),b)||!eq(await loadStock(b),s))return null;
   const body={...flags,scope,program_fact_id,status:'READ_ONLY_MODELED_SEEDER_RESOURCE_CURRENT',semantics:'INDEPENDENT_CURRENT_MODELED_SEEDER_RESOURCE_NOT_EXECUTION',candidate_id,device_id:device,device_bound_at_ms:b.field_bound_ts_ms,resource_ref,native_resource_source_ref:r.source_ref,observed_at_ms:s.at,valid_until_ms:r.valid_until_ms,available_modeled_seeds:s.stock,source_approval_ref:d.source_approval_ref,seed_lot_ref:lot.seed_lot_ref,seed_lot_sha256:lot.seed_lot_sha256,seed_quality_ref:lot.seed_quality_ref,seed_quality_sha256:lot.seed_quality_sha256,lot_code:lot.lot_code,native_binding_sha256:b.native_binding_sha256,stock_before_ref:s.rows[0].ref};
   const fact_id='model-seeder-resource-'+digest(body),source='test-only/independent-modeled-seeder-resource-proof/v1',record_json={type:'modeled_seeder_resource_snapshot_v1',payload:body},occurred_at=new Date(s.at).toISOString();
   await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[fact_id,occurred_at,source,JSON.stringify(record_json)]);

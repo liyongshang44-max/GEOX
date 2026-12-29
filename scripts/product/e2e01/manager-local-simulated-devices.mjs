@@ -665,8 +665,21 @@ export function prepareManagerLocalPreseasonDevicesV1(config){return prepareMana
 export function prepareManagerLocalSeasonDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,season:true});}
 export function prepareManagerLocalHarvestReviewDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:false,season:false,harvestReview:true});}
 export function prepareManagerLocalSowingDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:false,season:false,harvestReview:false,sowingOnly:true});}
-export function prepareManagerLocalCommonDevicesV1({pool,writerPool,installationPool,profile,readAdmission,readCommonGrant,readPartGrants,readCurrentSnapshot}){
- return prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,sharedInstallation:{readCommonGrant,readPartGrants,readCurrentSnapshot}});
+// Same synchronous call only: the trusted existing provider supplies the
+// two independently bracketed source/grant reads and exact owner admission.
+// The typed installation resolver and original initial identity still apply.
+// This never accepts a bare cached grant or omits the final original reread.
+export function currentManagerLocalCommonInstallationStateV1({initial,initialPlan,profile,readCurrentAdmissionSnapshot,clock=Date.now}){
+ try{
+  if(typeof readCurrentAdmissionSnapshot!=='function')return false;
+  const pair=readCurrentAdmissionSnapshot();
+  if(!exactFields(pair,['admission','snapshot'])||!isDeepStrictEqual(pair.admission,initial)||!validManagerLocalGenericSowingDeviceAdmissionV1(pair.admission,clock()))return false;
+  const plan=resolveManagerLocalCommonInstallationV1({admission:pair.admission,profile,readCurrentSnapshot:()=>pair.snapshot,clock});
+  return !!plan&&isDeepStrictEqual(plan,initialPlan);
+ }catch{return false;}
+}
+export function prepareManagerLocalCommonDevicesV1({pool,writerPool,installationPool,profile,readAdmission,readCommonGrant,readPartGrants,readCurrentSnapshot,readCurrentAdmissionSnapshot}){
+ return prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,sharedInstallation:{readCommonGrant,readPartGrants,readCurrentSnapshot,readCurrentAdmissionSnapshot}});
 }
 export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,preseason=false,season=false,harvestReview=false,sowingOnly=false,sharedInstallation=null}){
  must(process.env.NODE_ENV!=='production'&&[pool,writerPool,installationPool].every(p=>typeof p?.query==='function'&&typeof p?.connect==='function')&&
@@ -679,7 +692,11 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  must(validAdmission(initial)&&scopeMatches(scope,scope)&&validId(actor_id),'ISOLATED_SIMULATED_DEVICE_INSTALLATION_NOT_ADMITTED');
  const until=shared?Date.parse(sharedPlan.grant.valid_until):harvestReview&&initial.harvest_route_source_admission?Math.min(Date.parse(initial.expires_at),initial.harvest_route_source_admission.valid_until_ms):sowingOnly?Math.min(Date.parse(initial.expires_at),d.valid_until_ms):Date.parse(initial.expires_at),installerActor='TEST_ONLY-device-installer-'+sha(d.installation_approval_ref).slice(0,16);
  let closed=false,activeConsent=null;
- const active=()=>{try{const a=readAdmission();return !closed&&validAdmission(a)&&isDeepStrictEqual(a,initial);}catch{return false;}};
+ const active=()=>{try{
+  if(closed)return false;
+  if(shared&&typeof sharedInstallation.readCurrentAdmissionSnapshot==='function')return currentManagerLocalCommonInstallationStateV1({initial,initialPlan:sharedPlan,profile,readCurrentAdmissionSnapshot:sharedInstallation.readCurrentAdmissionSnapshot})&&!closed;
+  const a=readAdmission();return !closed&&validAdmission(a)&&isDeepStrictEqual(a,initial);
+ }catch{return false;}};
  const startupAt=Date.now(),startupStage=(stage,completed,total)=>{if(shared)console.log('TEST_ONLY_COMMON_NATIVE_INSTALLATION_PROGRESS',JSON.stringify({stage,completed,total,at_ms:Date.now(),elapsed_ms:Date.now()-startupAt}));};
  startupStage('SQL_ROLE_BOUNDARY',0,3);
  const roles=await Promise.all([verifyDeviceDb(pool),verifyDeviceDb(writerPool),verifyDeviceDb(installationPool)]);
