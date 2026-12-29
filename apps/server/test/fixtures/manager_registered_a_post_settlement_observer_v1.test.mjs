@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {observedPostSettlementProgressV1 as project} from './manager_registered_a_post_settlement_observer_v1.mjs';
+const plan='TEST_ONLY-plan',scope={program_fact_id:plan,tenant_id:'private-tenant'},H='2026-12-29T17:00:00.000Z',H2='2026-12-29T18:00:00.000Z',h=Date.parse(H),t='2026-12-29T16:58:00.000Z';
+const thermal=(day,at=t,more={})=>({program_fact_id:plan,logical_day:day,actual_observed_at:at,actual_retained_at:at,test_only:true,actual_field_date:false,...more});
+const climate=(more={})=>({program_fact_id:plan,logical_time:H,actual_retained_at:t,test_only:true,actual_weather_observed:false,...more});
+const pre=(more={})=>({scope,logical:H,actual_observation:t,actual_observation_commit_ack:t,actual_source_commit_ack:t,cycle_ordinal:2,test_only:true,...more});
+const pair=(more={})=>({scope,logical:H,actual_published_at:H,cycle_ordinal:2,test_only:true,...more});
+const effect=(more={})=>({receipt:'sim-'+'a'.repeat(64),logical:H,actual_observed_at:H,cycle_ordinal:2,test_only:true,...more});
+const status=(more={})=>({status:'HOLD',reason:'MCFT_I1_WAIT_FOR_ACTUAL_SAMPLE_WINDOW',at:t,logical:H,cycle_ordinal:2,...more});
+const line=(marker,x)=>marker+' '+JSON.stringify({...x,source_ref:'PRIVATE-SOURCE-REF',raw_fact_ids:['PRIVATE-RAW'],source_hash:'PRIVATE_HASH',credential:'PRIVATE-TOKEN',native_pair:{body:'PRIVATE-BODY'}});
+const kinds=['GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED','GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED','D23_NATIVE_SOURCE_PRECOMMITTED','D23_NORMAL_HOST_NATIVE_PAIR_RETAINED','D23_WORLD_SOURCE_STATUS','D23_SIMULATED_WORLD_EFFECT_RETAINED'];
+const row=(idx,x)=>line(kinds[idx],x),view=rows=>project(rows.join('\n'),plan);
+test('same-plan typed source markers project only date/time/count; pair actual closure and effects are diagnostic only',()=>{
+ const x=view([row(0,thermal('2027-05-11')),row(0,thermal('2027-05-10')),row(0,thermal('2027-05-11')),row(1,climate()),row(2,pre()),row(3,pair()),row(4,status()),row(5,effect()),row(5,effect())]);
+ assert.deepEqual(x.thermal,{distinct_logical_days:2,last_logical_day:'2027-05-11',last_marker_at_ms:Date.parse(t)});
+ assert.deepEqual(x.climate,{distinct_hours:1,last_logical_hour_ms:h,last_marker_at_ms:Date.parse(t)});assert.deepEqual(x.rootzone_precommit,x.climate);
+ assert.deepEqual(x.native_pair,{distinct_hours:1,last_logical_hour_ms:h,last_marker_at_ms:h});
+ assert.equal(x.source_status_unscoped.scope_confirmed,false);assert.equal(x.source_status_unscoped.reason,'MCFT_I1_WAIT_FOR_ACTUAL_SAMPLE_WINDOW');
+ assert.equal(x.water_effect_markers_in_scoped_hours,1);assert.equal(x.independent_fact_proof,false);assert.equal(x.conflicting_duplicate_marker,false);
+ const text=JSON.stringify(x);for(const secret of ['PRIVATE','private-tenant',plan,'sim-'+'a'.repeat(64)])assert(!text.includes(secret),secret);
+});
+test('foreign plan, non-TEST_ONLY, malformed date/time, invalid original precommit/closure and arbitrary reason are ignored',()=>{
+ const foreign={program_fact_id:'foreign-plan'};
+ const x=view([row(0,thermal('2027-05-11',t,{program_fact_id:'foreign-plan'})),row(0,thermal('2027-02-30')),row(0,thermal('2027-05-11',t,{test_only:false})),row(0,thermal('2027-05-11',t,{actual_retained_at:'2026-12-29T16:55:00.000Z'})),row(1,climate({actual_retained_at:H})),row(1,climate({actual_weather_observed:true})),row(2,pre({scope:foreign})),row(2,pre({actual_source_commit_ack:H})),row(2,pre({actual_observation:'2026-12-29T16:54:59.000Z'})),row(3,pair({actual_published_at:t})),row(3,pair({scope:foreign})),row(4,status({reason:'PRIVATE_SOURCE_DENIED'})),row(4,status({logical:'2026-12-29T17:05:00.000Z'})),row(5,effect()),'D23_WORLD_SOURCE_STATUS SECRET',kinds[0]+' {bad json']);
+ assert.equal(x.thermal.distinct_logical_days,0);assert.equal(x.climate.distinct_hours,0);assert.equal(x.rootzone_precommit.distinct_hours,0);assert.equal(x.native_pair.distinct_hours,0);assert.equal(x.source_status_unscoped,null);assert.equal(x.water_effect_markers_in_scoped_hours,0);
+});
+test('conflicting duplication flagged; unscoped effect cannot count without observed exact-plan pair at its hour',()=>{
+ const x=view([row(0,thermal('2027-05-11')),row(0,thermal('2027-05-11',H)),row(3,pair()),row(5,effect({logical:H2,actual_observed_at:H2})),row(5,effect({receipt:'private-token'})),row(4,status()),row(4,status({status:'NATIVE_PAIR_RETAINED',reason:null,at:H})),row(4,status({reason:'MCFT_I1_SOURCE_REVOKED',at:t}))]);
+ assert.equal(x.conflicting_duplicate_marker,true);assert.equal(x.thermal.distinct_logical_days,1);assert.equal(x.water_effect_markers_in_scoped_hours,0);
+ assert.equal(x.source_status_unscoped.status,'NATIVE_PAIR_RETAINED');assert.equal(x.source_status_unscoped.scope_confirmed,false);
+});
+
+test('native exact-source publisher HOLD enum is retained without unknown reason or private source data',()=>{const x=view([row(4,status({reason:'MCFT_I1_PAIR_OR_SOURCE_NOT_CURRENT'})),row(4,status({reason:'PRIVATE-UNSUPPORTED',at:H})),row(4,status({status:'NATIVE_PAIR_RETAINED',reason:undefined,at:H}))]);assert.equal(x.source_status_unscoped.reason,'MCFT_I1_PAIR_OR_SOURCE_NOT_CURRENT');assert.equal(x.source_status_unscoped.scope_confirmed,false);assert(!JSON.stringify(x).includes('PRIVATE'));});

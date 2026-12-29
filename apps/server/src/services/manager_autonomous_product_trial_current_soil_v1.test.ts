@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
-import {verifyManagerAutonomousCurrentSoilAdmissionV1 as verify,readPreparedHarvestReferenceScopeCurrentV1 as harvestScope} from './manager_autonomous_product_trial_v1.js';
+import {verifyManagerAutonomousCurrentSoilAdmissionV1 as verify,readPreparedHarvestReferenceScopeCurrentV1 as harvestScope,readReturnedEngineeringReferenceScopeCurrentV1 as returnedScope} from './manager_autonomous_product_trial_v1.js';
 import {admitSimulatedScenarioObservationV1 as admit,simulatedScenarioCalendarDigestV1 as hash,type SimulatedScenarioCalendarV1} from './manager_simulated_scenario_calendar_v1.js';
 const scope={tenant_id:'tenant',project_id:'project',group_id:'group',field_id:'field',season_id:'season',program_id:'program'},f={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
 const c:SimulatedScenarioCalendarV1={...f,scope,program_fact_id:'fact',crop_code:'CORN',scenario_ref:'test',start_day:'2030-01-01',end_day:'2030-12-31',bindings:[{device_id:'independent-root-probe',source:'sim',max_age_ms:500,modeled_day_metric:'day',calendar_sha256_metric:'calendar',observations:[{metric:'soil_moisture',unit:'%VWC'}]}]};
@@ -46,4 +46,15 @@ test('absent combined harvest worker short-circuits unrelated consent and settle
  // whenever the independently current worker is present.
  calls.length=0;assert.equal(await harvestScope(()=>false,async()=>{calls.push('consent');return true;}),false);assert.equal(calls.length,0);
  calls.length=0;assert.equal(await harvestScope(()=>true,async()=>{calls.push('consent');return false;}),false);assert.deepEqual(calls,['consent']);
+});
+
+test('empty engineering provider preserves consent lifecycle check but omits only the final origin read',async()=>{
+ const calls:string[]=[];let consent=true,origin:unknown={retained:true};
+ const run=(rows:unknown,mixed=true)=>returnedScope(rows,async()=>{calls.push('consent');return consent;},mixed?async()=>{calls.push('origin');return origin;}:undefined);
+ assert.equal(await run([]),false);assert.deepEqual(calls,['consent']);
+ calls.length=0;consent=false;assert.equal(await run([]),false);assert.deepEqual(calls,['consent']);
+ calls.length=0;consent=true;assert.equal(await run([{candidate_id:'HARVEST'}]),true);assert.deepEqual(calls,['consent','origin']);
+ calls.length=0;origin=null;assert.equal(await run([{candidate_id:'HARVEST'}]),false);assert.deepEqual(calls,['consent','origin']);
+ calls.length=0;assert.equal(await run(undefined),false);assert.deepEqual(calls,['consent','origin']);
+ calls.length=0;assert.equal(await run([{}],false),true);assert.deepEqual(calls,['consent']);
 });

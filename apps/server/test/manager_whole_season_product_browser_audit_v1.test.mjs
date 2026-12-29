@@ -117,7 +117,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  };
 
  await planTab();
- await action('已确定玉米 · 新建计划季').click();
+ await action('已确定籽粒玉米 · 新建计划季').click();
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
  await page.getByLabel('计划开始日期').fill(annualJourney?'2025-04-01':'2041-04-01');
  await page.getByLabel('计划结束日期').fill(annualJourney?'2025-10-31':'2041-10-31');

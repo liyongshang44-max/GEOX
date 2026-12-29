@@ -239,6 +239,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     page.off('request',readOnlyWatch);
     await joint.r2.enableInventory();
     await tab('计划');
+    await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption('GRAIN_MAIZE');
     await (await optionalPlanInput(page,'计划种植面积 ha',{exact:true})).fill('20');
     await (await optionalPlanInput(page,'目标产量 t/ha',{exact:true})).fill('10');
     await (await optionalPlanInput(page,'种子标签品种代码',{exact:true})).fill('TEST-ONLY-B-CORN');
@@ -394,7 +395,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     // A single distinct scientific plan owns all new measure, inventory and revision writes below.
     // The older declared-work scenario above remains a separate negative/reference regression.
     const firstSowingName='TEST_ONLY first numerical sowing';
-    await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    await page.getByRole('button',{name:'已确定籽粒玉米 · 新建计划季',exact:true}).click();
     for(const [title,value] of [['计划名称',firstSowingName],['计划开始日期','2041-04-01'],['计划结束日期','2041-10-31'],['计划种植面积 ha','20'],['目标产量 t/ha','10']])await (await optionalPlanInput(page,title,{exact:true})).fill(value);
     const sowProgram=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
     assert.notEqual(sowProgram.payload.season_id,saved.payload.season_id);
@@ -1125,7 +1126,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    }
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){
-    await tab('总览',false);const newPlanStart=page.getByRole('region',{name:'现在可以做什么'});let entryWrites=0;const entryWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')entryWrites++;};page.on('request',entryWatch);await newPlanStart.getByRole('button',{name:'制定玉米生产计划',exact:true}).click();await page.getByLabel('计划开始日期',{exact:true}).waitFor();assert.equal(entryWrites,0);page.off('request',entryWatch);console.log('PASS PRODUCT_MANAGER_DIRECT_NEW_CORN_FORM_NO_WRITE_TEST_ONLY');
+    await tab('总览',false);const newPlanStart=page.getByRole('region',{name:'现在可以做什么'});let entryWrites=0;const entryWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')entryWrites++;};page.on('request',entryWatch);await newPlanStart.getByRole('button',{name:'制定籽粒玉米生产计划',exact:true}).click();await page.getByLabel('计划开始日期',{exact:true}).waitFor();assert.equal(entryWrites,0);page.off('request',entryWatch);console.log('PASS PRODUCT_MANAGER_DIRECT_NEW_CORN_FORM_NO_WRITE_TEST_ONLY');
     await page.getByLabel('计划开始日期',{exact:true}).fill('2028-04-01');
     await page.getByLabel('计划结束日期',{exact:true}).fill('2028-10-01');
     await (await optionalPlanInput(page,'计划种植面积 ha',{exact:true})).fill('100');

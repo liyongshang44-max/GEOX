@@ -2183,7 +2183,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(s2)await s2.prepare(field);
   // Use the same visible plan entry as the manager; never seed a plan table.
   await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
-  await action('已确定玉米 · 新建计划季').click();
+  await action(scientific?'已确定籽粒玉米 · 新建计划季':'已确定玉米 · 新建计划季').click();
   await page.getByLabel('计划名称').fill(label+' 玉米计划');
   await page.getByLabel('计划开始日期').fill(continuous?day(-1):'2041-04-01');
   await page.getByLabel('计划结束日期').fill(continuous?day(12):'2041-10-31');

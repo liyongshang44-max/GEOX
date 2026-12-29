@@ -85,13 +85,20 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    !same({...p.payload,program_fact_id:p.fact_id},scope,full.filter(k=>k!=='zone_id')))return null;
   return p;
  }
- async function boundary(){
+ async function boundary(withCropIdentity=false){
   const x=(await writerPool.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f
     JOIN public.field_polygon_v1 p ON f.tenant_id=p.tenant_id AND f.field_id=p.field_id
     WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,
    keys.slice(0,4).map(k=>scope[k]))).rows;
   if(x.length!==1||!x[0].polygon_geojson_json)return null;
-  return {boundary_version:String(x[0].updated_ts_ms),boundary_sha256:digest(x[0])};
+  const boundary_version=String(x[0].updated_ts_ms);
+  const native={boundary_version,boundary_sha256:digest(x[0])};
+  if(!withCropIdentity)return native;
+  // The original crop identity/owner source pins canonical geometry while
+  // MCFT's retained raw pair pins the native SQL row. Read both from the
+  // same actual row; never replace the MCFT custody identity with the crop pin.
+  const geometry=typeof x[0].polygon_geojson_json==='string'?JSON.parse(x[0].polygon_geojson_json):x[0].polygon_geojson_json;
+  return {...native,crop_identity_boundary_sha256:digest({geometry,updated_ts_ms:boundary_version})};
  }
  // The consent already owns the isolated model calendar. A separately
  // admitted cultivar policy is stored using the actual wall custody time;
@@ -216,9 +223,11 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  function assertCurrentSettledStage(stage,snapshot){try{return directLane&&!!directStage&&semanticHashV1(stage)===semanticHashV1(directStage.result)&&digest(snapshot)===digest(directStage.direct.settledSnapshot)&&directProofCurrent(directStage.direct,directStage.cropWaterUse.waterUse,directStage.cropWaterUse.direct.standardReference);}catch{return false;}}
  async function deriveDirect({program,logical_time:H}={}){
   const grant=permit();if(!grant||!instant(H)||!H.endsWith(':00:00.000Z')||Date.parse(H)>=grant.until)return held('I1_SCIENCE_OWNER_PERMIT_NOT_CURRENT');
-  const p=await readProgram(),b=await boundary(),w=grant.p.world;
-  if(!p||!b||program&&digest(program)!==digest(p)||p.payload.manager_reported_sowing||grant.p.boundary_version!==undefined&&grant.p.boundary_version!==b.boundary_version||grant.p.boundary_sha256!==undefined&&grant.p.boundary_sha256!==b.boundary_sha256)return held('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
+  const p=await readProgram(),boundaryProof=await boundary(true),w=grant.p.world;
+  if(!p||!boundaryProof||program&&digest(program)!==digest(p)||p.payload.manager_reported_sowing||grant.p.boundary_version!==undefined&&grant.p.boundary_version!==boundaryProof.boundary_version||grant.p.boundary_sha256!==undefined&&grant.p.boundary_sha256!==boundaryProof.crop_identity_boundary_sha256)return held('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
+  const {crop_identity_boundary_sha256,...b}=boundaryProof;
   const direct=await readDirectObservedEvidence({scope,logical_time:H,program:p}),id=direct?.cropIdentity;
+  if(grant.p.boundary_sha256!==undefined&&(!id||id.boundary_version!==b.boundary_version||id.boundary_sha256!==crop_identity_boundary_sha256))return held('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
   if(!id||id.cultivar_id!==w.cultivar_id||!direct?.settledSnapshot||!direct?.phenotype||!directCurrent(direct)||!permitCurrent(grant.hash))return held('I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT');
   const raw=await worldRecord(H,grant,id,b,null,direct);if(!raw||!directCurrent(direct)||!permitCurrent(grant.hash))return held('I1_SCIENCE_DIRECT_RETAINED_WORLD_NOT_CURRENT');
   const end=iso(Date.parse(H)+72*hr),recorded=raw.body.actual_retained_at;

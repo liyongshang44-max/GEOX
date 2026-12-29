@@ -27,6 +27,12 @@ const prefixCurrent=(old,next)=>!!old&&!!next&&digest(old.calendar)===digest(nex
  digest(old.input)===digest(next.input)&&validateSimulatedScenarioHistoryIntegrityV1(old.calendar,old.history)&&validateSimulatedScenarioHistoryIntegrityV1(next.calendar,next.history)&&
  old.history.admissions.length<=next.history.admissions.length&&old.history.admissions.every((a,i)=>a.admission_sha256===next.history.admissions[i]?.admission_sha256)&&
  old.history.admissions.at(-1)?.modeled_day===next.history.admissions.at(-1)?.modeled_day;
+// The Asset adapter below is exclusively the irrigation lane. Its current
+// source must not be overwritten by another independent measure's trigger.
+// The N_TOP notification and qualification/phenotype checks stay separate.
+export function readManagerLocalSeasonWaterObservationRefV1({rootSource}){
+ return rootSource?.latestObservationRef()??null;
+}
 // The original thermal projection binds actual immutable temperature custody.
 // A later same-day soil observation can extend the journal without changing
 // the already-bound thermal input. A new modeled day or any correction
@@ -155,7 +161,7 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
     readSnapshot:async()=>{const s=await snapshotReader.readSnapshot(),p=s.production_plan.sources.current_science_preview;
      if(!loggedReference&&p.results?.irrigation?.status==='REFERENCE_EVALUATED'){loggedReference=true;console.log('D27_NORMAL_PLAN_IRRIGATION_REFERENCE',JSON.stringify({program_fact_id:s.program_fact_id,status:p.results.irrigation.status,reference_summary:p.reference_summary?.irrigation_days??null,test_only:true,action_authority:false}));}
      if(!loggedBound&&p.irrigation_single_facility_refill_bound){loggedBound=true;console.log('D27_NORMAL_PLAN_SINGLE_FACILITY_BOUND',JSON.stringify({program_fact_id:s.program_fact_id,bound:p.irrigation_single_facility_refill_bound,test_only:true,action_authority:false}));}return s;},
-    latestObservationRef:async()=>modeledNTop&&nTopReviewDay()?await calendarSource.readCurrentNTopTriggerRef():rootSource?.latestObservationRef()??null,applyWaterEffect:r=>rootSource?.applyWaterEffect(r)??null,subscribeRaw:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
+    latestObservationRef:()=>readManagerLocalSeasonWaterObservationRefV1({rootSource}),applyWaterEffect:r=>rootSource?.applyWaterEffect(r)??null,subscribeRaw:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
     readCycleProof:ref=>rootSource?.readCycleProof(ref)??null,readSowingTransitionProof:()=>seedSource.readSowingTransitionProof(),
     onOutcome(r){console.log('LOCAL_SEASON_OUTCOME',r?.status??'UNKNOWN',r?.reason??null);},onError(e){console.error('LOCAL_SEASON_HOLD',e?.code??e?.name??'Error');}});
    let lastResource=null;

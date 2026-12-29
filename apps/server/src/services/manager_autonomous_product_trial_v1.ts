@@ -150,6 +150,14 @@ export async function verifyManagerAutonomousCurrentSoilAdmissionV1(db:Pick<Pool
 export async function readPreparedHarvestReferenceScopeCurrentV1(prepared:()=>boolean,readConsent:()=>Promise<boolean>,readSettledOrigin?:()=>Promise<unknown>):Promise<boolean>{
  return prepared()&&await readConsent()&&(!readSettledOrigin||!!await readSettledOrigin());
 }
+// Empty results cannot supply a qualification. Keep the actual consent
+// read (it also owns lifecycle fail-closed state), and omit only the
+// redundant final settled-origin read on a real, empty provider array.
+export async function readReturnedEngineeringReferenceScopeCurrentV1(rows:unknown,readConsent:()=>Promise<boolean>,readSettledOrigin?:()=>Promise<unknown>):Promise<boolean>{
+ if(!await readConsent())return false;
+ if(Array.isArray(rows)&&rows.length===0)return false;
+ return !readSettledOrigin||!!await readSettledOrigin();
+}
 export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAutonomousProductTrialCompositionV1,clock=Date.now){
  if(config.mode!=='TEST_ONLY'||config.source_lane!=='SIMULATED_DEV_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||typeof config.resolve!=='function'||typeof config.prepare!=='function'||process.env.NODE_ENV==='production')throw Error('PRODUCT_TRIAL_ISOLATION_REQUIRED');
  const live=new Map<string,Live>(),locks=new Set<string>();
@@ -269,7 +277,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     const mixedHarvest=!!c.generic_harvest_approval_ref&&!!c.generic_capability_set_approval_ref;
     if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
     const rows=await readEngineering(scope,program);
-    if(!await readUnderConsent(l)||c.generic_harvest_approval_ref&&c.generic_capability_set_approval_ref&&!await journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}))return [];
+    if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
     return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
    };
    const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel?{planning:{...originalReader.planning!,readEngineeringQualifications:scopedEngineering,...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{

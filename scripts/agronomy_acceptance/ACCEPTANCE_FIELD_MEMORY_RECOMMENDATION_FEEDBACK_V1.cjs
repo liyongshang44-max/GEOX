@@ -57,7 +57,8 @@ async function generateRecommendation({ base, token, tenant_id, project_id, grou
   // Step 1: no memory => A
   const A = await generateRecommendation({ base, token: adminToken, tenant_id, project_id, group_id, field_id, season_id, device_id });
 
-  // Step 2: add 2 weak response => B
+  // Step 2: unadmitted legacy weak responses must NOT influence B.
+  // These direct fixture rows have no P30 formal trust/learning grant.
   for (let i = 0; i < 2; i += 1) {
     await pool.query(
       `INSERT INTO field_memory_v1 (
@@ -100,19 +101,15 @@ async function generateRecommendation({ base, token, tenant_id, project_id, grou
     suggested_action: B.suggested_action,
   };
 
-  const changedFromA =
-    Number(B.confidence ?? 0) < Number(A.confidence ?? 0) ||
-    B.requires_manual_review === true ||
-    (Array.isArray(B.memory_refs) && B.memory_refs.length > 0) ||
-    (B.risk?.reasons ?? []).some((x) => x.includes('FIELD_MEMORY_WEAK_IRRIGATION_RESPONSE'));
+  if ((B.field_memory_context?.memory_refs ?? []).length) console.log(JSON.stringify({ A: debugA, B: debugB }, null, 2));
+  assert.deepEqual(B.field_memory_context?.memory_refs, [], 'Step2: unadmitted legacy memory must not enter recommendation');
+  assert.equal(B.field_memory_context?.weak_response_count, 0);
+  assert.ok(!(B.risk?.reasons ?? []).includes('FIELD_MEMORY_WEAK_IRRIGATION_RESPONSE'));
+  // Formal positive coverage is the original controlled C8/P30 producer
+  // exercised in field_memory_context_service.test.ts, not fabricated trust
+  // flags on these direct fixture rows.
 
-  if (!changedFromA) {
-    console.log(JSON.stringify({ A: debugA, B: debugB }, null, 2));
-  }
-
-  assert.ok(changedFromA, 'Step2: recommendation must reflect field memory impact');
-
-  // Step 3: add deviation memory => C
+  // Step 3: an unadmitted deviation also cannot affect C
   await pool.query(
     `INSERT INTO field_memory_v1 (
       memory_id, tenant_id, project_id, group_id, field_id, season_id, memory_type, metric_key,
@@ -129,10 +126,9 @@ async function generateRecommendation({ base, token, tenant_id, project_id, grou
   const C = await generateRecommendation({ base, token: adminToken, tenant_id, project_id, group_id, field_id, season_id, device_id });
 
   const riskC = Array.isArray(C?.risk?.reasons) ? C.risk.reasons.map((x) => String(x)) : [];
-  assert.ok(
-    C.requires_manual_review === true || riskC.some((x) => x.includes('FIELD_MEMORY_EXECUTION_DEVIATION_RISK')),
-    'Step3: should require manual review or include FIELD_MEMORY_EXECUTION_DEVIATION_RISK'
-  );
+  assert.deepEqual(C.field_memory_context?.memory_refs, []);
+  assert.equal(C.field_memory_context?.execution_deviation_count, 0);
+  assert.ok(!riskC.includes('FIELD_MEMORY_EXECUTION_DEVIATION_RISK'), 'Step3: unadmitted deviation must not affect recommendation');
 
   process.stdout.write('ACCEPTANCE_FIELD_MEMORY_RECOMMENDATION_FEEDBACK_V1: PASS\n');
   await pool.end();

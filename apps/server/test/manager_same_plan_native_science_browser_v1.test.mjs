@@ -291,7 +291,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   return;
  }
  await planTab();
- await action((productActivation||harvestActivation)?'登记在产作物季':'已确定玉米 · 新建计划季').click();
+ await action((productActivation||harvestActivation)?'登记在产作物季':dynamicRecovery?'已确定玉米 · 新建计划季':'已确定籽粒玉米 · 新建计划季').click();
  if(dynamicRecovery){
   await page.getByLabel('计划作物',{exact:true}).selectOption('WHEAT');
   await page.getByLabel('计划名称').fill('TEST_ONLY 小麦恢复');
