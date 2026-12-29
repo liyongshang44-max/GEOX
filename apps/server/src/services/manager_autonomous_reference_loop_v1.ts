@@ -161,6 +161,16 @@ export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports
    if(stopped)return null;
    const at=ports.clock();if(!Number.isSafeInteger(at)||at<now)throw Error('AUTONOMOUS_CLOCK_INVALID');
    if(w.reference_only&&environment_reference?.status==='RETAINED_WEATHER_REFERENCE'&&program_fact_id&&!validAutonomousEnvironmentReferenceV1(environment_reference,w.scope,program_fact_id,at)){environment_reference=unavailableAutonomousEnvironmentV1();if(p.state!=='STOPPED'&&!w.continuous_reference)p={state:'WAIT',reason:'PUBLIC_ENVIRONMENT_UNAVAILABLE_RECHECK',candidate_ids:[]};}
+   // An event or timer merely wakes the coordinator. A newly projected,
+   // independently observed coupled reference carries its own exact source,
+   // which may have advanced while an older notification was queued. Bind
+   // that source to the same checkpoint only for the sole ready work line;
+   // retain the irrigation/harvest routing and every downstream source,
+   // retained proof, consent, budget and journal check.
+   if(!w.reference_only&&p.state==='WAIT'&&!p.candidate_ids.length&&!typedSourceRef&&plan_review?.status==='REFERENCE_ARRANGEMENT'){
+    const ready=plan_review.lines.filter(l=>l.status==='CONDITIONAL_SCHEDULE_REFERENCE'),line=ready[0],release=line?.current_coupled_sowing_release,window=line?.proposed_window;
+    if(ready.length===1&&line.candidate_id==='SOWING_REFERENCE'&&line.measure.kind==='SOWING'&&line.action_authority===false&&line.reason==='CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION'&&release&&id(release.source_event_ref)&&line.science_window_ref===release.reference_sha256&&window&&window.start_ms<=at&&Number.isSafeInteger(release.minimum_joint_execution_budget_ms)&&release.minimum_joint_execution_budget_ms>0&&at+release.minimum_joint_execution_budget_ms<window.end_ms&&window.end_ms<=w.valid_until_ms)typedSourceRef=release.source_event_ref;
+   }
    const next:AutonomousReferenceCheckpointV1={scope:w.scope,approval_ref:w.approval_ref,revision:(before?.revision??0)+1,source_event_ref:p.state==='STOPPED'?eventRef??before?.source_event_ref??null:typedSourceRef??eventRef??before?.source_event_ref??null,
     program_fact_id,state:p.state,reason:p.reason,candidate_ids:p.candidate_ids,...(w.reference_only&&p.state!=='STOPPED'?{environment_reference:environment_reference??unavailableAutonomousEnvironmentV1()}:{}),...(ports.projectSeasonPlan?{plan_review,last_plan_review:p.state==='STOPPED'||plan_review?null:before?.plan_review??before?.last_plan_review??null}:{}),...(ports.materializeReferenceDrafts?{draft_result}:{}),checked_at_ms:at,
     next_check_at_ms:p.state==='STOPPED'?null:Math.min(at+w.interval_ms,w.valid_until_ms,next_check_override!==null?Math.max(at+1,next_check_override):Infinity),test_only:true,production_hold:true,physical_execution:false,action_authority:false};

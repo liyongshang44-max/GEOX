@@ -93,6 +93,22 @@ test('coupled current observed release uses retained arrangement and exact paire
  assert.equal(line({...current,current_coupled_sowing_release:release}).reason,'CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION');
  assert.equal(line({...current,current_coupled_sowing_release:{...release,reference:{...release.reference,p_quantity:1}}}).status,'AWAIT_SCIENCE_WINDOW');
  assert.equal(line({...current,now_ms:win.start_ms+400000,current_coupled_sowing_release:release}).status,'AWAIT_SCIENCE_WINDOW');
+ // Real plan projection then real checkpoint loop: reproduces D108 CP92
+ // where a queued older temperature event was paired with the new observed
+ // coupled plan. The source used for dispatch must be the retained reference.
+ const {createManagerAutonomousReferenceLoopV1}=await import('../../services/manager_autonomous_reference_loop_v1.js');
+ const noWater={...current,preview:{...current.preview,candidates:current.preview.candidates.filter(c=>c.candidate_id!=='IRRIGATION_REVIEW')}};
+ let wall=at,permit=true,cp:any=null,selected:any={...noWater,current_coupled_sowing_release:release};
+ const loop=createManagerAutonomousReferenceLoopV1({scope,approval_ref:'exact-consent',valid_until_ms:win.end_ms,interval_ms:1000,test_only:true,production_hold:true},{
+  clock:()=>wall,grantCurrent:async()=>permit,readCheckpoint:async()=>cp,persist:async(rev,next)=>{assert.equal(rev,cp?.revision??0);cp=next;},
+  readSnapshot:async()=>({scope,program_fact_id:input.program_fact_id,program_status:'ACTIVE',production_plan:{program_fact_id:input.program_fact_id,season_id:scope.season_id,sources:{current_science_preview:selected.preview}},test_only:true,action_authority:false}),
+  projectSeasonPlan:async()=>projectManagerAutonomousSeasonPlanV1({...selected,now_ms:wall},prior)
+ });
+ const first=await loop.tick('older-temperature');assert.equal(first?.source_event_ref,body.source_event_ref);assert.equal(first?.plan_review?.lines.find(l=>l.candidate_id==='SOWING_REFERENCE')?.current_coupled_sowing_release?.source_event_ref,first?.source_event_ref);assert.equal(first?.action_authority,false);
+ wall+=1000;selected={...current,current_coupled_sowing_release:release};const water=await loop.tick('water-trigger');assert.equal(water?.source_event_ref,'water-trigger');assert.equal(water?.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');
+ wall+=1000;selected=noWater;const absent=await loop.tick('separate-current-trigger');assert.equal(absent?.source_event_ref,'separate-current-trigger');assert.equal(absent?.plan_review?.lines.find(l=>l.candidate_id==='SOWING_REFERENCE')?.status,'AWAIT_SCIENCE_WINDOW');
+ wall+=1000;selected={...current,current_coupled_sowing_release:release};permit=false;const stopped=await loop.tick('revoked-trigger');assert.equal(stopped?.state,'STOPPED');assert.equal(stopped?.source_event_ref,'revoked-trigger');assert.equal(stopped?.plan_review,null);
+
 });
 
 test('logical modeled season dates do not replace actual forecast, expiry or resource checks',()=>{
