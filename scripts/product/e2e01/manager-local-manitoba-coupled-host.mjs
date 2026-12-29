@@ -87,6 +87,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  }
  const pinCurrent=()=>live()&&pPins?.context.assertCurrent()===true&&pPins.context.nutrition?.assertCurrent()===true&&Date.now()<pPins.admission.valid_until_ms;
  const readPAdmission=()=>pinCurrent()?pPins.admission:null;
+ // Cheap exact in-memory pin only for an enclosing native read whose
+ // independent full source checks bracket the native proof. No claim or
+ // authority is rooted in this predicate.
+ const assertPBandPinCurrent=a=>pinCurrent()&&eq(a,pPins.admission);
+ const assertSeedPathPinCurrent=v=>pinCurrent()&&eq(v,pPins.path.record_json.payload);
  const compareP=async a=>{
   if(!pinCurrent()||!eq(a,pPins.admission))return false;
   const currentPins=pPins,d=devices();
@@ -165,5 +170,5 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   issuedProof={proof,jointRow:z.jointRow,plan_sha256:input.plan.semantic_sha256};return assertSowingProofCurrent(proof)?proof:null;
  }
  const assertSowingProofCurrent=q=>pinCurrent()&&!!issuedProof&&eq(q,issuedProof.proof)&&assertJointSourceCurrent(issuedProof.jointRow)&&Date.now()<q.valid_until_ms;
- return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
+ return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
 }

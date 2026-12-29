@@ -59,7 +59,16 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
  async function retain(ref,src,type,payload,t){await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[ref,new Date(t).toISOString(),src,JSON.stringify({type,payload})]);const r=await fact(pool,ref);return r&&r.source===src&&at(r.occurred_at)===t&&eq(r.record_json,{type,payload})?envelope(r):null;}
  async function readCurrentBandSourceEvidence(){try{
   if(!await authorized())return null;const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');
-  const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),load(a)]),cap=proof?.capability;
+  // The normal coupled host's exact independent source check has just
+  // succeeded. The nested native planner's repeated liveness and seed path
+  // reads use that same pin plus fresh authority; the full independent
+  // admission is re-read after all native/retention work, and the exact
+  // seed path is independently re-read before retention below. Never reuse
+  // across calls; a different host without both pin ports keeps legacy checks.
+  const scopedPins=typeof fieldSource.assertPBandPinCurrent==='function'&&typeof fieldSource.assertSeedPathPinCurrent==='function';
+  const readPin=async v=>eq(v,a)&&eq(admission(),a)&&fieldSource.assertPBandPinCurrent(a)===true&&await authorized()&&eq(admission(),a)&&fieldSource.assertPBandPinCurrent(a)===true;
+  const pathPin=async v=>fieldSource.assertSeedPathPinCurrent(v)===true&&await readPin(a)&&fieldSource.assertSeedPathPinCurrent(v)===true;
+  const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:scopedPins?readPin:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:scopedPins?pathPin:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),load(a)]),cap=proof?.capability;
   if(cap?.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return hold('P_INDEPENDENT_CAPABILITY_LOT_OR_STOCK_NOT_CURRENT');
   const path=await fact(pool,a.seed_path_ref);if(!path||path.source!=='test-only/independent-modeled-seed-path/v1'||digest(path.record_json)!==a.seed_path_sha256||!await fieldSource.assertSeedPathCurrent(path.record_json.payload))return hold('P_EXACT_SEED_PATH_NOT_CURRENT');
   const snapshot=await retain('model-band-resource-'+digest(cap),capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
