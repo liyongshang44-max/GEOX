@@ -55,11 +55,13 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   return rows.length===1&&e.record_json.type==='modeled_spring_band_n_effect_v1'&&e.record_json.payload.receipt_sha256===digest(receipt)&&state?.work_receipts?.filter(v=>v.prepared.candidate_id==='N_BASE_REFERENCE'&&eq(v,receipt)).length===1&&(!expected||e.fact_id===expected.fact_id&&eq(e.record_json,expected.record_json))&&await band.fieldWork.readModeledSpringBandNEffectCurrent(receipt)===true&&live()?{...e,occurred_at:new Date(e.occurred_at).toISOString()}:false;
  }
  async function settleN(receipt){
-  const e=await readNReceiptAndEffect(receipt);if(!e||!source?.retainVerifiedNSettlement)return false;
+  const hold=reason=>{console.log('LOCAL_COUPLED_N_SETTLEMENT_HOLD',JSON.stringify({reason,test_only:true,action_authority:false}));return false;};
+  const e=await readNReceiptAndEffect(receipt);if(!e||!source?.retainVerifiedNSettlement)return hold('EXACT_N_RECEIPT_EFFECT_OR_LEDGER_SOURCE_UNAVAILABLE');
   const prior=await readPrior(pool,observed.get(receipt.prepared.plan_semantic_sha256)?.program??{payload:{}},receipt);
-  if(!prior||!priorPin)return false;
+  if(!prior||!priorPin)return hold('EXACT_RETAINED_N_AND_FUTURE_SOWING_PLAN_UNAVAILABLE');
   const successor=await source.retainVerifiedNSettlement({prior,receipt,effect:e,assertPriorCurrent:async p=>eq(p,priorPin?.prior)&&await checkpointCurrent(priorPin),assertReceiptAndEffectCurrent:async(r,f)=>!!await readNReceiptAndEffect(r,f)});
-  return !!successor;
+  if(!successor)return hold('VERIFIED_N_LEDGER_SUCCESSOR_NOT_RETAINED');
+  console.log('LOCAL_COUPLED_N_SETTLEMENT_RETAINED',JSON.stringify({status:'EXACT_N_LEDGER_RETAINED',test_only:true,action_authority:false}));return true;
  }
  const pinCurrent=()=>live()&&pPins?.context.assertCurrent()===true&&pPins.context.nutrition?.assertCurrent()===true&&Date.now()<pPins.admission.valid_until_ms;
  const readPAdmission=()=>pinCurrent()?pPins.admission:null;

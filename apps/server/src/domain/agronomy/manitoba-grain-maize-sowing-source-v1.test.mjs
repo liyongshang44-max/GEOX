@@ -52,3 +52,16 @@ test('fresh whole-seed version signs original exact seed count and current retai
  assert.equal(run({whole_seed_requirement_version:'UNKNOWN'}).status,'NOT_EVALUATED');
  assert.equal(run({whole_seed_requirement_version:'WHOLE_SEED_REQUIREMENT_V1'},{lot_code:'foreign'}).whole_seed_requirement_reference,undefined);
 });
+test('D104 model calendar May 2027 with December 2026 independent wall clock must use logical day, not actual date',()=>{
+ const current=run({season_start_date:'2027-05-01',season_end_date:'2027-10-31',production_hold:true,model_season_clock:'INDEPENDENT_LOGICAL_MODEL_SEASON_NOT_WALL_CLOCK_V1',model_season_day:'2027-05-10',whole_seed_requirement_version:'WHOLE_SEED_REQUIREMENT_V1'},{},{production_hold:true});
+ assert.equal(current.status,'REFERENCE_CANDIDATE');
+ console.log('D104_CURRENT_RESULT',JSON.stringify({readiness:current.sowing_readiness,condition_checks:current.condition_checks,windows:current.candidate_windows}));
+ assert.equal(current.sowing_readiness,'CONDITIONAL_WINDOW_AVAILABLE');
+});
+
+test('explicit modeled calendar never admits foreign/out-of-season day, forged calendar or expired wall window',()=>{
+ const site={season_start_date:'2027-05-01',season_end_date:'2027-10-31',production_hold:true,model_season_clock:'INDEPENDENT_LOGICAL_MODEL_SEASON_NOT_WALL_CLOCK_V1',model_season_day:'2027-05-10',whole_seed_requirement_version:'WHOLE_SEED_REQUIREMENT_V1'};
+ assert.equal(run({...site,model_season_day:'2026-05-10'}).status,'NOT_EVALUATED');
+ for(const c of [{modeled_day:'2027-05-11'},{model_calendar_sha256:h('wrong')},{valid_until:stamp},{start:stamp}])assert.equal(run(site,{},{production_hold:true,...c}).sowing_readiness,'WAIT_OR_CHECK');
+ const r=run(site,{},{production_hold:true});assert.equal(r.candidate_windows[0].model_calendar_reference.modeled_day,'2027-05-10');assert.equal(r.candidate_windows[0].model_calendar_reference.action_authority,false);assert.equal(r.production_eligible,false);
+});

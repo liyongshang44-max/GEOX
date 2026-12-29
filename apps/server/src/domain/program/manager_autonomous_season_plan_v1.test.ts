@@ -94,3 +94,34 @@ test('coupled current observed release uses retained arrangement and exact paire
  assert.equal(line({...current,current_coupled_sowing_release:{...release,reference:{...release.reference,p_quantity:1}}}).status,'AWAIT_SCIENCE_WINDOW');
  assert.equal(line({...current,now_ms:win.start_ms+400000,current_coupled_sowing_release:release}).status,'AWAIT_SCIENCE_WINDOW');
 });
+
+test('logical modeled season dates do not replace actual forecast, expiry or resource checks',()=>{
+ const wall=Date.parse('2026-12-28T20:40:00Z'),w={start_ms:wall+1800000,end_ms:wall+4500000};
+ const model={semantics:'INDEPENDENT_LOGICAL_MODEL_SEASON_NOT_WALL_CLOCK_V1',modeled_day:'2027-05-10',model_calendar_sha256:'a'.repeat(64),season_start_date:'2027-05-01',season_end_date:'2027-10-31',test_only:true,production_hold:true,action_authority:false,physical_execution:false};
+ const row={start:new Date(w.start_ms).toISOString(),end:new Date(w.end_ms).toISOString(),condition_fact_id:'independent-model-window',status:'CONDITIONAL_REFERENCE_WINDOW',evidence_kind:'ISOLATED_FIXTURE',model_calendar_reference:model};
+ const p={...preview,decision_time:new Date(wall).toISOString(),sowing_window_reference:{...preview.sowing_window_reference,candidate_windows:[row]}};
+ const resources={...res,observed_at_ms:wall,valid_until_ms:w.end_ms,rows:res.rows.map(r=>r.candidate_id==='SOWING_REFERENCE'?{...r,windows:[w]}:r)};
+ const scenario={...input,now_ms:wall,season_start:model.season_start_date,season_end:model.season_end_date,preview:p,resources};
+ const check=(x:any)=>projectManagerAutonomousSeasonPlanV1(x).lines.find(l=>l.candidate_id==='SOWING_REFERENCE')!;
+ assert.equal(check(scenario).status,'CONDITIONAL_SCHEDULE_REFERENCE');
+ assert.equal(check({...scenario,resources:{...resources,valid_until_ms:wall+900000}}).status,'HOLD_RESOURCE_WINDOW');
+ const seed={...resources,source_ref:'native-seed-current',rows:resources.rows.filter(r=>r.candidate_id==='SOWING_REFERENCE')};
+ const composite={...resources,valid_until_ms:w.start_ms+1000,native_sowing_resource_snapshot:seed};
+ const future=check({...scenario,resources:composite});
+ assert.equal(future.reason,'INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION');
+ assert.deepEqual(future.proposed_window,{start_ms:w.start_ms,end_ms:w.start_ms+600000});
+ assert.equal(future.future_sowing_forecast_only?.native_resource_source_ref,seed.source_ref);
+ assert.equal(future.action_authority,false);
+ const drift={...seed,rows:seed.rows.map(r=>({...r,windows:[{start_ms:w.start_ms-100,end_ms:w.end_ms}]}))};
+ const moved={...composite,rows:composite.rows.map(r=>r.candidate_id==='SOWING_REFERENCE'?drift.rows[0]:r),native_sowing_resource_snapshot:drift};
+ const old=projectManagerAutonomousSeasonPlanV1({...scenario,resources:composite});
+ const follow=projectManagerAutonomousSeasonPlanV1({...scenario,resources:moved,now_ms:wall+1000},old);
+ assert.equal(follow.semantic_sha256,old.semantic_sha256);
+ assert.notEqual(follow.lines.find(l=>l.candidate_id==='SOWING_REFERENCE')?.future_sowing_forecast_only?.native_resource_snapshot_sha256,future.future_sowing_forecast_only?.native_resource_snapshot_sha256);
+
+ for(const invalid of [{...seed,scope:{...scope,field_id:'foreign'}},{...seed,valid_until_ms:w.start_ms},{...seed,rows:[{...seed.rows[0],available_quantity:1}]},{...seed,source_ref:resources.source_ref}])assert.equal(check({...scenario,resources:{...composite,native_sowing_resource_snapshot:invalid}}).status,'HOLD_RESOURCE_WINDOW');
+ assert.equal(check({...scenario,now_ms:w.start_ms,resources:composite}).status,'HOLD_RESOURCE_WINDOW');
+
+ for(const altered of [undefined,{...model,modeled_day:'2026-05-10'},{...model,model_calendar_sha256:'bad'},{...model,action_authority:true},{...model,season_start_date:'2027-04-01'}])assert.equal(check({...scenario,preview:{...p,sowing_window_reference:{...p.sowing_window_reference,candidate_windows:[{...row,model_calendar_reference:altered}]}}}).status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(check({...scenario,now_ms:w.end_ms}).status,'AWAIT_RESOURCE');
+});

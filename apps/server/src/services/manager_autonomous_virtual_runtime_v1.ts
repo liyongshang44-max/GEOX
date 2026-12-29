@@ -103,7 +103,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
     candidates:decision.plan_review?.lines.map(l=>({
      candidate_id:l.candidate_id,kind:l.measure.kind,status:l.status,reason:l.reason,
      reference_window:l.proposed_window??null,engineering_reference_present:!!l.engineering_qualification,
-     spring_band_model_reference_present:!!l.modeled_spring_band_n,coupled_reference_present:!!l.current_coupled_sowing_release,
+     spring_band_model_reference_present:!!l.modeled_spring_band_n,coupled_reference_present:!!l.current_coupled_sowing_release,future_sowing_forecast_present:!!l.future_sowing_forecast_only,
      settled_reference:decision.plan_review?.settled_candidate_ids?.includes(l.candidate_id)??false
     }))??[],test_only:true,action_authority:false,physical_execution:false
    }));

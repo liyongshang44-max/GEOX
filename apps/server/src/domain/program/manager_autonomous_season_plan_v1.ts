@@ -18,6 +18,8 @@ export type AutonomousSimulatedResourceSnapshotV1={
  // The actual independent native singleton harvest read, retained as a
  // distinct source only when the whole current resource view is composite.
  native_harvest_resource_snapshot?:Omit<AutonomousSimulatedResourceSnapshotV1,'native_harvest_resource_snapshot'>;
+ // Native singleton is allowed only for a future, non-executable forecast.
+ native_sowing_resource_snapshot?:Omit<AutonomousSimulatedResourceSnapshotV1,'native_sowing_resource_snapshot'|'native_harvest_resource_snapshot'>;
 };
 const validWindow=(w:Window)=>Number.isSafeInteger(w?.start_ms)&&Number.isSafeInteger(w?.end_ms)&&w.end_ms>w.start_ms;
 const sane=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x)&&x>=0;
@@ -26,7 +28,7 @@ const instant=(x:unknown)=>typeof x==='string'&&Number.isFinite(Date.parse(x))?D
 type Baseline=ReturnType<typeof managerSeasonalScienceBaselineV1>;
 type Candidate=Baseline['phases'][number]['steps'][number]['candidates'][number];
 type Line={
- candidate_id:string;phase:string;measure:Candidate['measure']|{kind:EngineeringWorkKindV1;area_ha:null;condition:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'};engineering_qualification?:EngineeringWorkQualificationV1;modeled_spring_band_n?:ModeledSpringBandNQualificationV1;current_coupled_sowing_release?:{prior_checkpoint_revision:number;prior_checkpoint_sha256:string;current_evaluator_result_sha256:string;reference_sha256:string;minimum_joint_execution_budget_ms:number;source_event_ref:string};required_quantity:number|null;quantity_unit:Unit;resource_ref:string|null;resource_available_quantity:number|null;shortfall_quantity:number|null;
+ candidate_id:string;phase:string;measure:Candidate['measure']|{kind:EngineeringWorkKindV1;area_ha:null;condition:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'};engineering_qualification?:EngineeringWorkQualificationV1;modeled_spring_band_n?:ModeledSpringBandNQualificationV1;future_sowing_forecast_only?:{native_resource_source_ref:string;native_resource_snapshot_sha256:string};current_coupled_sowing_release?:{prior_checkpoint_revision:number;prior_checkpoint_sha256:string;current_evaluator_result_sha256:string;reference_sha256:string;minimum_joint_execution_budget_ms:number;source_event_ref:string};required_quantity:number|null;quantity_unit:Unit;resource_ref:string|null;resource_available_quantity:number|null;shortfall_quantity:number|null;
  status:'NO_WORK_NEEDED'|'AWAIT_QUANTITY'|'AWAIT_RESOURCE'|'HOLD_SHORTFALL'|'HOLD_SHARED_RESOURCE_CONFLICT'|'AWAIT_SCIENCE_WINDOW'|'HOLD_RESOURCE_WINDOW'|'CONDITIONAL_SCHEDULE_REFERENCE';
  reason:string;proposed_window:Window|null;science_window_ref:string|null;action_authority:false;
 };
@@ -143,20 +145,28 @@ function currentResources(x:Input,ids:Map<string,Unit>){
  for(const z of r.rows)if(r.rows.some(y=>y.resource_ref===z.resource_ref&&(y.quantity_unit!==z.quantity_unit||y.available_quantity!==z.available_quantity)))return null;
  return r;
 }
-function sowingWindows(x:Input):Array<Window&{ref:string}>{
+function sowingWindows(x:Input):Array<Window&{ref:string;logical?:true}>{
  const r=x.preview.sowing_window_reference as Record<string,any>|null,from=instant(x.season_start),to=instant(x.season_end);
  if(!r||r.status!=='REFERENCE_CANDIDATE'||r.sowing_readiness!=='CONDITIONAL_WINDOW_AVAILABLE'||r.test_only!==true||r.production_eligible!==false||r.action_authority!==false||
   r.program_fact_id!==x.program_fact_id||r.season_id!==x.scope.season_id||!keys.slice(0,4).every(k=>r.scope?.[k]===x.scope[k])||from===null||to===null||
   !Array.isArray(r.candidate_windows)||r.candidate_windows.length>64)return [];
  return r.candidate_windows.flatMap((w:any)=>{
   const a=instant(w?.start),b=instant(w?.end);
-  return a!==null&&b!==null&&a>=from&&b<=to+86400000&&a<b&&b>x.now_ms&&w.status==='CONDITIONAL_REFERENCE_WINDOW'&&id(w.condition_fact_id)?
-   [{start_ms:a,end_ms:b,ref:w.condition_fact_id}]:[];
+  const m=w?.model_calendar_reference;
+  const day=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  // The existing authorized science evaluator may explicitly bind its
+  // logical season to a separate actual wall-clock model window. No actual
+  // expiry or resource availability check is changed. Legacy windows
+  // remain bounded by the original real calendar dates.
+  const seasonOkay=m===undefined?a!==null&&b!==null&&a>=from&&b<=to+86400000:
+   m&&m.semantics==='INDEPENDENT_LOGICAL_MODEL_SEASON_NOT_WALL_CLOCK_V1'&&m.test_only===true&&m.production_hold===true&&m.action_authority===false&&m.physical_execution===false&&w.evidence_kind==='ISOLATED_FIXTURE'&&depHash(m.model_calendar_sha256)&&day(m.modeled_day)&&day(m.season_start_date)&&day(m.season_end_date)&&Date.parse(m.season_start_date)===from&&Date.parse(m.season_end_date)===to&&m.modeled_day>=m.season_start_date&&m.modeled_day<=m.season_end_date;
+  return a!==null&&b!==null&&seasonOkay&&a<b&&b>x.now_ms&&w.status==='CONDITIONAL_REFERENCE_WINDOW'&&id(w.condition_fact_id)?
+   [{start_ms:a,end_ms:b,ref:w.condition_fact_id,...(m!==undefined?{logical:true as const}:{})}]:[];
  }).sort((a,b)=>a.start_ms-b.start_ms||a.end_ms-b.end_ms||a.ref.localeCompare(b.ref));
 }
 // A changed reading which leaves requirement, constraint and arrangement
 // identical updates provenance/display, not the proposed plan revision.
-const semanticLine=(l:Line)=>({...l,science_window_ref:null,resource_available_quantity:null});
+const semanticLine=(l:Line)=>({...l,science_window_ref:null,resource_available_quantity:null,...(l.future_sowing_forecast_only?{future_sowing_forecast_only:{native_resource_source_ref:l.future_sowing_forecast_only.native_resource_source_ref,native_resource_snapshot_sha256:null}}:{})});
 export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:AutonomousSeasonPlanReviewV1|null):AutonomousSeasonPlanReviewV1{
  if(!same(x.scope,x.scope)||!id(x.program_fact_id)||!id(x.crop_code)||!Number.isSafeInteger(x.now_ms))throw Error('AUTONOMOUS_SEASON_PLAN_SCOPE_INVALID');
  const previewTime=instant(x.preview.decision_time);
@@ -259,7 +269,22 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
    const start=Math.max(s.start_ms,w.start_ms,x.now_ms),end=Math.min(s.end_ms,w.end_ms,refs!.valid_until_ms);
    return end-start>=row.duration_ms!?[{start_ms:start,end_ms:start+row.duration_ms!,ref:s.ref}]:[];
   })).sort((a,b)=>a.start_ms-b.start_ms||a.ref.localeCompare(b.ref));
-  if(!feasible.length)return result('HOLD_RESOURCE_WINDOW','NO_OVERLAP_IN_CURRENT_SCIENCE_AND_SIMULATED_RESOURCE_WINDOW');
+  if(!feasible.length){
+   // One independently supported future seed window must not disappear
+   // merely because another, present-time resource expires before it.
+   // This is a historical arrangement reference only, never an executable
+   // slot. The current coupled release must independently re-evaluate all
+   // science, both native resources and execution-time budget.
+   const n=refs!.native_sowing_resource_snapshot;
+   if(c.candidate_id==='SOWING_REFERENCE'&&n&&n.source_ref!==refs!.source_ref&&n.rows.length===1&&n.observed_at_ms<=refs!.observed_at_ms&&n.valid_until_ms>refs!.valid_until_ms&&currentResources({...x,resources:n},new Map([['SOWING_REFERENCE','SEEDS']]))&&digest(n.rows[0])===digest(row)&&!('native_sowing_resource_snapshot' in n)&&!('native_harvest_resource_snapshot' in n)){
+    const future=sw.filter(s=>s.logical===true).flatMap(s=>row.windows.flatMap(w=>{
+     const start=Math.max(s.start_ms,w.start_ms),end=Math.min(s.end_ms,w.end_ms,n.valid_until_ms);
+     return start>x.now_ms&&start+row.duration_ms!>refs!.valid_until_ms&&end-start>=row.duration_ms!?[{start_ms:start,end_ms:start+row.duration_ms!,ref:s.ref}]:[];
+    })).sort((a,b)=>a.start_ms-b.start_ms||a.ref.localeCompare(b.ref))[0];
+    if(future)return {...l,status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION',proposed_window:{start_ms:future.start_ms,end_ms:future.end_ms},science_window_ref:future.ref,future_sowing_forecast_only:{native_resource_source_ref:n.source_ref,native_resource_snapshot_sha256:digest(n)}};
+   }
+   return result('HOLD_RESOURCE_WINDOW','NO_OVERLAP_IN_CURRENT_SCIENCE_AND_SIMULATED_RESOURCE_WINDOW');
+  }
   const first=feasible[0];return {...l,status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'EARLIEST_SUPPORTED_CONDITIONAL_WINDOW_NOT_RESERVATION',proposed_window:{start_ms:first.start_ms,end_ms:first.end_ms},science_window_ref:first.ref};
  });
  // Keep missing/withdrawn qualification absent. No change to any ordinary

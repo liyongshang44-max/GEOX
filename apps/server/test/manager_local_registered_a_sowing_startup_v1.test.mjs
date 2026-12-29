@@ -166,8 +166,8 @@ if(process.argv.includes('--A-registered-provider-host')){
  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();const mutations=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length,before=mutations();ledger.beginBackground({browser_closed:true,session_logged_out:true});phase='AUTONOMOUS_BACKGROUND';
  if(fullMode){
   phase='ONE_PLAN_AUTONOMOUS_FULL_MODEL';const observe=await import('./fixtures/manager_registered_a_full_model_observer_v1.mjs');
-  const originalBand=privateJson(join(dir,'band-source.json'));
-  await observe.observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,log:()=>redact(log),mutations,before,open,uri,readSession:async(p,path)=>p.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),path),expect,delay});
+  const originalBand=privateJson(join(dir,'band-source.json'));const originalCoupled=privateJson(join(dir,'coupled-source.json'));
+  await observe.observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,originalCoupled,log:()=>redact(log),mutations,before,open,uri,readSession:async(p,path)=>p.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),path),expect,delay});
   complete=true;return;
  }
  const markers=()=>log.split('\n').filter(l=>l.startsWith('REGIONAL_SOWING_INDEPENDENT_REFERENCE_RETAINED ')).map(l=>JSON.parse(l.slice('REGIONAL_SOWING_INDEPENDENT_REFERENCE_RETAINED '.length))).filter(x=>x.program_fact_id===p.fact_id);

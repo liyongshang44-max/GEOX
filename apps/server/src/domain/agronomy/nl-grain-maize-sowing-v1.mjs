@@ -67,6 +67,12 @@ export function evaluateNlGrainMaizeSowingV1({test_only,program,evidence,site=nu
       site.ordinary_conditions!==true||site.well_drained!==true||site.fertility_suitable!==true||site.seed_zone_moisture_suitable!==true||site.texture!=='ORDINARY_LOAM'||!num(site.target_established_plants_per_acre,MB.ordinary_population_range[0],MB.ordinary_population_range[1])||
       !time(site.valid_until)||site.valid_until<=cutoff)return stop('MANITOBA_SOWING_SOURCE_OR_LOCAL_APPLICABILITY_NOT_ESTABLISHED');
   }
+  // Only the separately admitted modeled calendar can bind a logical
+  // production season to current wall-clock evidence. Historic references
+  // without an explicit marker retain their original wall-date checking.
+  const logical=mb&&site.production_hold===true&&site.model_season_clock==='INDEPENDENT_LOGICAL_MODEL_SEASON_NOT_WALL_CLOCK_V1';
+  if(site.model_season_clock!==undefined&&(!logical||!day(site.model_season_day)||site.model_season_day<site.season_start_date||site.model_season_day>site.season_end_date))return stop('MODELED_SEASON_CALENDAR_NOT_ESTABLISHED');
+  const seasonContains=c=>logical?c.production_hold===true&&c.modeled_day===site.model_season_day&&c.model_calendar_sha256===site.model_calendar_sha256:c.start.slice(0,10)>=site.season_start_date&&c.end.slice(0,10)<=site.season_end_date;
   // An explicit private selection never falls back to unrelated public or legacy density figures.
   if(reviewed&&!validateReviewedCustomerSource(reviewed_reference,p,cutoff,site))return stop('REVIEWED_CUSTOMER_SOWING_REFERENCE_INVALID');
   if(reviewed&&reviewed_reference.density.basis!=='SOWN_SEEDS_PER_HA')return stop('REVIEWED_REFERENCE_NOT_A_SOWN_SEED_RATE');
@@ -117,7 +123,7 @@ export function evaluateNlGrainMaizeSowingV1({test_only,program,evidence,site=nu
     const r=[];
     const observed=c?.evidence_kind==='CURRENT_OBSERVED_TEST_ONLY';
     const observedTimes=observed&&validCurrentModeledSowingCondition(c,p,program.fact_id,cutoff,mb);
-    if(!refOK(c,p,cutoff)||(!observed&&!['FIELD_FORECAST','ISOLATED_FIXTURE'].includes(c.evidence_kind))||!time(c.start)||!time(c.end)||(!observed&&c.start<cutoff)||(observed&&!observedTimes)||c.end<=c.start||!time(c.valid_until)||c.end>c.valid_until||Date.parse(c.end)-Date.parse(cutoff)>72*3600000||c.start.slice(0,10)<site.season_start_date||c.end.slice(0,10)>site.season_end_date){checks.push({fact_id:c?.fact_id??null,reasons:['CONDITION_SCOPE_OR_VALIDITY_INVALID']});continue;}
+    if(!refOK(c,p,cutoff)||(!observed&&!['FIELD_FORECAST','ISOLATED_FIXTURE'].includes(c.evidence_kind))||!time(c.start)||!time(c.end)||(!observed&&c.start<cutoff)||(observed&&!observedTimes)||c.end<=c.start||!time(c.valid_until)||c.end>c.valid_until||Date.parse(c.end)-Date.parse(cutoff)>72*3600000||!seasonContains(c)){checks.push({fact_id:c?.fact_id??null,reasons:['CONDITION_SCOPE_OR_VALIDITY_INVALID']});continue;}
     if(mb){
       const {content_sha256,...cb}=c;
       if(digest(cb)!==content_sha256||c.program_fact_id!==program.fact_id||c.program_id!==p.program_id||c.test_only!==true||c.physical_execution!==false||c.action_authority!==false||
@@ -152,7 +158,7 @@ export function evaluateNlGrainMaizeSowingV1({test_only,program,evidence,site=nu
         if(mb&&site.whole_seed_requirement_version!=='WHOLE_SEED_REQUIREMENT_V1')r.push('MANITOBA_CURRENT_WHOLE_SEED_REFERENCE_NOT_ESTABLISHED');
         else if(!qualityOK||packageSize===null||emergence===null||emergence<=0)r.push('CURRENT_SEED_LOT_QUALITY_NOT_ESTABLISHED');
         else observedWindows.push({start:c.start,end:c.end,condition_fact_id:c.fact_id,condition_source_sha256:c.content_sha256,source_ref:c.source_ref,source_approval_ref:c.source_approval_ref,actual_observed_at:c.actual_observed_at,actual_retained_at:c.actual_retained_at,prior_condition_fact_id:c.prior_condition_fact_id,status:'CURRENT_OBSERVED_REFERENCE_ONLY'});
-      }else windows.push({start:c.start,end:c.end,condition_fact_id:c.fact_id,evidence_kind:c.evidence_kind,status:'CONDITIONAL_REFERENCE_WINDOW'});
+      }else windows.push({start:c.start,end:c.end,condition_fact_id:c.fact_id,evidence_kind:c.evidence_kind,status:'CONDITIONAL_REFERENCE_WINDOW',...(logical?{model_calendar_reference:{semantics:site.model_season_clock,modeled_day:site.model_season_day,model_calendar_sha256:site.model_calendar_sha256,season_start_date:site.season_start_date,season_end_date:site.season_end_date,test_only:true,production_hold:true,action_authority:false,physical_execution:false}}:{})});
     }
   }
   if(reviewed)missing.push('REVIEWED_SOWING_WINDOW_METHOD_NOT_ESTABLISHED');

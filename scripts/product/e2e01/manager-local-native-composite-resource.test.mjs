@@ -10,3 +10,12 @@ test('exact native harvest zero and separately current water keep both source id
  assert.equal(combine(req,[{...h,scope:{...scope,field_id:'foreign'}},w],now),null);assert.equal(combine(req,[h,{...w,rows:[{...w.rows[0],resource_ref:'world'}]}],now),null);
  assert.equal(combine(req,[{...h,actual_quantity:0},w],now),null);assert.equal(combine(req,[{...h,rows:[{...h.rows[0],available_quantity:1}]},w],now).native_harvest_resource_snapshot,undefined);
 });
+
+test('independent later seed forecast keeps singleton snapshot without extending composite authority',()=>{
+ const r={...req,candidate_ids:['SOWING_REFERENCE','N_BASE_REFERENCE']};
+ const seed={...base,source_ref:'seed-native',valid_until_ms:now+20000,rows:[{candidate_id:'SOWING_REFERENCE',resource_ref:'seed',quantity_unit:'SEEDS',available_quantity:1000,duration_ms:8000,windows:[{start_ms:now+8000,end_ms:now+16000}]}]};
+ const n={...base,source_ref:'N-native',valid_until_ms:now+6000,rows:[{candidate_id:'N_BASE_REFERENCE',resource_ref:'n',quantity_unit:'KG_PRODUCT',available_quantity:100,duration_ms:1000,windows:[{start_ms:now,end_ms:now+5000}]}]};
+ const c=combine(r,[seed,n],now);assert.equal(c.valid_until_ms,n.valid_until_ms);assert.deepEqual(c.native_sowing_resource_snapshot,seed);assert.notEqual(c.source_ref,seed.source_ref);
+ assert.equal(combine(r,[seed,n],n.valid_until_ms),null);
+ assert.equal(combine(r,[{...seed,observed_at_ms:now+1},n],now).native_sowing_resource_snapshot,undefined);
+});

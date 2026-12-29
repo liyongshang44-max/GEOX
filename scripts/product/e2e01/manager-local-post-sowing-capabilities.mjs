@@ -25,7 +25,10 @@ export function combineCurrentNativeResourceSnapshotsV1(req,parts,now=Date.now()
  const h=parts.find(x=>x.rows.length===1&&x.rows[0].candidate_id==='TEST_ONLY_HARVEST_WORK'&&x.rows[0].quantity_unit==='KG_HARVEST_CAPACITY');
  if(parts.length===1&&h)return structuredClone(h);
  const zero=h&&h.rows[0].available_quantity===0&&h.rows[0].duration_ms===null&&Array.isArray(h.rows[0].windows)&&!h.rows[0].windows.length?h:null;
- return {scope:req.scope,program_fact_id:req.program_fact_id,source_ref:combinedNativeBandSeedResourceIdentityV1(parts),observed_at_ms:Math.max(...parts.map(x=>x.observed_at_ms)),valid_until_ms:Math.min(...parts.map(x=>x.valid_until_ms)),evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows,...(zero?{native_harvest_resource_snapshot:structuredClone(zero)}:{})};
+ // Preserve the native independent seed snapshot for a future forecast
+ // reference only; the combined expiry still protects every actual claim.
+ const seed=parts.length>1&&parts.find(x=>x.rows.length===1&&x.rows[0].candidate_id==='SOWING_REFERENCE'&&x.rows[0].quantity_unit==='SEEDS'&&x.evidence_class==='TEST_ONLY'&&x.source_lane==='SIMULATED_DEV_ONLY'&&Number.isSafeInteger(x.observed_at_ms)&&x.observed_at_ms<=now&&Number.isSafeInteger(x.valid_until_ms)&&!('native_sowing_resource_snapshot' in x)&&!('native_harvest_resource_snapshot' in x));
+ return {scope:req.scope,program_fact_id:req.program_fact_id,source_ref:combinedNativeBandSeedResourceIdentityV1(parts),observed_at_ms:Math.max(...parts.map(x=>x.observed_at_ms)),valid_until_ms:Math.min(...parts.map(x=>x.valid_until_ms)),evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows,...(zero?{native_harvest_resource_snapshot:structuredClone(zero)}:{}),...(seed?{native_sowing_resource_snapshot:structuredClone(seed)}:{})};
 }
 
 const flags={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};

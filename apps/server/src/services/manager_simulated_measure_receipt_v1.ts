@@ -172,6 +172,7 @@ export async function prepareManagerSimulatedMeasureV1(input:SimulatedMeasurePre
  if(unsupportedWorkDependencyV1(plan,candidate_id,c.model_joint_side_band_p_approval_ref!==undefined&&candidate_id==='SOWING_REFERENCE'))return stop('INDEPENDENT_WORK_DEPENDENCY_NOT_ESTABLISHED');
  const lines=plan.lines.filter(v=>v.candidate_id===candidate_id),l=lines[0];
  if(lines.length!==1||!kind(l.measure.kind)||candidate_id!==candidateFor(l.measure.kind)||l.action_authority!==false||l.quantity_unit!==unit(l.measure.kind)||!positive(l.required_quantity)||l.quantity_unit==='SEEDS'&&!Number.isSafeInteger(l.required_quantity)||l.status!=='CONDITIONAL_SCHEDULE_REFERENCE'||!id(l.resource_ref))return stop('MEASURE_QUANTITY_OR_RESOURCE_NOT_ESTABLISHED');
+ if(l.future_sowing_forecast_only!==undefined||l.reason==='INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION')return stop('SCIENTIFIC_TIMING_NOT_CURRENT');
  const w=l.proposed_window;
  const coupled=l.current_coupled_sowing_release;
  if(coupled&&(l.candidate_id!=='SOWING_REFERENCE'||!c.model_joint_side_band_p_approval_ref||l.reason!=='CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION'||coupled.source_event_ref!==source_event_ref||coupled.reference_sha256!==l.science_window_ref))return stop('CURRENT_COUPLED_REFERENCE_SCOPE_NOT_CURRENT');

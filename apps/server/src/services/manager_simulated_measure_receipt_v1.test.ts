@@ -121,7 +121,7 @@ for(const combined of [false,true])test('independent generic sow original Plan a
   const resources=await f.ports.readResources({scope,program_fact_id:program,candidate_ids:['SOWING_REFERENCE']});
   const plan=projectManagerAutonomousSeasonPlanV1({scope,program_fact_id:program,crop_code:'CORN',planned_area_ha:1,season_start:'2027-04-01',season_end:'2027-10-31',preview,resources,now_ms:now});assert.equal(plan.lines[0].status,'CONDITIONAL_SCHEDULE_REFERENCE');
   const input={...base,plan,consent:c},line=plan.lines[0],ports={...f.ports,db:{query}};
-  await journal.checkpoint.persist(0,{scope,program_fact_id:program,approval_ref,source_event_ref:input.source_event_ref,state:'WAIT',reason:'CURRENT_REFERENCE_RECHECK',checked_at_ms:now,next_check_at_ms:now+5000,revision:1,candidate_ids:[],plan_review:plan,...flags});
+  await journal.checkpoint.persist(0,{scope,program_fact_id:program,approval_ref,source_event_ref:input.source_event_ref,state:'WAIT',reason:'CURRENT_REFERENCE_RECHECK',checked_at_ms:now,next_check_at_ms:now+5000,revision:1,candidate_ids:[],plan_review:{...plan,lines:[{...line,reason:'INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION',future_sowing_forecast_only:{native_resource_source_ref:'native-seed',native_resource_snapshot_sha256:'f'.repeat(64)}}]},...flags});
   const seal=(prefix:string,body:object)=>{const content_sha256=digest(body);return {...body,content_sha256,fact_id:prefix+content_sha256};};
   const seedLotFact={type:'independent_modeled_seed_lot_test_only',payload:{scope,program_fact_id:program,lot_ref:'lot-verified-model',...flags}},seedQualityFact={type:'independent_modeled_seed_quality_test_only',payload:{scope,program_fact_id:program,lot_ref:'lot-verified-model',quality_ref:'quality-current-model',...flags}};
   for(const [fact_id,record] of [['lot-verified-model',seedLotFact],['quality-current-model',seedQualityFact]] as const)await query('INSERT INTO public.facts VALUES($1,$2::timestamptz,$3,$4::jsonb)',[fact_id,new Date(now).toISOString(),'test-only/independent-seed-source/v1',JSON.stringify(record)]);
@@ -140,7 +140,11 @@ for(const combined of [false,true])test('independent generic sow original Plan a
   assert.equal((await prepareManagerSimulatedMeasureV1({...input,plan:{...plan,lines:[line,prerequisite as any]}},admitted)).status,'HOLD');
   const selected=await prepareManagerSimulatedMeasureV1(input,admitted);if(selected.status!=='PREPARED')throw Error(selected.reason);
   assert.equal(selected.prepared.scientific_timing_established,false);assert.equal(selected.prepared.model_sowing_proof?.seed_lot_ref,sourceBody.seed_lot_ref);
-  const work=selected.prepared;assert.equal((await journal.claimWork(work,()=>false)).status,'UNKNOWN');
+  const work=selected.prepared;
+  assert.equal((await journal.claimWork(work,()=>current)).status,'UNKNOWN','FORECAST_ONLY_CANNOT_CLAIM_EVEN_WITH_PREPARED_CURRENT_PROOF');
+  assert.equal((await journal.readWorkReceiptState({scope:fullScope,actor_id}))?.work_receipts?.length,0);
+  await journal.checkpoint.persist(1,{scope,program_fact_id:program,approval_ref,source_event_ref:input.source_event_ref,state:'WAIT',reason:'CURRENT_REFERENCE_RECHECK',checked_at_ms:now,next_check_at_ms:now+5000,revision:2,candidate_ids:[],plan_review:plan,...flags});
+  assert.equal((await journal.claimWork(work,()=>false)).status,'UNKNOWN');
   assert.equal((await journal.claimWork(work,()=>current)).status,'CLAIMED');assert.equal((await journal.claimWork(work,()=>current)).status,'UNKNOWN');
   const tick=performance.now();await new Promise(resolve=>setTimeout(resolve,125));const completed=now+Math.floor(performance.now()-tick);f.setNow(completed);
   await addRaw(raw('receipt_token','sha256',work.input_sha256,completed));await addRaw(raw('receipt_quantity','seed',f.quantity,completed));
@@ -157,7 +161,7 @@ for(const combined of [false,true])test('independent generic sow original Plan a
   await assert.rejects(journal.finishWork(v.receipt,()=>false),/PRODUCT_GENERIC_SOWING_RUN_OR_SOURCE_CHANGED/);
   await journal.finishWork(v.receipt,()=>current);const result=await journal.readPort.read({scope:fullScope,actor_id});assert.equal(result?.work_receipts?.length,1);assert.equal(result?.work_receipts?.[0].model_sowing_run?.seed_lot_ref,sourceBody.seed_lot_ref);assert.equal(result?.work_pending,false);
   assert.equal((await journal.claimWork(work,()=>current)).status,'RECORDED');
-  let finalRevision=1;
+  let finalRevision=2;
   if(combined){
    const {runAutonomousVirtualIrrigationV1,selectBoundedVirtualIrrigationV1}=await import('./manager_autonomous_virtual_irrigation_v1.js');
    const {validGenericCapabilitySetPolicyV1}=await import('../domain/program/manager_autonomous_native_checkpoint_store_v1.js');assert(validGenericCapabilitySetPolicyV1(consent));assert(!validGenericCapabilitySetPolicyV1({...consent,generic_capability_kinds:['SOWING','SOWING']}));assert(!validGenericCapabilitySetPolicyV1({...consent,generic_capability_set_approval_ref:c.model_sowing_approval_ref}));
@@ -195,4 +199,12 @@ for(const combined of [false,true])test('independent generic sow original Plan a
   await assert.rejects(journal.checkpoint.persist(finalRevision,{scope,program_fact_id:program,approval_ref,source_event_ref:'late',state:'WAIT',reason:'CURRENT_REFERENCE_RECHECK',checked_at_ms:f.ports.clock(),next_check_at_ms:f.ports.clock()+5000,revision:finalRevision+1,candidate_ids:[],...flags}),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);
   const retained=(await query("SELECT record_json#>>'{payload,kind}' kind,count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' GROUP BY kind")).rows;assert.equal(retained.find((r:any)=>r.kind==='WORK_CLAIM').n,1);assert.equal(retained.find((r:any)=>r.kind==='WORK_RECEIPT').n,1);
  }finally{await db.close();}
+});
+
+test('forecast-only original seed arrangement can never be prepared even if wall window and stock are otherwise current',async()=>{
+ const f=fixture(),l=f.input.plan.lines[0],preview={...l,reason:'INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION',future_sowing_forecast_only:{native_resource_source_ref:'native-seed',native_resource_snapshot_sha256:'f'.repeat(64)}};
+ const r=await prepareManagerSimulatedMeasureV1({...f.input,plan:{...f.input.plan,lines:[preview]}},f.ports);
+ assert.equal(r.status,'HOLD');assert.equal(r.reason,'SCIENTIFIC_TIMING_NOT_CURRENT');
+ const plain={...preview,future_sowing_forecast_only:undefined};
+ assert.equal((await prepareManagerSimulatedMeasureV1({...f.input,plan:{...f.input.plan,lines:[plain]}},f.ports)).status,'HOLD');
 });

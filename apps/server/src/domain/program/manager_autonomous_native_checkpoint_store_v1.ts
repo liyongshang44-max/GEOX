@@ -1095,6 +1095,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     if(prior)return {status:'RECORDED' as const,receipt:prior};
     if(w.pending.length||(await operations(c)).pending.length||capabilitySet!==undefined&&((await operations(c)).claims.length>0||harvest!==undefined&&(await harvestModelOperations(c)).models.length>0||await previousCapabilitySetActivity(c))||!grant()||config.clock()>=prepared.valid_until_ms)return {status:'UNKNOWN' as const};
     const cp=await latestCheckpoint(c),line=cp?.plan_review?.lines.find(x=>x.candidate_id===prepared.candidate_id);
+    if(line?.future_sowing_forecast_only!==undefined||line?.reason==='INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION')return {status:'UNKNOWN' as const};
     const jointCurrent=!!prepared.joint_side_band_p&&!!cp?.plan_review&&validJointPInPlanV1(prepared.joint_side_band_p.qualification,cp.plan_review,prepared.source_event_ref,config.clock())&&await retainedJointSideBandPProofV1(c,prepared.joint_side_band_p.qualification);
     if(prepared.joint_side_band_p&&!jointCurrent||cp?.plan_review&&unsupportedWorkDependencyV1(cp.plan_review,prepared.candidate_id,jointCurrent))return {status:'UNKNOWN' as const};
     const isTop=top!==undefined&&prepared.kind==='TOP_DRESSING_SIMULATION';
