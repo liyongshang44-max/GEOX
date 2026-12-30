@@ -25,7 +25,7 @@ import {readManagerSimulatedHarvestReviewInputV1,SIMULATED_HARVEST_RAW_METRICS_V
 import type {SimulatedHarvestSourceAdmissionV1} from './manager_simulated_harvest_reference_v1.js';
 import type {SimulatedScenarioHistoryV1,SimulatedScenarioAdmissionV1} from './manager_simulated_scenario_calendar_v1.js';
 import {readManagerAutonomousMidseasonObservationV1,type MidseasonRawSourceAdmissionV1,type CurrentMidseasonObservationV1} from './manager_autonomous_midseason_source_v1.js';
-import {validModeledNTopQualificationV1,validModeledHarvestQualificationV1,engineeringWorkKindV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,validModeledHarvestExhaustionV1,type ModeledSpringBandNQualificationV1,type ModeledHarvestExhaustionV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {validModeledNTopQualificationV1,validModeledHarvestQualificationV1,engineeringWorkKindV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,validModeledHarvestExhaustionV1,type ModeledSpringBandNQualificationV1,type ModeledHarvestExhaustionV1,type AutonomousSeasonPlanReviewV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
 type HostConfig=Parameters<typeof startManagerAutonomousNativeHostV1>[0];
 type Host=Awaited<ReturnType<typeof startManagerAutonomousNativeHostV1>>;
@@ -144,6 +144,19 @@ export async function verifyManagerAutonomousCurrentSoilAdmissionV1(db:Pick<Pool
   return rows.length===1&&r.fact_id==='raw_'+id&&r.source===b.source&&j?.type==='raw_telemetry_v1'&&j.schema_version===1&&j.entity?.tenant_id===calendar.scope.tenant_id&&j.entity?.device_id===b.device_id&&p?.source===b.source&&p.source_lane==='SIMULATED_DEV_ONLY'&&p.is_simulated===true&&p.formal_eligible===false&&p.evidence_level==='DEBUG'&&p.telemetry_id===id&&p.ts_ms===admission.wall_observed_at_ms&&Date.parse(j.occurred_at)===p.ts_ms&&p.metric==='soil_moisture'&&p.unit==='%VWC'&&typeof p.value==='number'&&Number.isFinite(p.value)&&p.value>=0&&p.value<=100&&admission.raw_refs.includes(r.fact_id+':'+digest([p.value,p.unit,p.ts_ms]));
  }catch{return false;}
 }
+// A conditional planning reference is not a current coupled execution
+// release. Only the original coupled-release planning/closure contract
+// requires this release before the independent source reader; every eligible line
+// still uses the original live source check and the later full prepare.
+export async function readScheduledModeledWorkSourceHoldV1(requiresCoupledRelease:boolean,line:AutonomousSeasonPlanReviewV1['lines'][number],sourceEventRef:string,assertSourceCurrent:(ref:string)=>Promise<boolean>){
+ if(requiresCoupledRelease){
+  if(line.future_sowing_forecast_only!==undefined||line.reason==='INDEPENDENT_FUTURE_SOWING_FORECAST_REFERENCE_ONLY_NOT_EXECUTION')return 'SCIENTIFIC_TIMING_NOT_CURRENT' as const;
+  const release=line.current_coupled_sowing_release;
+  if(!release||line.candidate_id!=='SOWING_REFERENCE'||line.measure.kind!=='SOWING'||line.reason!=='CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION'||release.source_event_ref!==sourceEventRef||release.reference_sha256!==line.science_window_ref)return 'CURRENT_COUPLED_REFERENCE_SCOPE_NOT_CURRENT' as const;
+ }
+ return await assertSourceCurrent(sourceEventRef)?null:'SIMULATED_WORK_SOURCE_CHANGED' as const;
+}
+
 // Absence of a prepared current harvest worker is only a negative hint.
 // Never read unrelated durable consent/origin if it cannot supply any
 // reference. A positive hint retains the original independent read checks.
@@ -700,7 +713,8 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
        const checked_at_ms=clock(),diagnostic=projectCoupledWorkPreclaimDiagnosticV1({phase,reason,checkpoint_revision:checkpoint.revision,checked_at_ms,elapsed_ms,remaining_ms:work?Math.max(0,work.valid_until_ms-checked_at_ms):null,minimum_execution_budget_ms:work?.joint_side_band_p?.qualification.minimum_joint_execution_budget_ms??null});
        if(diagnostic)console.log('LOCAL_COUPLED_WORK_PRECLAIM',JSON.stringify(diagnostic));
       };
-      if(!await prepared.fieldWork!.assertSourceCurrent(checkpoint.source_event_ref)){noteCoupledPreclaim('BEFORE_SELECTION_SOURCE','SIMULATED_WORK_SOURCE_CHANGED');return holdPrecondition('SIMULATED_WORK_SOURCE_CHANGED');}
+      const sourceHold=await readScheduledModeledWorkSourceHoldV1(jointP&&bound.kind==='SOWING'&&typeof originalReader.planning?.readCurrentCoupledSowingRelease==='function'&&typeof prepared.fieldWork?.bindCurrentCoupledJournalReader==='function',line,checkpoint.source_event_ref,ref=>prepared.fieldWork!.assertSourceCurrent(ref));
+      if(sourceHold){noteCoupledPreclaim(sourceHold==='SIMULATED_WORK_SOURCE_CHANGED'?'BEFORE_SELECTION_SOURCE':'SELECTION',sourceHold);return holdPrecondition(sourceHold);}
       const selectedStart=clock(),selectedMono=performance.now();
       const selected=await prepareManagerSimulatedMeasureV1({plan,candidate_id:bound.candidate_id,source_event_ref:checkpoint.source_event_ref,consent},ports);
       const selectedEnd=clock(),selectedElapsed=Math.ceil(Math.max(selectedEnd-selectedStart,performance.now()-selectedMono));
@@ -717,8 +731,9 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
       const workStillCurrent=async()=>{
        if(!strictWork&&!engineeringWorkKindV1(work.kind))return true;
        const started=clock(),monotonic=performance.now();
-       const fresh=await prepareManagerSimulatedMeasureV1({plan,candidate_id:bound.candidate_id,source_event_ref:checkpoint.source_event_ref!,consent},ports);
-       const diagnostic=(reason:string,category:string)=>{if(work.joint_side_band_p)console.log('LOCAL_COUPLED_WORK_REPREPARE',JSON.stringify({reason,category,checkpoint_revision:checkpoint.revision,checked_at_ms:clock(),elapsed_ms:Math.ceil(Math.max(clock()-started,performance.now()-monotonic)),remaining_ms:Math.max(0,work.valid_until_ms-clock()),minimum_execution_budget_ms:work.joint_side_band_p.qualification.minimum_joint_execution_budget_ms,test_only:true,action_authority:false}));};
+       let prepare_timing:import('./manager_simulated_measure_receipt_v1.js').JointPrepareTimingV1|undefined;
+       const fresh=await prepareManagerSimulatedMeasureV1({plan,candidate_id:bound.candidate_id,source_event_ref:checkpoint.source_event_ref!,consent},ports,work.joint_side_band_p?v=>{prepare_timing=v}:undefined);
+       const diagnostic=(reason:string,category:string)=>{if(work.joint_side_band_p)console.log('LOCAL_COUPLED_WORK_REPREPARE',JSON.stringify({reason,category,checkpoint_revision:checkpoint.revision,checked_at_ms:clock(),elapsed_ms:Math.ceil(Math.max(clock()-started,performance.now()-monotonic)),remaining_ms:Math.max(0,work.valid_until_ms-clock()),minimum_execution_budget_ms:work.joint_side_band_p.qualification.minimum_joint_execution_budget_ms,prepare_timing,test_only:true,action_authority:false}));};
        if(fresh.status!=='PREPARED'){diagnostic(fresh.reason,'PREPARATION_HOLD');return false;}
        const p=fresh.prepared;
        const checks:[string,boolean][]=[['RECEIPT_ID',p.receipt_id===work.receipt_id],['BINDING',p.binding_sha256===work.binding_sha256],['DEVICE_BOUND_TIME',p.device_bound_at_ms===work.device_bound_at_ms],['RESOURCE_SOURCE',p.resource_source_ref===work.resource_source_ref],['CAPABILITY_FACT',p.capability_fact_ref===work.capability_fact_ref],['PRICE_FACT',p.price_fact_ref===work.price_fact_ref],['VALID_UNTIL',p.valid_until_ms>=work.valid_until_ms],['ENGINEERING_QUALIFICATION',digest(p.engineering_qualification??null)===digest(work.engineering_qualification??null)],['SOWING_PROOF',digest(p.model_sowing_proof??null)===digest(work.model_sowing_proof??null)],['N_BAND_PROOF',digest(p.model_spring_band_n??null)===digest(work.model_spring_band_n??null)],['JOINT_P_PROOF',digest(p.joint_side_band_p??null)===digest(work.joint_side_band_p??null)],['QUANTITY',p.quantity===work.quantity],['UNIT_PRICE',p.unit_price===work.unit_price],['SCIENCE',p.science_sha256===work.science_sha256],['PLAN',p.plan_semantic_sha256===work.plan_semantic_sha256],['SCIENCE_WINDOW',p.science_window_ref===work.science_window_ref]];

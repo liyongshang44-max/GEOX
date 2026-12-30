@@ -43,6 +43,9 @@ test('new coupled typed diagnostics report current durable counts only, never pr
  }
  assert.deepEqual(coupledProgress(log(base),{at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:-1}},new Set()),[]);
  assert.deepEqual(coupledProgress(log(base),{at_ms:101},new Set()),[]);
+ const prepare_timing={initial_guard_ms:2,resource_ms:19,seed_native_ms:7,sowing_provider_ms:42,retained_proof_ms:1,p_native_ms:8,final_pair_ms:5,final_budget_grant_ms:1,last_stage:'final_budget_grant_ms',private:'not-a-fact'};
+ const timed=coupledProgress(log({...base,prepare_timing}),progress,new Set())[0];const {private:ignored,...safe}=prepare_timing;assert.deepEqual(timed.prepare_timing,safe);assert(!JSON.stringify(timed).includes('not-a-fact'));
+ for(const bad of [{...prepare_timing,sowing_provider_ms:-1},{...prepare_timing,last_stage:'unknown'},{...prepare_timing,resource_ms:undefined},{...prepare_timing,final_projection_ms:1}])assert.equal(coupledProgress(log({...base,prepare_timing:bad}),progress,new Set())[0].prepare_timing,undefined);
 });
 
 test('opted-in full-A observer requires independent exact storage sales, original price/hash and no actual operating authority',()=>{
