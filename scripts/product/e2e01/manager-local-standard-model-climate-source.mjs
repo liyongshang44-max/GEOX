@@ -114,27 +114,55 @@ export function prepareManagerLocalStandardModelClimateSourceV1({writerPool,read
   return p&&digest(p)===digest(seal(supportBody(x,p.actual_retained_at_ms)))?p:null;
  }
  function pinCurrent(x){return live()&&settledThermalSource.assertCurrentSettledThermalHistory(x.snap)===true&&phenotypeSource.assertPhenotypeCurrent(x.p,x.snap)===true&&assertCurrentCropIdentity(x.i)===true&&assertWaterUseSourceCurrent(x.u)===true&&assertFAOReferenceAdmissionCurrent(x.reference)===true;}
- async function run(request,publish){
-  cached=null;
-  try{
-   if(!live()||!await roles())return null;
-   const x=await ctx(request);if(!x||!pinCurrent(x))return null;
-   const model=await support(x,publish);if(!model||!pinCurrent(x))return null;
-   const ref=refId('reference',x.pin);
-   const body=(t)=>{
+ function referenceBody(x,model,ref,t){
     const time=standardClimateSupportWindowV1({world:w,logical_time:x.H,wall_now_ms:Date.now(),source_retained_at_ms:t,consent_until_ms:c.valid_until_ms,reference_until_ms:x.reference.valid_until_ms,phenotype_until_ms:x.p.valid_until_ms,settled_until_ms:x.snap.valid_until_ms});
     if(!time||model.actual_retained_at_ms>t||x.p.actual_retained_at_ms>t||!pinCurrent(x))return null;
     return {scope:s,program_fact_id:s.program_fact_id,region:x.p.region,cultivar_id:x.i.cultivar_id,phenotype_sha256:x.p.content_sha256,source_ref:ref,source_approval_ref:w.approval_ref,source_evidence_sha256:model.content_sha256,source_support_ref:model.source_ref,settled_source_snapshot_sha256:x.snap.content_sha256,
      semantics,source_method_id:method,...referencePins(x.reference),rh_min_pct:x.raw.rh_min_pct,wind_speed_m_s:x.raw.wind_speed_m_s,
      actual_retained_at_ms:t,...time,water_use_ref:x.u.ref.ref,water_use_sha256:x.u.ref.hash.slice(7),...flags};
-   };
+ }
+ // Candidate address only, never a current proof. The original same-call
+ // scoped water-use assertion and fresh reviewed original remain mandatory.
+ // No retained candidate can authorize a write or survive the complete
+ // independent ctx() acquired AFTER its last SQL read.
+ async function lookupRetained(request){
+  if(!live()||!instant(request?.logical_time)||!request.logical_time.endsWith(':00:00.000Z')||!same(request.scope,s,zoneKeys))return null;
+  const H=request.logical_time,h=Date.parse(H),u=request.waterUse,p=request.phenotype,i=request.cropIdentity;
+  if(!u||!same(u.scope,s,['tenant_id','project_id','group_id','field_id','season_id','zone_id'])||!id(u.ref?.ref)||!/^sha256:[0-9a-f]{64}$/.test(u.ref?.hash)||!instant(u.available_at)||!instant(u.valid_until)||u.available_at>H||Date.parse(u.valid_until)<h+72*3600000||assertWaterUseSourceCurrent(u)!==true||
+   !checked(p)||!safe(p)||!same(p.scope,s,zoneKeys)||!hex(p.settled_source_snapshot_sha256)||!same(i?.scope,s)||!live())return null;
+  const review=await readReviewedFAOReferenceAdmission();
+  if(!review||!live())return null;
+  const reference=validateStandardClimateReferenceOriginalsV1({reference:review,originals:await readFAOReferenceOriginals(review),scope:s,now:Date.now(),assertCurrent:assertFAOReferenceAdmissionCurrent});
+  if(!reference||!live()||assertWaterUseSourceCurrent(u)!==true)return null;
+  const pin=digest({scope:s,logical_time:H,owner_world_sha256:digest(w),climate_original_sha256:w.original_sha256,review_sha256:reference.content_sha256,settled_snapshot_sha256:p.settled_source_snapshot_sha256,phenotype_sha256:p.content_sha256,crop_identity:i,water_use:u});
+  const ref=refId('reference',pin),[model,row]=await Promise.all([read(supportRef(),supportType),read(ref,referenceType)]);
+  if(model===null||row===null)return null;
+  if(model===undefined||row===undefined)return undefined; // original creation/read path
+  // Last current source read is the complete original independent check.
+  const x=await ctx(request);
+  if(!x||x.pin!==pin||!pinCurrent(x)||digest(model)!==digest(seal(supportBody(x,model.actual_retained_at_ms))))return null;
+  const b=referenceBody(x,model,ref,row.actual_retained_at_ms);
+  return b&&digest(row)===digest(seal(b))&&pinCurrent(x)?{p:row,x}:null;
+ }
+ function finish(p,x,publish){cached={p,x};
+  if(publish)console.log('GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED',JSON.stringify({program_fact_id:s.program_fact_id,source_ref:p.source_ref,source_evidence_sha256:p.source_evidence_sha256,content_sha256:p.content_sha256,logical_time:x.H,actual_retained_at:iso(p.actual_retained_at_ms),test_only:true,actual_weather_observed:false}));
+  return structuredClone(p);
+ }
+ async function run(request,publish){
+  cached=null;
+  try{
+   if(!live()||!await roles())return null;
+   const retained=await lookupRetained(request);
+   if(retained!==undefined)return retained?finish(retained.p,retained.x,publish):null;
+   // Original creation path retains both independent before/after contexts.
+   const x=await ctx(request);if(!x||!pinCurrent(x))return null;
+   const model=await support(x,publish);if(!model||!pinCurrent(x))return null;
+   const ref=refId('reference',x.pin),body=t=>referenceBody(x,model,ref,t);
    let p=await read(ref,referenceType);
    if(p===undefined&&publish){const t=Date.now(),b=body(t);if(!b||!await put(ref,referenceType,b,t))return null;p=await read(ref,referenceType);}
    if(!p||!body(p.actual_retained_at_ms)||digest(p)!==digest(seal(body(p.actual_retained_at_ms)))||!pinCurrent(x))return null;
    const after=await ctx(request);if(!after||after.pin!==x.pin||!pinCurrent(x))return null;
-   cached={p,x};
-   if(publish)console.log('GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED',JSON.stringify({program_fact_id:s.program_fact_id,source_ref:p.source_ref,source_evidence_sha256:p.source_evidence_sha256,content_sha256:p.content_sha256,logical_time:x.H,actual_retained_at:iso(p.actual_retained_at_ms),test_only:true,actual_weather_observed:false}));
-   return structuredClone(p);
+   return finish(p,x,publish);
   }catch{return null;}
  }
  function launch(r,publish){if(active)return active.then(()=>null);active=run(structuredClone(r),publish).finally(()=>active=null);return active;}

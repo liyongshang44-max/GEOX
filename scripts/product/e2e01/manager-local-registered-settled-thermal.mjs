@@ -31,7 +31,14 @@ export function createManagerLocalRegisteredSettledThermalV1({supportsIndependen
    if(modeledDay!==world.model_start_day||!await serviceCurrent()||!live())return null;
    source=prepareManagerLocalSettledThermalSourceV1({writerPool:infrastructure.writerPool,readerPool:infrastructure.readerPool,scope,consent,current:currentPolicy,sourceCurrent,
     worldAdmission:world,readCurrentSowingReceipt,readModeledSowingEffectProof,readModeledJointPEffectCurrent,readCurrentThermalIdentity,readDeviceBinding:(d,tx)=>installation.readDeviceBinding(d,tx),
-    readOriginalModeledSowingDay:async receipt=>readOriginalModeledSowingDay({...ownerContext,receipt,proof:await readModeledSowingEffectProof(receipt),readCurrentSowingReceipt,readModeledSowingEffectProof,readModeledJointPEffectCurrent,readCurrentThermalIdentity,serviceCurrent}),
+    // The thermal context has just verified this exact receipt/effect against
+    // original SQL facts. The independent original-date reader still rechecks
+    // its own current settlement; only its input proof need not be fetched twice.
+    readOriginalModeledSowingDay:async (receipt,verifiedProof)=>{
+     const proof=verifiedProof===undefined?await readModeledSowingEffectProof(receipt):verifiedProof;
+     if(!proof||proof.sowing_receipt_id!==receipt?.receipt_id||!live())return null;
+     return readOriginalModeledSowingDay({...ownerContext,receipt,proof,readCurrentSowingReceipt,readModeledSowingEffectProof,readModeledJointPEffectCurrent,readCurrentThermalIdentity,serviceCurrent});
+    },
     readCurrentTransactionContext:(tx,request)=>readCurrentTransactionContext({tx,request,...ownerContext,weather_device_id:world.weather_device_id,world_sha256:sourcePin})});
    if(!live()){source.close();return null;}
    return Object.freeze({...flags,kind:'SETTLED_THERMAL',status:'PREPARED_READER_ONLY',scope:structuredClone(scope),approval_ref:consent.approval_ref,current:live,refresh:async()=>live()&&await serviceCurrent()?source.refresh():null,

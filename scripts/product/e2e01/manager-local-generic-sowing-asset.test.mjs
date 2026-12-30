@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {Pool} from 'pg';
 import {readFile} from 'node:fs/promises';
-import {prepareManagerLocalSettledThermalSourceV1} from './manager-local-settled-thermal-source.mjs';
+import {createManagerLocalRegisteredSettledThermalV1} from './manager-local-registered-settled-thermal.mjs';
 import {openManagerLocalIsolatedI1DatabaseV1} from './manager-local-isolated-i1-database.mjs';
 import {pathToFileURL} from 'node:url';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
@@ -127,7 +127,11 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    const world={scope:full,approval_ref:'TEST_ONLY-independent-post-settlement-ambient',approved_at_ms:now,valid_until_ms:until,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false,source_semantics:'INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER',weather_device_id:weather,model_start_day:'2027-05-10',model_end_day:'2027-10-01',day_interval_ms:1000,max_age_ms:90000,daily_extrema:[{min_temp_f:58,max_temp_f:80},{min_temp_f:59,max_temp_f:81}]};
    let weatherCurrent=true;
    const currentReceipt=async()=>{const j=await journal.readWorkReceiptState();return !j.work_pending&&j.work_receipts.length===1?j.work_receipts[0]:null;};
-   const thermal=prepareManagerLocalSettledThermalSourceV1({writerPool:thermalInfrastructure.writerPool,readerPool:thermalInfrastructure.readerPool,scope:full,consent,current:()=>live,sourceCurrent:a=>weatherCurrent&&digest(a)===digest(world),readCurrentSowingReceipt:currentReceipt,readModeledSowingEffectProof:r=>asset.fieldWork.readModeledSowingEffectProof(r),readDeviceBinding:d=>installation.readDeviceBinding(d),readCurrentThermalIdentity:async()=>({scope,program_fact_id,crop_code:'CORN',region:'CA-MB',product_type:'GRAIN_MAIZE',cultivar_id:'TEST_ONLY-cultivar',season_start:'2027-05-01',season_end:'2027-10-31'}),worldAdmission:world});
+   let proofReads=0, dateReads=0, dateCurrent=true,revokeWithinDate=false;
+   const readProof=async r=>{proofReads++;return asset.fieldWork.readModeledSowingEffectProof(r);};
+   const registry=createManagerLocalRegisteredSettledThermalV1({supportsIndependentPolicy:()=>weatherCurrent,readWorldAdmission:()=>world,assertWorldAdmissionCurrent:({world:a})=>weatherCurrent&&digest(a)===digest(world),readOriginalModeledSowingDay:async ({receipt,proof:p,readModeledSowingEffectProof:readCurrent})=>{dateReads++;const checked=dateCurrent&&digest(receipt)===digest(result.receipt)&&p&&digest(p)===digest(await readCurrent(receipt));if(revokeWithinDate)weatherCurrent=false;return checked?world.model_start_day:null;},readCurrentTransactionContext:()=>null});
+   const thermal=await registry.prepareSource({infrastructure:thermalInfrastructure,profile,consent,current:()=>live,serviceCurrent:()=>true,readAdmission:()=>({modeled_work:consent}),installation,readCurrentSowingReceipt:currentReceipt,readModeledSowingEffectProof:readProof,readCurrentThermalIdentity:async()=>({scope,program_fact_id,crop_code:'CORN',region:'CA-MB',product_type:'GRAIN_MAIZE',cultivar_id:'TEST_ONLY-cultivar',season_start:'2027-05-01',season_end:'2027-10-31'})});assert(thermal);
+
    t.after(()=>thermal.close());
    const rawCounts=async()=>Number((await query("SELECT count(*) n FROM facts WHERE source='test-only/independent-post-settlement-thermal/v1' AND record_json->>'type'='modeled_post_settlement_thermal_day_v1'")).rows[0].n);
    // Invalidate independent placement raw bytes before first environmental
@@ -139,11 +143,13 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    assert.deepEqual(await asset.fieldWork.readModeledSowingEffectProof(result.receipt),proof);
    const settle=proof.sowing_effect_retained_at_ms;
    while(Date.now()<settle+2001)await new Promise(ok=>setTimeout(ok,50));
-   const snapshot=await thermal.refresh();assert(snapshot,'independent ambient history missing after original settled sow effect');
+   proofReads=0;dateReads=0;const start=performance.now();const snapshot=await thermal.refresh();console.log('MCFT_SAME_CONTEXT_PROOF_READS',{proofReads,dateReads,elapsed_ms:performance.now()-start});assert.equal(proofReads,4);assert.equal(dateReads,2);assert(snapshot,'independent ambient history missing after original settled sow effect');
    assert.equal(snapshot.days.length,2);
    assert.equal(snapshot.sowing_effect_proof.sowing_effect_sha256,proof.sowing_effect_sha256);
    assert.equal(await rawCounts(),2);
    assert(snapshot.days.every(x=>x.actual_observed_at_ms>settle));
+   dateCurrent=false;assert.equal(await thermal.refresh(),null);assert.equal(await rawCounts(),2);dateCurrent=true;
+   revokeWithinDate=true;assert.equal(await thermal.refresh(),null);assert.equal(await rawCounts(),2);assert.equal(thermal.assertCurrentSettledThermalHistory(snapshot),false);revokeWithinDate=false;weatherCurrent=true;
    weatherCurrent=false;assert.equal(await thermal.refresh(),null);assert.equal(thermal.assertCurrentSettledThermalHistory(snapshot),false);
    assert.equal(await rawCounts(),2);
    weatherCurrent=true;

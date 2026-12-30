@@ -101,7 +101,7 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
    AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$3 LIMIT 2`,[c.approval_ref,s.program_fact_id,receipt.receipt_id])).rows,j=committed[0]?.record_json?.payload;
   if(committed.length!==1||!j?.body||j.body_sha256!==digest(j.body)||j.body.event?.kind!=='WORK_RECEIPT'||digest(j.body.event.receipt)!==digest(receipt)||ms(committed[0].occurred_at)>e.observed_at_ms||!live())return null;
   if(c.generic_joint_side_band_p_approval_ref!==undefined&&(tx?ctxTx.jointPEffectCurrent:await readModeledJointPEffectCurrent(receipt))!==true)return null;
-  const originalDay=tx?ctxTx.modeledSowingDay:typeof readOriginalModeledSowingDay==='function'?await readOriginalModeledSowingDay(receipt):undefined;
+  const originalDay=tx?ctxTx.modeledSowingDay:typeof readOriginalModeledSowingDay==='function'?await readOriginalModeledSowingDay(receipt,proof):undefined;
   if((typeof readOriginalModeledSowingDay==='function'||tx)&&originalDay!==w.model_start_day)return null;
   const b=tx?ctxTx.binding:await readDeviceBinding(w.weather_device_id),identity=tx?ctxTx.identity:await readCurrentThermalIdentity();
   if(!b||b.device_id!==w.weather_device_id||b.device_id===p.device_id||b.template_code!=='ambient_node'||!whole(b.field_bound_ts_ms)||!whole(b.admitted_since_ms)||!id(b.registration_fact_id)||!id(b.binding_fact_id)||!Array.isArray(b.skill_refs)||!b.skill_refs.length||
