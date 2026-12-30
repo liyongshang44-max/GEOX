@@ -43,18 +43,21 @@ export function createManagerLocalRegisteredSowingProviderV1({referenceProvider,
 // Each native N/P refresh already returns its independently reread current
 // resource evidence (or null). Use that exact result for notification only;
 // the planning, preflight, claim and device still perform their own reads.
-export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing}){
+export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing,deferRefresh=()=>false}){
  let bandStock=null,pStock=null;
- if(band){const t=performance.now();await refreshBandAdmission();bandStock=await band.refreshResourceState();if(timing)timing.band_ms=Math.ceil(performance.now()-t);}
- if(pAsset){const t=performance.now();await refreshP();pStock=await pAsset.refreshResourceState();if(timing)timing.p_ms=Math.ceil(performance.now()-t);}
+ if(band&&!deferRefresh()){const t=performance.now();await refreshBandAdmission();bandStock=await band.refreshResourceState();if(timing)timing.band_ms=Math.ceil(performance.now()-t);}
+ if(pAsset&&!deferRefresh()){const t=performance.now();await refreshP();pStock=await pAsset.refreshResourceState();if(timing)timing.p_ms=Math.ceil(performance.now()-t);}
  return {bandStock,pStock};
 }
 // A source event is only a notification. Every planning and work consumer
 // still independently checks the exact retained source and authority.
-export async function refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission,refreshP,current,announce}){
+export async function refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission,refreshP,current,announce,deferRefresh=()=>false}){
+ if(deferRefresh())return null;
  const started=performance.now(),ref=source.latestObservationRef(),seedStart=performance.now(),stock=ref?await asset.refreshResourceState():null;
  const timing={seed_ms:Math.ceil(performance.now()-seedStart),band_ms:0,p_ms:0};
- const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing});
+ if(deferRefresh())return null;
+ const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing,deferRefresh});
+ if(deferRefresh())return null;
  // Lane refreshes await independent source/asset reads. Their result must
  // not be announced as an event that changed while those reads were pending.
  // The unchanged periodic subscription retries the new source with its own
@@ -195,7 +198,15 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    if(post)fieldWork.bindCurrentSeasonJournalReader=r=>{activeSeasonJournal=r;};
    return {reader:service.reader,fieldWork,close,...(post?.harvestModel?{harvestModel:post.harvestModel}:{}),...(post?.capabilityCombination?{capabilityCombination:post.capabilityCombination}:{}),ports:{clock:Date.now,...(post?.irrigationPorts??{virtual:{clock:Date.now,grantCurrent:async()=>false},resolveVirtualInputs:async()=>null,applyModeledReceipt:async()=>{throw Error('LOCAL_GENERIC_SOWING_IRRIGATION_DENIED');}}),
     latestObservationRef:()=>post?.settled()?post.latestObservationRef():source.latestObservationRef(),subscribe(notify){
-     const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{if(post){const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}await refreshCurrentSowingObservationNotificationV1({source,asset,band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP(),current:()=>!ended&&current()&&!post?.settled(),announce:next=>{if(next.pin!==lastAnnounced){lastAnnounced=next.pin;notify(next.ref);}}});}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};
+     const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{
+      // An already claimed pre-sowing operation owns the source window.
+      // Notification refreshes add no authority; defer this background
+      // work until the original receipt resolves. Independent source
+      // producers and work/receipt validity checks keep running normally.
+      if(joint&&!post?.settled()&&activeCoupledJournal){
+       if(asset.resourceRefreshDeferred()||(await activeCoupledJournal.readWorkReceiptState())?.work_pending===true)return;
+      }
+      if(post){const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}await refreshCurrentSowingObservationNotificationV1({source,asset,band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP(),deferRefresh:()=>asset.resourceRefreshDeferred(),current:()=>!ended&&current()&&!post?.settled(),announce:next=>{if(next.pin!==lastAnnounced){lastAnnounced=next.pin;notify(next.ref);}}});}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};
      timer=setInterval(()=>void tick(),Math.max(1000,Math.min(consent.interval_ms,5000)));void tick();return()=>{clearInterval(timer);timer=null;};
     },onOutcome(){},onError(){console.error('LOCAL_GENERIC_SOWING_HOLD','INDEPENDENT_CURRENT_SOURCE_OR_RESOURCE_UNAVAILABLE');}}};
   }catch(error){await close();throw error;}

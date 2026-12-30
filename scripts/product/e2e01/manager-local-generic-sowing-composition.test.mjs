@@ -106,6 +106,15 @@ test('normal source notification rejects a superseded observation and wakes the 
  console.log('TEST_ONLY_SOWING_SOURCE_NOTIFICATION_TRANSITION',JSON.stringify({passes,notified,stale_notifications:0,actual_work_claims:0}));
 });
 
+test('notification defers a busy original asset instead of queueing source lanes and resumes on next idle pass',async()=>{
+ let busy=true,flip=false;const calls=[],source={latestObservationRef:()=>'original-source'},asset={async refreshResourceState(){calls.push('seed');if(flip)busy=true;return 'seed-stock';}};
+ const band={async refreshResourceState(){calls.push('n');return {capability:{fact_id:'n'}};}},pAsset={async refreshResourceState(){calls.push('p');return {capability:{fact_id:'p'}};}};
+ const run=()=>refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission:async()=>calls.push('n-admission'),refreshP:async()=>calls.push('p-admission'),current:()=>true,announce:()=>calls.push('announce'),deferRefresh:()=>busy});
+ assert.equal(await run(),null);assert.deepEqual(calls,[]);
+ busy=false;flip=true;assert.equal(await run(),null);assert.deepEqual(calls,['seed']);
+ busy=false;flip=false;assert.equal((await run()).ref,'original-source');assert.deepEqual(calls,['seed','seed','n-admission','n','p-admission','p','announce']);
+});
+
 test('one native composed check retains a fresh final exact grant after live source policy; no duplicate third full read',async t=>{
  const {readFileSync,writeFileSync}=await import('node:fs'),d=await mkdtemp(join(tmpdir(),'geox-composed-read-'));t.after(()=>rm(d,{recursive:true,force:true}));
  const bytes=Buffer.alloc(128*1024,7),sha=b=>createHash('sha256').update(b).digest('hex'),hash=sha(bytes),paths=Array.from({length:6},(_,i)=>join(d,'source-'+i));for(const p of paths)writeFileSync(p,bytes);
