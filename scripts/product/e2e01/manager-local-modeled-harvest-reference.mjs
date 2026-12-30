@@ -320,7 +320,7 @@ async function readRegisteredBCheckpoint(db,scope,consent_ref){
  return e.checkpoint;
 }
 export async function prepareManagerLocalGenericHarvestProviderV1(config){
- const {readerPool,writerPool,consent,current,readCurrentIdentity,readCurrentEvidence,readRetainedOriginals,readWorldState,readObservationPermit,runDevice,readCurrentRun,assertSourceCurrent,readExternalObservedThermal,assertExternalObservedThermalCurrent,readCurrentSourceBundle,readIndependentRunDurationMs,readCurrentHarvestAllowance,readCurrentHarvestCompletionState,seasonCompletionEvidence,readSettledHarvestOrigin}=config??{},clock=config?.clock??Date.now;
+ const {readerPool,writerPool,consent,current,readCurrentIdentity,readCurrentEvidence,readRetainedOriginals,readWorldState,readObservationPermit,runDevice,readCurrentRun,assertSourceCurrent,readExternalObservedThermal,assertExternalObservedThermalCurrent,readCurrentSourceBundle,readIndependentRunDurationMs,readCurrentHarvestAllowance,readCurrentHarvestCompletionState,seasonCompletionEvidence,readSettledHarvestOrigin,readIndependentAImmaturity}=config??{},clock=config?.clock??Date.now;
  const s=structuredClone(consent?.scope),{program_fact_id,...scope}=s??{};
  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!same(s,s)||consent.test_only!==true||consent.production_hold!==true||consent.physical_execution!==false||consent.harvest_crop_code!=='CORN'||!id(consent.actor_id)||!id(consent.owner_ref)||!id(consent.approval_ref)||!id(consent.generic_harvest_approval_ref)||!id(consent.generic_harvest_observation_approval_ref)||!id(consent.generic_harvest_world_ref)||new Set([consent.approval_ref,consent.owner_ref,consent.generic_harvest_approval_ref,consent.generic_harvest_observation_approval_ref]).size!==4||!whole(consent.generic_harvest_max_total_kg)||consent.generic_harvest_max_total_kg<=0||!readerPool||!writerPool||![current,readCurrentIdentity,readCurrentEvidence,readRetainedOriginals,readWorldState,readObservationPermit,runDevice,readCurrentRun,assertSourceCurrent].every(f=>typeof f==='function'))throw Error('GENERIC_HARVEST_INDEPENDENT_HOST_REQUIRED');
  // Same role verification as existing modeled calendar source; test-only
@@ -446,7 +446,21 @@ export async function prepareManagerLocalGenericHarvestProviderV1(config){
  const harvestModel={observation,observationCurrent,...(typeof readSettledHarvestOrigin==='function'?{bindCurrentSettledSowingOriginReader(reader){if(typeof reader!=='function'||settledSowingReader||closed)throw Error('A_SETTLED_SOURCE_READER_BINDING_INVALID');settledSowingReader=reader;}}:{}),...(typeof readCurrentHarvestCompletionState==='function'?{readCurrentHarvestCompletionState,...(seasonCompletionEvidence?{seasonCompletionEvidence}:{})}:{}),current:{grantCurrent:observationCurrent,
   ...(timingEnabled?{async minimumExecutionBudgetMs(_tx,w,v){const a=pin;if(!a||digest(w)!==digest(a.window)||digest(v)!==digest(a.before_state)||!observationCurrent())return null;const timing=executionBudget(w,v);if(!timing)return timingHold('PRECLAIM','INDEPENDENT_RUN_TIMING_NOT_CURRENT');return timing.budget;}}:{}),
   async windowCurrent(tx,w){return observationCurrent()&&!!await source(tx,w);},async stateCurrent(tx,state){const v=await world(tx);return observationCurrent()&&digest(v)===digest(state);},async runCurrent(tx,run){return observationCurrent()&&signOk(run)&&goodFlags(run)&&same6(run.scope,scope)&&run.program_fact_id===program_fact_id&&digest(await readCurrentRun(tx,s,run.claim_sha256))===digest(run);}},
-  async readCurrentQualifications(sc,p){if(!same6(sc,scope)||p!==program_fact_id)return [];const p0=pin;if(p0&&await pinCurrent(readerPool,p0))return [p0.q];const fresh=await refresh();return fresh&&clock()<fresh.q.valid_until_ms&&observationCurrent()?[fresh.q]:[];},
+  async readCurrentQualifications(sc,p){
+   if(!same6(sc,scope)||p!==program_fact_id)return [];
+   // A new qualification only. Never shortcut an existing pin or active
+   // refresh, world/reconciliation, receipt, route, or completion read.
+   if(typeof readSettledHarvestOrigin==='function'&&typeof readIndependentAImmaturity==='function'&&!pin&&!refreshing&&observationCurrent()){
+    let immature=false;try{immature=await readIndependentAImmaturity()===true;}catch{/* unknown falls through to original proof */}
+    if(immature&&!pin&&!refreshing&&observationCurrent()){
+     // Count only existing enumeration invocations; no new timer or
+     // payload. This is not a maturity proof, claim or work outcome.
+     try{console.log('LOCAL_A_HARVEST_QUALIFICATION_DIAGNOSTIC',JSON.stringify({reason:'CURRENT_INDEPENDENT_PHENOLOGY_EXPLICITLY_FALSE',current_independent_phenology_false:true,no_pin_or_refresh:true,test_only:true,diagnostic_only:true,independent_work_outcome_proof:false}));}catch{/* diagnostic cannot change result */}
+     return [];
+    }
+   }
+   const p0=pin;if(p0&&await pinCurrent(readerPool,p0))return [p0.q];const fresh=await refresh();return fresh&&clock()<fresh.q.valid_until_ms&&observationCurrent()?[fresh.q]:[];
+  },
   async readCurrentSelection(cp){const a=pin,q=cp?.plan_review?.lines?.find(l=>l.candidate_id==='TEST_ONLY_HARVEST_WORK')?.engineering_qualification;if(!a||!same6(cp?.scope,scope)||cp.program_fact_id!==program_fact_id||cp.approval_ref!==consent.approval_ref||cp.source_event_ref!==a?.source_event_ref||q?.contract_sha256!==a.q.contract_sha256||!await pinCurrent(readerPool,a))return null;return {source_event_ref:a.source_event_ref,window:a.window,before_state:a.before_state};},
   async runClaim(claim){if(!pin||!await pinCurrent(readerPool,pin))return timingHold('AFTER_CLAIM','CURRENT_SOURCE_OR_WORLD_PROOF_NOT_ESTABLISHED');if(!signOk(claim)||!goodFlags(claim)||!same6(claim.scope,scope)||claim.program_fact_id!==program_fact_id||claim.approval_ref!==consent.approval_ref||claim.world_ref!==consent.generic_harvest_world_ref||claim.window_sha256!==pin.window.result_sha256||claim.before_state_sha256!==pin.before_state.content_sha256||claim.started_at_ms>clock()||clock()>=claim.latest_finish_ms)return timingHold('AFTER_CLAIM','CLAIM_INTEGRITY_OR_TIME_WINDOW_INVALID');
    if(timingEnabled){const t=executionBudget(pin.window,pin.before_state);if(!t||clock()+t.runMs>=claim.latest_finish_ms)return timingHold('AFTER_CLAIM','INDEPENDENT_RUN_WINDOW_INSUFFICIENT',claim.latest_finish_ms-clock(),t?.runMs??null);}
@@ -1172,6 +1186,24 @@ export function createManagerLocalAIndependentHarvestRawSourceV1({readerPool,wri
 // Product's existing trusted capability registry adapter. It is only
 // registered with independent owner source readers; no default browser
 // path, no manager-entered model amounts, no new timer or service.
+// Negative-only shortcut from the same current independent thermal
+// day and immutable RAW original. Full evidence reader already requires
+// the actual phenology raw values to equal this original on that exact
+// logical day; the original scientific projector rejects any false
+// maturity/no-premature-termination predicate. Unknown always falls
+// through to ordinary qualification. No cross-call negative cache.
+export async function readRegisteredAIndependentImmaturityV1({consent,identity,rawProof,settledThermalSource,current,clock=Date.now}={}){
+ try{
+  const s=consent?.scope,a=rawProof?.initial?.a,m=rawProof?.initial?.m;
+  if(!same(s,s)||!same(a?.scope,s)||a.consent_ref!==consent.approval_ref||a.cultivar_id!==identity?.cultivar_id||a.boundary_sha256!==identity?.boundary_sha256||!same6(identity?.scope,s)||identity.program_fact_id!==s.program_fact_id||identity.crop_code!=='CORN'||identity.product_type!=='GRAIN_MAIZE'||identity.region!=='CA-MB'||current()!==true||!rawProof.current())return false;
+  const t=await settledThermalSource.readCurrentSettledThermalHistory();
+  if(!signOk(t)||!goodFlags(t)||t.source_semantics!=='INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER'||t.source_lane!=='SIMULATED_DEV_ONLY'||!same(t.anchor?.scope,s)||t.anchor.consent_ref!==consent.approval_ref||t.source_context_sha256!==digest(t.anchor)||digest(t.identity)!==digest(identity)||!instant(t.logical_as_of)||!whole(t.valid_until_ms)||clock()>=t.valid_until_ms||settledThermalSource.assertCurrentSettledThermalHistory(t)!==true)return false;
+  const row=m.observations.find(o=>o.modeled_day===t.logical_as_of.slice(0,10)),phenology=row?.role_values?.phenology;
+  if(!Array.isArray(phenology)||phenology.length!==4||!phenology.every(v=>typeof v==='boolean')||!phenology.some(v=>v===false))return false;
+  return current()===true&&rawProof.current()===true&&clock()<t.valid_until_ms&&settledThermalSource.assertCurrentSettledThermalHistory(t)===true;
+ }catch{return false;}
+}
+
 export function createManagerLocalRegisteredAHarvestCapabilityV1({supportsIndependentSourcePolicy,readScopedSourceAdmissions,readSourceOriginal,readRetainedOriginals,readCurrentHarvestIdentity,clock=Date.now}={}){
  if(process.env.NODE_ENV==='production'||![supportsIndependentSourcePolicy,readScopedSourceAdmissions,readSourceOriginal,readRetainedOriginals].every(x=>typeof x==='function'))throw Error('REGISTERED_A_HARVEST_TRUSTED_SOURCE_REQUIRED');
  return Object.freeze({...registrationFlags,kind:'HARVEST',requiresSettledThermalSource:true,
@@ -1201,7 +1233,7 @@ export function createManagerLocalRegisteredAHarvestCapabilityV1({supportsIndepe
    const binding=(ids,tx)=>installation.readDeviceBindings(ids,tx===readerPool?undefined:tx),raw=createManagerLocalAIndependentHarvestRawSourceV1({readerPool,writerPool,consent,current:live,readRawAdmission,readSourceOriginal,readDeviceBindings:binding,clock});
    if(!raw)return null;
    let p;
-   try{p=await prepareManagerLocalSettledAHarvestProviderV1({readerPool,writerPool,consent,current:live,clock,readCurrentIdentity:readIdentity,readSettledHarvestOrigin:chronology,readCurrentIndependentSource:raw.readCurrentIndependentSource,assertIndependentSourceCurrent:raw.assertIndependentSourceCurrent,readIndependentSourceOriginal:raw.readIndependentSourceOriginal,readDeviceBindings:binding,readRetainedOriginals,readCurrentCompositeResourceSnapshot:context.readCurrentCompositeResourceSnapshot,assertCompleteCurrentScope:context.assertCompleteCurrentScope,worldSource:{readWorldAdmission,readSourceOriginal,emitStorageObservation:raw.emitStorageObservation,retainStorageObservation:raw.retainStorageObservation}});}catch{raw.close();return null;}
+   try{p=await prepareManagerLocalSettledAHarvestProviderV1({readerPool,writerPool,consent,current:live,clock,readCurrentIdentity:readIdentity,readSettledHarvestOrigin:chronology,readIndependentAImmaturity:()=>readRegisteredAIndependentImmaturityV1({consent,identity:identityPin,rawProof,settledThermalSource,current:live,clock}),readCurrentIndependentSource:raw.readCurrentIndependentSource,assertIndependentSourceCurrent:raw.assertIndependentSourceCurrent,readIndependentSourceOriginal:raw.readIndependentSourceOriginal,readDeviceBindings:binding,readRetainedOriginals,readCurrentCompositeResourceSnapshot:context.readCurrentCompositeResourceSnapshot,assertCompleteCurrentScope:context.assertCompleteCurrentScope,worldSource:{readWorldAdmission,readSourceOriginal,emitStorageObservation:raw.emitStorageObservation,retainStorageObservation:raw.retainStorageObservation}});}catch{raw.close();return null;}
    let last=null,closed=false,busy=false;
    return {...registrationFlags,kind:'HARVEST',status:'PREPARED_READER_ONLY',scope:consent.scope,approval_ref:consent.approval_ref,current:()=>!closed&&live(),planning:p.planning,harvestModel:p.harvestModel,
     async refresh(){if(closed||busy||!live())return null;busy=true;try{

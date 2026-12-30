@@ -15,3 +15,17 @@ test('no generic water authorization, unresolved P/seed settlement, or independe
  assert.equal(await registration.prepareEnvironment(args),null);origin={receipt,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:true,...proof};assert.equal(await registration.prepareEnvironment(args),null);pEffect=true;assert.equal(await registration.prepareEnvironment(args),null);assert.equal(read,0);
  snapshot={anchor:{scope,consent_ref:'consent',source_approval_ref:'ambient-owner'},days:[{weather_device_id:'ambient'}]};assert.equal(await registration.prepareEnvironment(args),null);assert.equal(read,1);permitted=false;assert.equal(await registration.prepareEnvironment(args),null);assert.equal(read,1);
 });
+test('direct evidence joins the original in-flight thermal read without carrying prior snapshot or authorization',async()=>{
+ const {readSettledI1DirectEvidenceV1:read}=await import('./manager-local-registered-settled-i1-environment.mjs');
+ let launches=0,calls=0,active=null,release,enabled=true,change=false,identityReads=0;
+ const original={content_sha256:'original'},other={content_sha256:'changed'},identity={scope:zone},source={scope:zone,program:{fact_id:zone.program_fact_id},logical_time:new Date(Math.ceil(Date.now()/3600000)*3600000).toISOString()};
+ const thermal={readCurrentSettledThermalHistory(){calls++;if(active)return active;launches++;active=new Promise(r=>release=()=>r(original)).finally(()=>active=null);return active;}};
+ const phenotype={async readCurrentPhenotype(){const snapshot=await thermal.readCurrentSettledThermalHistory();return {snapshot:change?other:snapshot};}};
+ const args={request:source,target:zone,live:()=>enabled,serviceCurrent:()=>enabled,settledThermalSource:thermal,phenotype,getIdentity:async()=>{identityReads++;return identity;},observedCurrent:r=>enabled&&r.settledSnapshot===original&&r.phenotype.snapshot===original&&r.cropIdentity===identity};
+ async function run(){const p=read(args);await Promise.resolve();await Promise.resolve();release();return p;}
+ assert.deepEqual(await run(),{settledSnapshot:original,phenotype:{snapshot:original},cropIdentity:identity});assert.equal(calls,2);assert.equal(launches,1);assert.equal(identityReads,1);
+ change=true;assert.equal(await run(),null);assert.equal(launches,2);change=false;
+ const pending=read(args);await Promise.resolve();await Promise.resolve();enabled=false;release();assert.equal(await pending,null);enabled=true;
+ const n=launches;assert.equal(await read({...args,request:{...source,scope:{...zone,zone_id:'foreign'}}}),null);assert.equal(launches,n);
+ console.log('D120_DIRECT_EVIDENCE_JOIN_PROFILE',JSON.stringify({same_call_thermal_calls:2,full_thermal_launches:1,wrong_scope_denied:true,changed_snapshot_denied:true,revoked_denied:true}));
+});

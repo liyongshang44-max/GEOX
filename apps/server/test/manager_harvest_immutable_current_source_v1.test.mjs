@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {buildApprovedAHarvestFixtureModelV1,sealApprovedAHarvestFixtureSourceV1,createManagerLocalApprovedAHarvestFixtureRegistryV1} from './fixtures/manager_registered_a_harvest_model_sources_v1.mjs';
-import {createRegisteredAHarvestImmutableSourceProofV1,readRegisteredAHarvestRawModelV1} from '../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs';
+import {createRegisteredAHarvestImmutableSourceProofV1,readRegisteredAHarvestRawModelV1,readRegisteredAIndependentImmaturityV1} from '../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs';
 import {MANITOBA_GRAIN_HARVEST_SOURCE_DIGEST_V1,MANITOBA_DIRECT_MATURITY_ORIGINAL_SHA256_V1} from '../src/services/manager_simulated_manitoba_harvest_window_v1.ts';
 
-test('identical independently approved A model original reuses only immutable content; every owner, consent and original byte read is current',()=>{
+test('identical independently approved A model original reuses only immutable content; every owner, consent and original byte read is current',async()=>{
  const previous=process.env.MCFT_I1_TEST_ONLY;process.env.MCFT_I1_TEST_ONLY='1';
  try{
   let now=Date.now();const initialNow=now,until=now+4*3600000,clock=()=>now,scope={tenant_id:'A-fixture-tenant',project_id:'A-fixture-project',group_id:'A-fixture-group',field_id:'A-fixture-field'},profile={scope,field_id:scope.field_id,subject:'A-ordinary-manager'},actor_id='fdw_'+profile.subject;
@@ -79,6 +79,23 @@ test('identical independently approved A model original reuses only immutable co
   // identical admitted original semantics, but only the latter reuses
   // immutable parsed content (not permissions).
   assert.deepEqual(readRegisteredAHarvestRawModelV1({consent,readRawAdmission:readAdmission,readSourceOriginal,clock}),proof.initial);
+  const flag={test_only:true,production_hold:true,action_authority:false,physical_execution:false,formal_eligible:false},anchor={scope:consent.scope,consent_ref:consent.approval_ref,...flag};
+  const thermalBody={anchor,source_context_sha256:digest(anchor),identity,source_semantics:'INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER',source_lane:'SIMULATED_DEV_ONLY',logical_as_of:'2027-07-01T12:00:00.000Z',valid_until_ms:until,...flag};
+  const sealThermal=b=>({...b,content_sha256:digest(b)});
+  let thermal=sealThermal(thermalBody),thermalCurrent=true,thermalReads=0,host=true,assertCalls=0;
+  const read=()=>readRegisteredAIndependentImmaturityV1({consent,identity,rawProof:proof,settledThermalSource:{readCurrentSettledThermalHistory:async()=>{thermalReads++;return thermal;},assertCurrentSettledThermalHistory:t=>{assertCalls++;return thermalCurrent&&t===thermal;}},current:()=>host,clock});
+  assert.equal(await read(),true);assert.equal(thermalReads,1);assert.equal(assertCalls,2);
+  // A second fresh check, no prior negative retained across advancing stage.
+  thermal=sealThermal({...thermalBody,logical_as_of:'2027-09-26T12:00:00.000Z'});assert.equal(await read(),false);
+  thermal=sealThermal({...thermalBody,logical_as_of:'2027-10-15T12:00:00.000Z'});assert.equal(await read(),false); // no approved day
+  thermal=sealThermal(thermalBody);thermalCurrent=false;assert.equal(await read(),false);thermalCurrent=true;
+  thermal=sealThermal({...thermalBody,valid_until_ms:now});assert.equal(await read(),false);
+  thermal=sealThermal({...thermalBody,identity:{...identity,cultivar_id:'foreign'}});assert.equal(await read(),false);
+  thermal=sealThermal({...thermalBody,anchor:{...anchor,consent_ref:'foreign'}});assert.equal(await read(),false);
+  thermal={...sealThermal(thermalBody),logical_as_of:'2027-07-02T12:00:00.000Z'};assert.equal(await read(),false);
+  thermal=sealThermal(thermalBody);owner.status='REVOKED';assert.equal(await read(),false);owner=structuredClone(ownerInitial);
+  host=false;assert.equal(await read(),false);host=true;tamperBytes=true;assert.equal(await read(),false);tamperBytes=false;
+  console.log('A_NEW_QUALIFICATION_IMMATURE_ONLY',{immature:true,mature_unknown_stale_wrong_scope_revoked_changed_bytes_fall_through:true,thermalReads,explicit_synthetic_thermal_test_seam:true});
   console.log('A_IMMUTABLE_CONTENT_CURRENT_RECHECK',{days:144,current_checks:5,owner_reads_each_invocation:true,original_bytes_each_invocation:true,wrong_scope_reseal_bytes_expiry_revocation:'DENIED',test_only:true});
  }finally{if(previous===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=previous;}
 });

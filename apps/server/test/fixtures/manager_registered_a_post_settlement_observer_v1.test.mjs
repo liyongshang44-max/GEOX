@@ -45,3 +45,19 @@ test('root retain timing excludes foreign scope, illegal phases/reasons/windows 
  const x=view(bad.map(retain));assert.deepEqual(x.rootzone_retain_timing,{attempt_count:0,latest:null});assert.equal(x.rootzone_precommit.distinct_hours,0);
  const y=view([retain(timing()),retain(timing({phases:{program:5}}))]);assert.equal(y.rootzone_retain_timing.attempt_count,1);assert.equal(y.conflicting_duplicate_marker,true);assert(!JSON.stringify(y).includes('PRIVATE'));
 });
+test('ADR phase markers retain only bounded timings and statuses for the exact scoped plan',()=>{
+ const b={scope:{program_fact_id:'plan-fact',tenant_id:'PRIVATE'},program_fact_id:'plan-fact',logical_time:'2026-12-29T17:00:00.000Z',observed_at_ms:1798556401000,elapsed_ms:3000,test_only:true,action_authority:false};
+ const s={...b,status:'I1_SCIENCE_DIRECT_STANDARD_REFERENCE_NOT_CURRENT',phases_ms:{direct_read:1250,standard_reference:1700}},e={...b,current:false,parallel_thermal_phenotype_ms:1000,identity_ms:1000,final_current_ms:500};
+ const line=(m,v)=>m+' '+JSON.stringify(v);
+ const x=project([line('LOCAL_ADR_DIRECT_STAGE_TIMING',s),line('LOCAL_ADR_DIRECT_EVIDENCE_TIMING',e),line('LOCAL_ADR_SETTLED_STAGE_READ_TIMING',{...b,status:'I1_SCIENCE_CURRENT_SETTLED_STAGE_PROOF_NOT_CURRENT',phases_ms:{derive_read:2000,final_proof:900}}),line('LOCAL_ADR_DIRECT_STAGE_TIMING',{...s,scope:{program_fact_id:'foreign'},observed_at_ms:b.observed_at_ms+1}),line('LOCAL_ADR_DIRECT_STAGE_TIMING',{...s,status:'PRIVATE',observed_at_ms:b.observed_at_ms+2}),line('LOCAL_ADR_DIRECT_STAGE_TIMING',{...s,phases_ms:{direct_read:4000}})].join('\n'),'plan-fact');
+ assert.equal(x.adr_settled_stage_read_timing.status,'I1_SCIENCE_CURRENT_SETTLED_STAGE_PROOF_NOT_CURRENT');assert.equal(x.adr_direct_stage_timing.status,s.status);assert.equal(x.adr_direct_evidence_timing.current,false);assert.equal(x.adr_direct_stage_timing.phases_ms.direct_read,1250);assert.equal(x.adr_direct_stage_timing.independent_fact_proof,false);assert(!JSON.stringify(x).includes('PRIVATE'));assert(!JSON.stringify(x).includes('plan-fact'));
+});
+
+test('harvest negative enumeration marker is bounded and unscoped, never credited as a fact',()=>{
+ const v={reason:'CURRENT_INDEPENDENT_PHENOLOGY_EXPLICITLY_FALSE',current_independent_phenology_false:true,no_pin_or_refresh:true,test_only:true,diagnostic_only:true,independent_work_outcome_proof:false};
+ const h=x=>line('LOCAL_A_HARVEST_QUALIFICATION_DIAGNOSTIC',x);
+ const x=view([h(v),h({...v,no_pin_or_refresh:false}),h({...v,independent_work_outcome_proof:true}),h({...v,reason:'PRIVATE'}),row(0,thermal('2027-05-11'))]);
+ assert.deepEqual(x.harvest_negative_qualification_unscoped,{observed_count_capped:1,scope_confirmed:false,diagnostic_only:true,independent_work_outcome_proof:false});
+ assert.equal(x.thermal.distinct_logical_days,1);assert.equal(x.water_effect_markers_in_scoped_hours,0);assert(!JSON.stringify(x).includes('PRIVATE'));
+ assert.equal(view(Array(10001).fill(h(v))).harvest_negative_qualification_unscoped.observed_count_capped,10000);
+});

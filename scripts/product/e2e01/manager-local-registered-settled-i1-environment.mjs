@@ -26,6 +26,18 @@ export function createSettledI1StagePreparationV1({scope,source,science,settledT
   return await science.readCurrentSettledStage({scope,logical_time:H,source_snapshot:snapshot});
  }catch{return null;}};
 }
+// These two original independent reads share the thermal producer's in-flight
+// promise when they overlap. The final identity read and full current check
+// still bracket the exact returned source bytes, not an earlier cache.
+export async function readSettledI1DirectEvidenceV1({request,target,live,serviceCurrent,settledThermalSource,phenotype,getIdentity,observedCurrent}){
+ if(!same(request?.scope,target,zone)||request.program?.fact_id!==target.program_fact_id||!live()||!await serviceCurrent())return null;
+ const start=performance.now();
+ const [settledSnapshot,phen]=await Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotype.readCurrentPhenotype()]);
+ const parallelEnd=performance.now(),cropIdentity=await getIdentity(),identityEnd=performance.now();
+ const out={settledSnapshot,phenotype:phen,cropIdentity},current=observedCurrent(out),end=performance.now();
+ if(end-start>=1000)console.log('LOCAL_ADR_DIRECT_EVIDENCE_TIMING',JSON.stringify({scope:target,program_fact_id:target.program_fact_id,logical_time:request.logical_time,observed_at_ms:Date.now(),elapsed_ms:Math.ceil(end-start),parallel_thermal_phenotype_ms:Math.floor(parallelEnd-start),identity_ms:Math.floor(identityEnd-parallelEnd),final_current_ms:Math.floor(end-identityEnd),current:current===true,test_only:true,action_authority:false}));
+ return current?out:null;
+}
 export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsIndependentPolicy,readEnvironmentAdmissions,assertEnvironmentAdmissionCurrent,readCurrentCropIdentity,assertCurrentCropIdentity,readPhenologyMethodAdmission,assertPhenologyMethodAdmissionCurrent,readIndependentModelClimateOriginal,readReviewedFAOReferenceAdmission,readFAOReferenceOriginals,assertFAOReferenceAdmissionCurrent}={}){
  if(![supportsIndependentPolicy,readEnvironmentAdmissions,assertEnvironmentAdmissionCurrent,readCurrentCropIdentity,assertCurrentCropIdentity,readPhenologyMethodAdmission,assertPhenologyMethodAdmissionCurrent,readIndependentModelClimateOriginal,readReviewedFAOReferenceAdmission,readFAOReferenceOriginals,assertFAOReferenceAdmissionCurrent].every(fn))throw Error('SETTLED_I1_INDEPENDENT_PROVIDER_PORTS_REQUIRED');
  const supportsPolicy=({profile,policy})=>{try{return process.env.NODE_ENV!=='production'&&supported(policy)&&supportsIndependentPolicy({profile,policy:structuredClone(policy)})===true;}catch{return false;}};
@@ -62,11 +74,7 @@ export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsInde
    phenotype=prepareManagerLocalSettledPhenotypeSourceV1({writerPool,readerPool,scope:scoped,consent,current:live,worldAdmission:p,sourceCurrent:(v,h)=>worldCurrent('phenotype',v,h),settledThermalSource,readDeviceBinding:d=>installation.readDeviceBinding(d),readCurrentPhenologyCropIdentity:getIdentity,readPhenologyMethodAdmission:()=>readPhenologyMethodAdmission(ownerContext),assertPhenologyMethodAdmissionCurrent:(m,i)=>identityCurrent(i)&&assertPhenologyMethodAdmissionCurrent(m,i,ownerContext)===true});
    climate=prepareManagerLocalStandardModelClimateSourceV1({writerPool,readerPool,scope:target,consent,current:live,worldAdmission:c,sourceCurrent:(v,h)=>worldCurrent('climate',v,h),settledThermalSource,phenotypeSource:phenotype,readCurrentCropIdentity:getIdentity,assertCurrentCropIdentity:identityCurrent,readIndependentModelClimateOriginal:()=>readIndependentModelClimateOriginal(ownerContext),readReviewedFAOReferenceAdmission:()=>readReviewedFAOReferenceAdmission(ownerContext),readFAOReferenceOriginals:r=>readFAOReferenceOriginals(r,ownerContext),assertFAOReferenceAdmissionCurrent:r=>live()&&assertFAOReferenceAdmissionCurrent(r,ownerContext)===true,assertWaterUseSourceCurrent:u=>science?.assertDirectWaterUseCurrent?.(u)===true});
    const observedCurrent=r=>!!r&&live()&&settledThermalSource.assertCurrentSettledThermalHistory(r.settledSnapshot)===true&&phenotype.assertPhenotypeCurrent(r.phenotype,r.settledSnapshot)===true&&identityCurrent(r.cropIdentity);
-   const readDirectObservedEvidence=async request=>{
-    if(!same(request?.scope,target,zone)||request.program?.fact_id!==target.program_fact_id||!live()||!await serviceCurrent())return null;
-    const settledSnapshot=await settledThermalSource.readCurrentSettledThermalHistory(),phen=await phenotype.readCurrentPhenotype(),cropIdentity=await getIdentity();
-    const out={settledSnapshot,phenotype:phen,cropIdentity};return observedCurrent(out)?out:null;
-   };
+   const readDirectObservedEvidence=request=>readSettledI1DirectEvidenceV1({request,target,live,serviceCurrent,settledThermalSource,phenotype,getIdentity,observedCurrent});
    const readDirectStandardReference=async request=>{if(!same(request?.scope,target,zone)||!live())return null;const H=Date.parse(request.logical_time);return Number.isFinite(H)&&Date.now()<H?climate.prepareCurrentStandardReference(request):climate.readCurrentStandardReference(request);};
    science=prepareManagerLocalI1ScientificSourceV1({writerPool,pool:readerPool,profile,readPolicy,consent,current:live,scope:target,readAdmission:()=>worldCurrent('science')?structuredClone(a):null,readCurrentProgram,readCurrentThermalIdentity,
     readDirectObservedEvidence,assertDirectObservedEvidenceCurrent:observedCurrent,readDirectStandardReference,assertDirectStandardReferenceCurrent:(ref,u)=>climate.assertStandardModelClimateCurrent(ref,u),
