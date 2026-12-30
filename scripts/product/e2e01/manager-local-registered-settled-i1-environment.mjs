@@ -6,6 +6,26 @@ const flags={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'],zone=[...keys,'zone_id'];
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x),same=(a,b,ks=keys)=>ks.every(k=>id(a?.[k])&&a[k]===b?.[k]),fn=x=>typeof x==='function';
 const supported=p=>id(p?.generic_sowing_approval_ref)&&id(p?.generic_capability_set_approval_ref)&&id(p?.generic_model_approval_ref)&&Array.isArray(p.generic_model_allowed_kinds)&&p.generic_model_allowed_kinds.length===1&&p.generic_model_allowed_kinds[0]==='IRRIGATION'&&Number.isFinite(p.max_model_water_m3)&&p.max_model_water_m3>0;
+// Optional preclose scientific preparation. The original root sample remains
+// in its actual five-minute window and performs its full current reread.
+// The horizon and lead time below are only scheduling hints, not a stage
+// qualification or a different source/operation permission.
+export function createSettledI1StagePreparationV1({scope,source,science,settledThermalSource,phenotypeSource,live}){
+ let attempted=null;
+ return async phenotype=>{try{
+  const H=source.status()?.logical_time,h=Date.parse(H),now=Date.now();
+  if(!live()||!same(phenotype?.scope,scope,zone)||typeof H!=='string'||!Number.isFinite(h)||new Date(h).toISOString()!==H||!H.endsWith(':00:00.000Z')||h-now<=10*60000||
+   phenotype?.representative_model_support!==true||![phenotype.actual_retained_at_ms,phenotype.valid_until_ms,phenotype.stage_transition_not_before_ms].every(Number.isSafeInteger)||phenotype.actual_retained_at_ms>now||phenotype.valid_until_ms<=h||phenotype.stage_transition_not_before_ms<h+72*3600000||
+   !phenotypeSource.assertPhenotypeCurrent(phenotype)||!id(phenotype.content_sha256))return null;
+  const key=digest([H,phenotype.content_sha256]);if(attempted===key)return null;
+  attempted=key;
+  const snapshot=await settledThermalSource.readCurrentSettledThermalHistory();
+  if(!snapshot||snapshot.content_sha256!==phenotype.settled_source_snapshot_sha256||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!phenotypeSource.assertPhenotypeCurrent(phenotype,snapshot)||!live()||source.status()?.logical_time!==H||Date.now()>=h-10*60000)return null;
+  // This method retains only the existing independently approved world and
+  // standard climate; its result is not consumed by the root as authority.
+  return await science.readCurrentSettledStage({scope,logical_time:H,source_snapshot:snapshot});
+ }catch{return null;}};
+}
 export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsIndependentPolicy,readEnvironmentAdmissions,assertEnvironmentAdmissionCurrent,readCurrentCropIdentity,assertCurrentCropIdentity,readPhenologyMethodAdmission,assertPhenologyMethodAdmissionCurrent,readIndependentModelClimateOriginal,readReviewedFAOReferenceAdmission,readFAOReferenceOriginals,assertFAOReferenceAdmissionCurrent}={}){
  if(![supportsIndependentPolicy,readEnvironmentAdmissions,assertEnvironmentAdmissionCurrent,readCurrentCropIdentity,assertCurrentCropIdentity,readPhenologyMethodAdmission,assertPhenologyMethodAdmissionCurrent,readIndependentModelClimateOriginal,readReviewedFAOReferenceAdmission,readFAOReferenceOriginals,assertFAOReferenceAdmissionCurrent].every(fn))throw Error('SETTLED_I1_INDEPENDENT_PROVIDER_PORTS_REQUIRED');
  const supportsPolicy=({profile,policy})=>{try{return process.env.NODE_ENV!=='production'&&supported(policy)&&supportsIndependentPolicy({profile,policy:structuredClone(policy)})===true;}catch{return false;}};
@@ -61,9 +81,10 @@ export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsInde
    const {readProductionScienceInputs,...originalBasis}=basis.readerConfig.sources.basis;
    if(!fn(readProductionScienceInputs)){close();return null;}
    const sources={...basis.readerConfig.sources,basis:originalBasis,readProductionScienceInputsInTransaction:(_tx,...r)=>readProductionScienceInputs(...r)};
+   const prepareStage=createSettledI1StagePreparationV1({scope:target,source,science,settledThermalSource,phenotypeSource:phenotype,live});
    const run=async()=>{
     if(!live()||!await serviceCurrent()){science.clear();return null;}
-    await phenotype.refresh();const r=await source.refresh(),logical=source.readCurrentLogicalHour();
+    const observed=await phenotype.refresh();await prepareStage(observed);const r=await source.refresh(),logical=source.readCurrentLogicalHour();
     if(r?.status==='NATIVE_PAIR_RETAINED'&&logical&&r.logical_time===logical){const evaluated=await science.refresh({logical_time:logical});if(evaluated?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY')return evaluated;}
     science.clearContext();return null;
    };

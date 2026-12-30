@@ -118,11 +118,11 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   return [{...entry,content_sha256:hash(entry)}];
  }
  const sourceAdmission={scope:base,program_fact_id:target.program_fact_id,approval_ref:w.approval_ref,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport};
- async function readCurrentGenericSettledSource(s,h){
+ async function readCurrentGenericSettledSource(s,h,mark=null){
   if(!settled||!valid()||!same(s,target)||h!==logical)return null;
-  const snapshot=await settledThermalSource.readCurrentSettledThermalHistory();
+  const snapshot=await settledThermalSource.readCurrentSettledThermalHistory();if(typeof mark==='function')mark('thermal_snapshot');
   if(!snapshot||snapshot.anchor?.source_approval_ref!==w.generic_settled_source_approval_ref||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
-  const stage=await readCurrentSettledStage({scope:target,logical_time:h,source_snapshot:structuredClone(snapshot)});
+  const stage=await readCurrentSettledStage({scope:target,logical_time:h,source_snapshot:structuredClone(snapshot)});if(typeof mark==='function')mark('stage_kc');
   if(!stage||stage.status!=='STAGE_KC_READY'||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid())return null;
   return {snapshot,stage};
  }
@@ -151,8 +151,16 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  }
  async function retain(){
   const now=Date.now();if(now<H-5*60000||now>=H||retained)return hold('MCFT_I1_WAIT_FOR_ACTUAL_SAMPLE_WINDOW');
-  if(!valid())return hold('MCFT_I1_SOURCE_REVOKED');
-  const p=await currentProgram(),b=await binding(),support=await readCurrentSupport();if(!p||!b||support?.length!==1)return hold('MCFT_I1_EXACT_PROGRAM_OR_INSTALLATION_UNAVAILABLE');
+  // Passive diagnostics only for the existing generic settled TEST_ONLY
+  // path and an actual attempt inside the original H-5 window. No extra
+  // source/authority/DB read, no change to sampling or publication order.
+  const timing=settled?{started:performance.now(),last:null,phases:{},root_ack:null,source_ack:null,outcome:'EXCEPTION',reason:null}:null;
+  if(timing)timing.last=timing.started;
+  const mark=stage=>{if(timing){const at=performance.now();timing.phases[stage]=Math.max(0,Math.floor(at-timing.last));timing.last=at;}};
+  const stop=reason=>{if(timing){timing.outcome='HOLD';timing.reason=reason;}return hold(reason);};
+  try{
+  if(!valid())return stop('MCFT_I1_SOURCE_REVOKED');
+  const p=await currentProgram();mark('program');const b=await binding();mark('binding');const support=await readCurrentSupport();mark('support');if(!p||!b||support?.length!==1)return stop('MCFT_I1_EXACT_PROGRAM_OR_INSTALLATION_UNAVAILABLE');
   // The original modeled thermal resolver pins exact admitted history.
   // For the same-season calendar lane, first retain/flush the actual root
   // observation so its history hash is current when ADR derives stage/Kc.
@@ -163,34 +171,34 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
    // tick; emitting a second sample on every retry would invalidate it.
    // Claim the sample attempt first; a partial/unknown emission stays HOLD.
    const currentBindingHash=hash(b);
-   if(!calendarObservation){calendarObservation={logical,binding_hash:currentBindingHash,observation:null};calendarObservation.observation=await emit(vwc,b);}
+   if(!calendarObservation){calendarObservation={logical,binding_hash:currentBindingHash,observation:null};calendarObservation.observation=await emit(vwc,b);mark('calendar_raw_emit');}
    observation=calendarObservation.observation;
    if(calendarObservation.logical!==logical||calendarObservation.binding_hash!==currentBindingHash||!observation||lastObs!==observation.observation_fact_id||
-      Date.parse(observation.observed_at)<H-5*60000||Date.parse(observation.actual_commit_ack_at)>=H||!valid())return hold('MCFT_I1_CURRENT_CALENDAR_OBSERVATION_UNAVAILABLE');
+      Date.parse(observation.observed_at)<H-5*60000||Date.parse(observation.actual_commit_ack_at)>=H||!valid())return stop('MCFT_I1_CURRENT_CALENDAR_OBSERVATION_UNAVAILABLE');
   }
   // Generic PLANNED crop: no legacy B manager-sowing/thermal assumptions
   // are accepted. Current stage must be independently recomputed from the
   // exact retained post-settlement source using an already admitted method.
-  const settledCurrent=settled?await readCurrentGenericSettledSource(target,logical):null;
-  if(settled&&!settledCurrent)return hold('MCFT_I1_CURRENT_POST_SETTLEMENT_SCIENTIFIC_METHOD_UNAVAILABLE');
+  const settledCurrent=settled?await readCurrentGenericSettledSource(target,logical,mark):null;
+  mark('settled_source_return');if(settled&&!settledCurrent)return stop('MCFT_I1_CURRENT_POST_SETTLEMENT_SCIENTIFIC_METHOD_UNAVAILABLE');
   const stage=settled?settledCurrent.stage:await readStageKc({program:p,scope:target,logical_time:logical,observedAt:iso(Date.now())});
   if(stage?.status!=='STAGE_KC_READY'||!same(stage.scope,target)||stage.program_fact_id!==target.program_fact_id||stage.logical_time!==logical||!id(stage.stage_ref?.ref)||typeof stage.stage_ref.hash!=='string'||typeof stage.kc_ref?.hash!=='string'||
-    !id(stage.crop_stage_code)||stage.crop_stage_code==='TEST_STAGE'||!/^\d+\.\d{6}$/.test(stage.kc_decimal)||Number(stage.kc_decimal)<=0||Number(stage.kc_decimal)>2)return hold('MCFT_I1_CURRENT_CROP_STAGE_KC_UNAVAILABLE');
+    !id(stage.crop_stage_code)||stage.crop_stage_code==='TEST_STAGE'||!/^\d+\.\d{6}$/.test(stage.kc_decimal)||Number(stage.kc_decimal)<=0||Number(stage.kc_decimal)>2)return stop('MCFT_I1_CURRENT_CROP_STAGE_KC_UNAVAILABLE');
   const settledProof=settled?{semantics:'TEST_ONLY_GENERIC_POST_SETTLEMENT_NOT_ACTUAL_SOWING',source_snapshot:settledCurrent.snapshot,source_snapshot_sha256:settledCurrent.snapshot.content_sha256,source_approval_ref:w.generic_settled_source_approval_ref,stage_evidence_sha256:stage.settled_stage_evidence_sha256,stage_method_id:stage.settled_stage_method_id}:null;
-  if(settled&&(!validGenericSettledI1SourceProofV1({proof:settledProof,scope:target,approval_ref,source_approval_ref:w.generic_settled_source_approval_ref,source_retained_at_ms:Date.now(),stage,current:settledCurrent,now:Date.now()})||!proofCurrent(settledProof,stage)))return hold('MCFT_I1_CURRENT_POST_SETTLEMENT_SCIENTIFIC_METHOD_UNAVAILABLE');
-  if(Date.now()>=H||!valid())return hold('MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED');
-  observation=observation??await emit(vwc,b);if(!observation||Date.parse(observation.actual_commit_ack_at)>=H)return hold('MCFT_I1_CURRENT_RAW_OBSERVATION_UNAVAILABLE');
+  if(settled&&(!validGenericSettledI1SourceProofV1({proof:settledProof,scope:target,approval_ref,source_approval_ref:w.generic_settled_source_approval_ref,source_retained_at_ms:Date.now(),stage,current:settledCurrent,now:Date.now()})||!proofCurrent(settledProof,stage))){mark('source_proof_pin');return stop('MCFT_I1_CURRENT_POST_SETTLEMENT_SCIENTIFIC_METHOD_UNAVAILABLE');}
+  mark('source_proof_pin');if(Date.now()>=H||!valid()){mark('pre_emit_gate');return stop('MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED');}mark('pre_emit_gate');
+  observation=observation??await emit(vwc,b);mark('root_observation_emit_ack');if(timing&&observation)timing.root_ack={observed_at_ms:Date.parse(observation.observed_at),commit_ack_at_ms:Date.parse(observation.actual_commit_ack_at)};if(!observation||Date.parse(observation.actual_commit_ack_at)>=H)return stop('MCFT_I1_CURRENT_RAW_OBSERVATION_UNAVAILABLE');
   const bs=(await db.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON f.tenant_id=p.tenant_id AND f.field_id=p.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,[target.tenant_id,target.project_id,target.group_id,target.field_id])).rows;
-  if(bs.length!==1||!valid()||Date.now()>=H)return hold('MCFT_I1_BOUNDARY_OR_WINDOW_UNAVAILABLE');
+  mark('boundary');if(bs.length!==1||!valid()||Date.now()>=H)return stop('MCFT_I1_BOUNDARY_OR_WINDOW_UNAVAILABLE');
   const sourceId='test-source-'+hash({scope:target,logical,approval:w.approval_ref}).slice(7,39);
   const param=(n,definition)=>({value:decimal(n),definition,source_ref:'test:'+w.installation_ref+':'+definition});
   const config={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope:base,effective_from:iso(H-hour),effective_until:iso(H+75*hour),crop_stage_code:stage.crop_stage_code,crop_context_ref:stage.stage_ref.ref,kc_decimal:stage.kc_decimal,
     support:{kind:'SINGLE_EFFECTIVE_ROOT_ZONE',soil_type:'independently simulated homogeneous soil',support_ref:supportRef},hydraulic:{root_depth_mm:param(w.root_zone_depth_mm,'root-depth'),field_capacity_fraction:param(w.field_capacity_fraction,'fc'),wilting_point_fraction:param(w.wilting_point_fraction,'pwp'),saturation_fraction:param(w.saturation_fraction,'sat')},
     dynamics:{runoff_fraction:'0.100000',drainage_coefficient_per_hour:'0.200000',structural_process_stddev_mm_per_hour:'0.100000',rainfall_relative_stddev:'0.100000',crop_et_relative_stddev:'0.100000',executed_irrigation_relative_stddev:'0.100000'},dynamics_source_ref:'test:'+w.installation_ref+':synthetic-dynamics',parameter_uncertainty:'UNKNOWN_NOT_PROPAGATED'};
-  const modeled=calendarSource?await calendarSource.readCalendarState():null;
-  if(calendarSource&&(!modeled||modeled.history.admissions.at(-1)?.source_event_ref!==observation.observation_fact_id||!valid()||Date.now()>=H))return hold('MCFT_I1_CURRENT_MODELED_SEASON_PROOF_UNAVAILABLE');
-  if(settled&&(!proofCurrent(settledProof,stage)||Date.parse(observation.observed_at)<=settledProof.source_snapshot.sowing_effect_proof.sowing_effect_retained_at_ms||Date.parse(observation.observed_at)<=settledProof.source_snapshot.days.at(-1).actual_retained_at_ms))return hold('MCFT_I1_CURRENT_POST_SETTLEMENT_RAW_OBSERVATION_UNAVAILABLE');
-  const retainedAt=iso(Date.now());
+  const modeled=calendarSource?await calendarSource.readCalendarState():null;mark('calendar_state');
+  if(calendarSource&&(!modeled||modeled.history.admissions.at(-1)?.source_event_ref!==observation.observation_fact_id||!valid()||Date.now()>=H))return stop('MCFT_I1_CURRENT_MODELED_SEASON_PROOF_UNAVAILABLE');
+  if(settled&&(!proofCurrent(settledProof,stage)||Date.parse(observation.observed_at)<=settledProof.source_snapshot.sowing_effect_proof.sowing_effect_retained_at_ms||Date.parse(observation.observed_at)<=settledProof.source_snapshot.days.at(-1).actual_retained_at_ms)){mark('final_source_pin');return stop('MCFT_I1_CURRENT_POST_SETTLEMENT_RAW_OBSERVATION_UNAVAILABLE');}
+  mark('final_source_pin');const retainedAt=iso(Date.now());
   const body={scope:target,source_approval_ref:w.approval_ref,boundary_version:String(bs[0].updated_ts_ms),boundary_sha256:digest(bs[0]),
    logical_time:logical,actual_retained_at:retainedAt,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',
    source_semantics:'INDEPENDENT_PRECOMMITTED_DETERMINISTIC_SIMULATION_WORLD_HISTORICAL_FORCING_ELIGIBLE_ONLY_AT_ACTUAL_HOUR_CLOSE_NOT_REAL_WEATHER',world_admission_sha256:hash(w),stage_projection_sha256:hash(stage),stageKc:stage,
@@ -200,12 +208,16 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
    customer_config:config,historical:{interval_start:iso(H-hour),interval_end:logical,available_at:logical,rainfall_mm:decimal(w.hourly_rainfall_mm),et0_mm:decimal(w.hourly_et0_mm),rainfall_source_ref:'test:'+sourceId+':rain',et0_source_ref:'test:'+sourceId+':et0',irrigation_zero_source_ref:'test:'+sourceId+':known-zero-physical-execution'},
    future:Array.from({length:72},(_,i)=>({horizon_hour:i+1,interval_start:iso(H+i*hour),interval_end:iso(H+(i+1)*hour),target_time:iso(H+(i+1)*hour),precipitation_assumption_mm:decimal(w.hourly_rainfall_mm),et0_assumption_mm:decimal(w.hourly_et0_mm),crop_stage_code:config.crop_stage_code,kc:config.kc_decimal,weather_source_ref:'test:'+sourceId+':rain:'+i,et0_source_ref:'test:'+sourceId+':et0:'+i,issued_at:retainedAt,available_at:retainedAt})),
    observation_receipt:{raw_fact_id:observation.raw_fact_id,observation_fact_id:observation.observation_fact_id,actual_commit_ack_at:observation.actual_commit_ack_at}};
-  const content_sha256=hash(body),payload={...body,content_sha256};
+  const content_sha256=hash(body),payload={...body,content_sha256};mark('source_body');
   const ins=await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[sourceId,retainedAt,sourceType,JSON.stringify({type:'simulated_environment_source_admission_v1',payload})]);
-  const ack=iso(Date.now());if(ins.rowCount!==1||Date.parse(ack)>=H||!valid())return hold('MCFT_I1_SOURCE_COMMIT_NOT_BEFORE_CLOSE');
+  const ack=iso(Date.now());mark('source_commit_ack');if(timing)timing.source_ack=Date.parse(ack);if(ins.rowCount!==1||Date.parse(ack)>=H||!valid())return stop('MCFT_I1_SOURCE_COMMIT_NOT_BEFORE_CLOSE');
   retained={custody:{fact_id:sourceId,content_sha256,actual_commit_ack_at:ack},body:payload,observation};latestStage=stage;
   console.log('D23_NATIVE_SOURCE_PRECOMMITTED',JSON.stringify({scope:target,source:sourceId,logical,actual_observation:observation.observed_at,actual_observation_commit_ack:observation.actual_commit_ack_at,actual_source_commit_ack:ack,stage:stage.crop_stage_code,kc:stage.kc_decimal,source_hash:content_sha256,cycle_ordinal:cycle,previous_cycle:previousCycle,test_only:true}));
-  notify();return hold('MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR');
+  notify();if(timing){timing.outcome='PRECOMMIT_RETURNED';timing.reason='MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR';}return hold('MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR');
+  }finally{if(timing){
+   // A diagnostic must never suppress the original return/exception.
+   try{const at=Date.now();console.log('D23_ROOTZONE_RETAIN_TIMING '+JSON.stringify({program_fact_id:target.program_fact_id,logical,cycle_ordinal:cycle,started_at_ms:now,observed_at_ms:at,elapsed_ms:Math.max(0,Math.floor(performance.now()-timing.started)),remaining_ms:Math.max(0,H-at),phases:timing.phases,root_ack:timing.root_ack,source_ack_at_ms:timing.source_ack,outcome:timing.outcome,reason:timing.reason,test_only:true}));}catch{}
+  }}
  }
  // Read the actual prior work journal and independent effect records before
  // the next sample. No in-memory default substitutes for a committed effect;

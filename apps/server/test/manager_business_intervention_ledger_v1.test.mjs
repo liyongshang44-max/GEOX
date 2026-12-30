@@ -114,3 +114,80 @@ test('browser observed pending or failed transport START is one HTTP attempt ind
  let s=l.summarize();assert.equal(s.summary.manager_start_authorization_http_observed_attempts,1);assert.equal(s.summary.manager_start_authorization_http_pending,1);assert.equal(s.summary.observed_manager_start_authorization_role_attempts,1);assert.equal(s.summary.durable_authorization_count,null);
  callbacks.requestfailed(req);h.observeResponse(null);s=l.summarize();assert.equal(s.summary.manager_start_authorization_http_observed_attempts,1);assert.equal(s.summary.manager_start_authorization_http_pending,0);assert.equal(s.summary.manager_start_authorization_http_rejected_or_unconfirmed,1);assert.equal(s.summary.manager_business_request_attempts,1);assert.equal(s.summary.role_intervention_observations.FARM_MANAGER.attempt_or_rejected_events,1);assert.equal(s.summary.full_business_required_human_interventions,null);
 });
+
+test('history and close are separate business classes; only exact route and immutable command identity deduplicate, never human necessity',async t=>{
+ const app=Fastify();t.after(()=>app.close());const l=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_HISTORY_INTENT_ACCOUNTING'});
+ const managerScope={issuer:'fixture-issuer',subject:'fixture-private-subject',tenant_id:'fixture-private-tenant',project_id:'fixture-private-project',group_id:'fixture-private-group'};
+ l.installServerObserver(app,{isManagerRequest:r=>r.headers.authorization==='private-manager',resolveManagerSubjectScope:r=>r.headers.authorization==='private-manager'?managerScope:null});
+ const base='/api/v1/manager/fields/:field/historical-production/:season';
+ const stem='/api/v1/manager/fields/field-private/historical-production/season-private';
+ let n=0;
+ app.post(base,(_q,r)=>++n===1?r.code(503).send({ok:false}):{ok:true});
+ app.post(base+'/close',()=>({ok:true}));
+ app.get(base,()=>({ok:true}));
+ app.post('/api/v1/manager/fields/:field/programs/:program/operating-records',()=>({ok:true}));
+ app.post('/api/v1/manager/fields/:field/programs/:program/operating-allocations',()=>({ok:true}));
+ const req=(url,payload,method='POST',authorization='private-manager')=>app.inject({method,url,headers:{authorization},...(payload?{payload}:{})});
+ const command={request_id:'private-request',record:{source_ref:'private-voucher',harvested_mass:12}};
+ await req(stem,command);await req(stem,{record:{harvested_mass:12,source_ref:'private-voucher'},request_id:'private-request'});
+ await req(stem,{...command,record:{...command.record,harvested_mass:13}});
+ await req(stem.replace('season-private','other-season'),command);
+ await req(stem.replace('field-private','other-field'),command);
+ await req(stem,{...command,request_id:'other-request'});
+ await req(stem+'/close',{request_id:'private-request',program_id:'private-program'});
+ await req(stem+'/close',{program_id:'private-program',request_id:'private-request'});
+ await req(stem,{});await req(stem,null,'GET');
+ const op='/api/v1/manager/fields/field-private/programs/private-program';
+ await req(op+'/operating-records',{request_id:'private-request'});
+ await req(op+'/operating-allocations',{request_id:'private-request'});
+ await l.withTrigger('TEST_SECURITY_PROBE',()=>req(stem,command));
+ l.recordObservedHumanIntervention('MANAGER_CLOSE',{role:'FARM_MANAGER',origin:'TEST_BROWSER_ACTION',purpose:'AUTHORIZATION',outcome:'OBSERVED_COMPLETE',reason_class:'OWNER_OR_SAFETY_AUTHORITY'});
+ l.recordObservedHumanIntervention('RETYPE_VOUCHER',{role:'FARM_MANAGER',origin:'TEST_BROWSER_ACTION',purpose:'DATA_ENTRY',outcome:'OBSERVED_COMPLETE',reason_class:'REPEATED_ENTRY_CANDIDATE'});
+ l.recordObservedHumanIntervention('REVIEW_UNKNOWN',{role:'FARM_MANAGER',origin:'TEST_BROWSER_ACTION',purpose:'OTHER',outcome:'UNKNOWN'});
+ l.recordObservedHumanIntervention('FIELD_EXECUTION',{role:'FIELD_EXECUTOR',origin:'INDEPENDENT_MODELED_HUMAN_EVENT',purpose:'EXECUTION',outcome:'OBSERVED_COMPLETE',reason_class:'PHYSICAL_EXECUTION_REQUIRED'});
+ l.recordObservedHumanIntervention('SETUP',{role:'ENGINEER',origin:'TEST_OPERATOR_ACTION',purpose:'ENGINEERING_PREPARATION',outcome:'OBSERVED_COMPLETE',reason_class:'ENGINEERING_DEPENDENCY'});
+ const s=l.summarize(),v=s.summary;
+ assert.equal(v.manager_business_request_attempts,11);
+ assert.equal(v.manager_business_rejected_or_unconfirmed,1);
+ assert.equal(v.deliberate_security_probe_attempts,1);
+ assert.equal(v.unclassified_manager_mutations,0);
+ assert.equal(v.manager_read_requests,1);
+ assert.deepEqual(v.observed_exact_command_identity,{semantics:'EXACT_VERIFIED_SUBJECT_AND_SCOPED_IMMUTABLE_COMMANDS_ONLY_NOT_DISTINCT_HUMAN_INTENTS',observed_attempts:10,distinct_exact_commands:8,repeated_exact_command_attempts:2,commands_with_http_success:8,completed_observed_requests_without_stable_identity:1});
+ assert.equal(v.role_reason_class_observations.FARM_MANAGER.OWNER_OR_SAFETY_AUTHORITY,1);
+ assert.equal(v.role_reason_class_observations.FARM_MANAGER.REPEATED_ENTRY_CANDIDATE,1);
+ assert.equal(v.role_reason_class_observations.FARM_MANAGER.NOT_YET_ASSESSED,1);
+ assert.equal(v.role_reason_class_observations.FIELD_EXECUTOR.PHYSICAL_EXECUTION_REQUIRED,1);
+ assert.equal(v.role_reason_class_observations.ENGINEER.ENGINEERING_DEPENDENCY,1);
+ assert.equal(v.full_business_required_human_interventions,null);
+ assert.equal(v.distinct_observed_human_business_intents,null);
+ for(const raw of ['field-private','season-private','private-request','private-voucher','private-program','private-manager','other-season','other-field'])assert(!JSON.stringify(s.events).includes(raw));
+ assert.deepEqual(new Set(s.events.filter(x=>x.business&&x.trigger!=='TEST_SECURITY_PROBE').map(x=>x.kind)),new Set(['MANUAL_HISTORICAL_PRODUCTION_RECORD','SEASON_CLOSE_CONFIRMATION','MANUAL_OPERATING_RECORD','MANUAL_OPERATING_ALLOCATION']));
+});
+
+test('unproven manager identity is never grouped; same command across authenticated fixture subjects or scopes stays distinct',async t=>{
+ const app=Fastify();t.after(()=>app.close());const l=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_SUBJECT_BOUND_COMMAND'});
+ const a={issuer:'test-provider',subject:'private-subject-a',tenant_id:'tenant-fixture',project_id:'project-fixture',group_id:'group-fixture'},b={...a,subject:'private-subject-b'};
+ const bySession=new Map([['credential-fixture-a',a],['credential-fixture-b',b],['credential-fixture-other-group',{...a,group_id:'group-other'}]]);
+ l.installServerObserver(app,{isManagerRequest:()=>true,resolveManagerSubjectScope:r=>{
+  if(r.headers.authorization==='unknown-throws')throw Error('NO_STABLE_SUBJECT');
+  return bySession.get(r.headers.authorization);
+ }});
+ const path='/api/v1/manager/fields/field-private/historical-production/season-private/close';
+ app.post(path,()=>({ok:true}));
+ for(const authorization of ['credential-fixture-a','credential-fixture-a','credential-fixture-b','credential-fixture-other-group','unknown','unknown','unknown-throws']){
+  await app.inject({method:'POST',url:path,headers:{authorization},payload:{request_id:'single-id',program_id:'plan'}});
+ }
+ const v=l.summarize();
+ assert.equal(v.summary.manager_business_request_attempts,7);
+ assert.equal(v.summary.observed_exact_command_identity.observed_attempts,4);
+ assert.equal(v.summary.observed_exact_command_identity.distinct_exact_commands,3);
+ assert.equal(v.summary.observed_exact_command_identity.repeated_exact_command_attempts,1);
+ assert.equal(v.summary.observed_exact_command_identity.completed_observed_requests_without_stable_identity,3);
+ assert.equal(v.summary.distinct_observed_human_business_intents,null);
+ assert.equal(v.summary.full_business_required_human_interventions,null);
+ for(const raw of ['private-subject-a','private-subject-b','credential-fixture-a','credential-fixture-b','group-other','tenant-fixture'])assert(!JSON.stringify(v.events).includes(raw));
+ const browser=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_BROWSER_NO_IDENTITY_PROOF'}),callbacks={};
+ browser.attachBrowserContext({on:(e,fn)=>callbacks[e]=fn},{origin:'http://127.0.0.1:8000'});
+ for(let i=0;i<2;i++){const req={url:()=> 'http://127.0.0.1:8000'+path,method:()=> 'POST',postDataJSON:()=>({request_id:'same-id'})};callbacks.request(req);callbacks.response({request:()=>req,status:()=>200});}
+ const s=browser.summarize().summary;assert.equal(s.manager_business_request_attempts,2);assert.equal(s.observed_exact_command_identity.distinct_exact_commands,0);assert.equal(s.observed_exact_command_identity.completed_observed_requests_without_stable_identity,2);
+});

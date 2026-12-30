@@ -178,6 +178,12 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const url='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial',actions=[];
  page.on('request',r=>{if(new URL(r.url()).pathname===url&&r.method()==='POST')actions.push(r.postDataJSON().action);});
  console.log('PHASE prep');await expect(rect('自主运行准备状态')).toBeVisible();await expect(action('批准并开始自主试运行')).toHaveCount(0);
+ await action('返回农场').click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'农场总览',exact:true}).click();
+ const homeRuntime=rect('同田季自主运营摘要');
+ await expect(homeRuntime.getByText(/系统核验／条件限制：等待独立运行资格/)).toBeVisible();
+ await expect(homeRuntime.getByText(/待处理：等待独立运行资格/)).toHaveCount(0);assert.deepEqual(actions,[]);
+ console.log('PASS_HOME_SYSTEM_ADMISSION_NOT_CUSTOMER_PENDING_ACTION');
+ await rect('农场今日工作与计划').getByRole('button',{name:new RegExp(p.payload.name)}).click();await expect(rect('自主运行准备状态')).toBeVisible();
  console.log('PHASE photo');
  const path='/api/v1/manager/fields/'+A+'/seasons/'+scope.season_id+'/production-inputs',labelPosts=[];
  page.on('request',r=>{if(new URL(r.url()).pathname===path&&r.method()==='POST')labelPosts.push(r.postDataJSON()?.mode==='PREVIEW_SEED_LABEL'?'PREVIEW':'SAVE');});

@@ -32,6 +32,9 @@ function classify(method,path,body){
  if(method==='POST'&&/\/work-records$/.test(p)&&body?.observation_declaration)return {kind:'NECESSARY_OBSERVATION_DECLARATION',business:true};
  if(method==='POST'&&/\/production-measures\/[^/]+\/review$/.test(p)&&body?.action==='COMPLETE'&&body?.manual_execution_evidence)return {kind:'MANUAL_WORK_EXECUTION_DECLARATION',business:true};
  if(/\/(?:production-measures|soil-work|work-records)(?:\/[^/]+\/(?:feedback|review))?$/.test(p))return {kind:'MANUAL_WORK_OR_FEEDBACK',business:true};
+ if(method==='POST'&&/\/historical-production\/[^/]+\/close$/.test(p))return {kind:'SEASON_CLOSE_CONFIRMATION',business:true};
+ if(method==='POST'&&/\/historical-production\/[^/]+$/.test(p))return {kind:'MANUAL_HISTORICAL_PRODUCTION_RECORD',business:true};
+ if(method==='POST'&&/\/operating-allocations$/.test(p))return {kind:'MANUAL_OPERATING_ALLOCATION',business:true};
  if(/\/operating-records$/.test(p))return {kind:'MANUAL_OPERATING_RECORD',business:true};
  if(method==='POST'&&/\/resources\/device-connections\/batch$/.test(p))return {kind:'DEVICE_CONNECTION_COLLECTION_CONFIRMATION',business:true};
  if(/\/simulated-device-connection$/.test(p)||(method==='POST'&&/\/resources\/device-connections\/[^/]+$/.test(p)))return {kind:'DEVICE_CONNECTION_CONFIRMATION',business:true};
@@ -40,25 +43,53 @@ function classify(method,path,body){
 function pathPattern(path){
  // Retain the route shape, not actual field ids, queries, tokens, source
  // values, GPS coordinates, or attached photos/documents.
- return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/production-measures\/)[^/]+(?=\/(?:review|feedback)$)/g,'$1:work').replace(/(\/device-connections\/)(?!batch$)[^/]+/g,'$1:device');
+ return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/(?:seasons|historical-production)\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/production-measures\/)[^/]+(?=\/(?:review|feedback)$)/g,'$1:work').replace(/(\/device-connections\/)(?!batch$)[^/]+/g,'$1:device');
+}
+// These original operating/history endpoints have immutable, scoped
+// request_id and intent equality/replay contracts. The same ID alone is
+// insufficient: a changed field, route or payload is a different observed
+// command. Never infer a shared human intent from a repeated request, or
+// from two different endpoints (e.g. photo preview and confirmation).
+const exactCommandKinds=new Set(['MANUAL_OPERATING_RECORD','MANUAL_OPERATING_ALLOCATION','MANUAL_HISTORICAL_PRODUCTION_RECORD','SEASON_CLOSE_CONFIRMATION']);
+const canonicalJson=v=>Array.isArray(v)?v.map(canonicalJson):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonicalJson(v[k])])):v;
+// Do not derive a subject from a browser context, actor class, cookie,
+// bearer, or request body. Only an existing verified fixture identity
+// resolver can supply this scope; fail closed on missing/invalid evidence.
+const subjectScopeKeys=['issuer','subject','tenant_id','project_id','group_id'];
+function exactManagerSubjectScope(resolve,req){
+ if(typeof resolve!=='function')return null;
+ try{
+  const s=resolve(req);
+  if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).length!==subjectScopeKeys.length||
+      !subjectScopeKeys.every(k=>Object.hasOwn(s,k)&&typeof s[k]==='string'&&s[k].length>0&&s[k].length<=256&&s[k].trim()===s[k]))return null;
+  return sha(subjectScopeKeys.map(k=>s[k]));
+ }catch{return null;}
+}
+function exactCommandIdentity(r,c,body){
+ if(!r.managerSubjectScopeSha256||r.method!=='POST'||!exactCommandKinds.has(c.kind)||!body||typeof body.request_id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(body.request_id))return null;
+ return sha([r.managerSubjectScopeSha256,r.method,normalize(r.path),c.kind,canonicalJson(body)]);
 }
 function bodyOf(req){try{return req.postDataJSON()??null;}catch{return null;}}
 export function createManagerBusinessInterventionLedgerV1({scenario}){
  if(typeof scenario!=='string'||!scenario.startsWith('TEST_ONLY'))throw Error('TEST_ONLY_MEASUREMENT_SCENARIO_REQUIRED');
  const events=[],pending=new Map();let sequence=0,phase='INITIAL_SETUP',observer=null,trigger='MANAGER_API_OR_UI',backgroundStart=null,backgroundEnd=null;
  const append=e=>{const entry={sequence:++sequence,at_ms:Date.now(),phase,...e};events.push(entry);return entry;};
- function addRequest(key,{method,path,body,actor,observedTrigger}){
+ function addRequest(key,{method,path,body,actor,managerSubjectScopeSha256=null,observedTrigger}){
   const p=normalize(path);if(!p.startsWith('/api/v1/')&&!['/auth/login','/auth/logout','/api/session'].includes(p))return;
-  pending.set(key,{method,path,body,actor,trigger:observedTrigger??trigger,phase,started_at_ms:Date.now(),sequence:++sequence});
+  pending.set(key,{method,path,body,actor,managerSubjectScopeSha256,trigger:observedTrigger??trigger,phase,started_at_ms:Date.now(),sequence:++sequence});
  }
  function complete(key,status,bodyOverride=undefined){
   const r=pending.get(key);if(!r)return;pending.delete(key);
   const body=bodyOverride===undefined?r.body:bodyOverride,c=classify(r.method,r.path,body);if(!c)return;
-  events.push({sequence:r.sequence,at_ms:r.started_at_ms,finished_at_ms:Date.now(),phase:r.phase,kind:c.kind,category:'HTTP_REQUEST',actor:r.actor,trigger:r.trigger,method:r.method,route:pathPattern(r.path),business:c.business,status:typeof status==='number'?status:null,outcome:typeof status==='number'?(status>=200&&status<300?'HTTP_SUCCESS':'HTTP_REJECTED'):'TRANSPORT_UNCONFIRMED',...(typeof body?.request_id==='string'?{intent_sha256:sha(body.request_id)}:{}),...(c.kind==='DEVICE_CONNECTION_COLLECTION_CONFIRMATION'?{collection_device_count:Array.isArray(body?.device_ids)&&body.device_ids.length<=32?body.device_ids.length:null,...(typeof body?.proposal_sha256==='string'&&/^[a-f0-9]{64}$/.test(body.proposal_sha256)?{collection_intent_sha256:sha(body.proposal_sha256)}:{})}:{})});
+  const exactCommand=exactCommandIdentity(r,c,body);
+  events.push({sequence:r.sequence,at_ms:r.started_at_ms,finished_at_ms:Date.now(),phase:r.phase,kind:c.kind,category:'HTTP_REQUEST',actor:r.actor,trigger:r.trigger,method:r.method,route:pathPattern(r.path),business:c.business,status:typeof status==='number'?status:null,outcome:typeof status==='number'?(status>=200&&status<300?'HTTP_SUCCESS':'HTTP_REJECTED'):'TRANSPORT_UNCONFIRMED',...(typeof body?.request_id==='string'?{intent_sha256:sha(body.request_id)}:{}),...(exactCommand?{exact_observed_command_sha256:exactCommand}:{}),...(c.kind==='DEVICE_CONNECTION_COLLECTION_CONFIRMATION'?{collection_device_count:Array.isArray(body?.device_ids)&&body.device_ids.length<=32?body.device_ids.length:null,...(typeof body?.proposal_sha256==='string'&&/^[a-f0-9]{64}$/.test(body.proposal_sha256)?{collection_intent_sha256:sha(body.proposal_sha256)}:{})}:{})});
  }
- const installServerObserver=(app,{isManagerRequest})=>{
+ const installServerObserver=(app,{isManagerRequest,resolveManagerSubjectScope})=>{
   if(observer)throw Error('INTERVENTION_OBSERVER_ALREADY_ATTACHED');observer='SERVER_REQUEST_RESPONSE_HOOKS';
-  app.addHook('onRequest',async req=>{addRequest(req,{method:req.method,path:req.raw.url??'',actor:isManagerRequest(req)?'MANAGER_SESSION':'UNATTRIBUTED_REQUEST'});});
+  app.addHook('onRequest',async req=>{
+   const manager=isManagerRequest(req);
+   addRequest(req,{method:req.method,path:req.raw.url??'',actor:manager?'MANAGER_SESSION':'UNATTRIBUTED_REQUEST',managerSubjectScopeSha256:manager?exactManagerSubjectScope(resolveManagerSubjectScope,req):null});
+  });
   app.addHook('onResponse',async(req,reply)=>{complete(req,reply.statusCode,req.body??null);});
  };
  // For normal product launched as a child process, observe the actual ordinary
@@ -132,6 +163,13 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
   const roleEvents=ordered.filter(e=>e.category==='OBSERVED_MODEL_TEST_ROLE_INTERVENTION');
   const roleStats=Object.fromEntries([...interventionRoles].map(role=>{const rows=roleEvents.filter(e=>e.role===role);return [role,{observed_events:rows.length,completed_events:rows.filter(e=>e.outcome==='OBSERVED_COMPLETE').length,attempt_or_rejected_events:rows.filter(e=>['OBSERVED_ATTEMPT','OBSERVED_REJECTED'].includes(e.outcome)).length,unknown_events:rows.filter(e=>e.outcome==='UNKNOWN').length,explicit_field_entry_events:rows.reduce((sum,e)=>sum+e.field_labels.length,0),needs_assessment:rows.filter(e=>e.reason_class==='NOT_YET_ASSESSED').length}];}));
 
+  // Only exact command identities are grouped. These counts neither
+  // replace transport attempts nor certify an actual person or necessity.
+  const stableCommands=business.filter(e=>e.exact_observed_command_sha256);
+  const commandGroups=new Map();
+  for(const row of stableCommands){const k=row.exact_observed_command_sha256,group=commandGroups.get(k)??[];group.push(row);commandGroups.set(k,group);}
+  const observedCommandIdentity={semantics:'EXACT_VERIFIED_SUBJECT_AND_SCOPED_IMMUTABLE_COMMANDS_ONLY_NOT_DISTINCT_HUMAN_INTENTS',observed_attempts:stableCommands.length,distinct_exact_commands:commandGroups.size,repeated_exact_command_attempts:stableCommands.length-commandGroups.size,commands_with_http_success:[...commandGroups.values()].filter(rows=>rows.some(e=>e.outcome==='HTTP_SUCCESS')).length,completed_observed_requests_without_stable_identity:business.filter(e=>e.category==='HTTP_REQUEST'&&!e.exact_observed_command_sha256).length};
+  const roleReasonObservations=roleEvents.length?Object.fromEntries([...interventionRoles].map(role=>[role,Object.fromEntries([...interventionReasonClasses].map(reason=>[reason,roleEvents.filter(e=>e.role===role&&e.reason_class===reason).length]))])):null;
   const start=count('START_AUTHORIZATION',success),startEvents=business.filter(e=>e.kind==='START_AUTHORIZATION'),startRoleEvents=roleEvents.filter(e=>e.role==='FARM_MANAGER'&&e.kind==='START_AUTHORIZATION');
   const pendingStart=[...pending.values()].filter(r=>['MANAGER_SESSION','MANAGER_BROWSER'].includes(r.actor)&&r.trigger!=='TEST_SECURITY_PROBE'&&businessMethods.has(r.method)&&/\/autonomous-trial$/.test(normalize(r.path)));
   const knownPendingStarts=pendingStart.filter(r=>r.body?.action==='START').length,unknownPendingAuthorization=pendingStart.filter(r=>!['START','STOP'].includes(r.body?.action)).length;
@@ -152,6 +190,7 @@ export function createManagerBusinessInterventionLedgerV1({scenario}){
    durable_authorization_count,authorization_count_reconciled:durable_authorization_count===null?null:start===durable_authorization_count,
    role_intervention_observations:roleEvents.length?roleStats:null,role_intervention_observation_coverage:roleEvents.length?'OBSERVED_MODEL_TEST_ROLE_EVENTS_ONLY_NOT_COMPLETE':'NOT_INSTRUMENTED_UNKNOWN',
    observed_role_intervention_event_count:roleEvents.length||null,role_intervention_semantics:'ROLE_EVENTS_AND_EXPLICIT_FIELD_ENTRIES_ARE_SEPARATE_NOT_ADDITIVE_TO_HTTP_OR_INPUT_COUNTS_NOT_REAL_NECESSITY',
+   observed_exact_command_identity:observer?observedCommandIdentity:null,role_reason_class_observations:roleReasonObservations,role_reason_class_semantics:'OBSERVED_REASON_LABELS_NOT_ESTABLISHED_NECESSITY_OR_AVOIDABILITY',distinct_observed_human_business_intents:null,distinct_observed_human_business_intents_status:'NOT_ESTABLISHED_NO_VERIFIED_CROSS_ACTION_IDENTITY',
    successful_request_intents_not_deduplicated_into_clicks:true,test_only:true,production_hold:true};
   return {schema:'geox.test-only.business-intervention-ledger.v1',scenario,summary:stats,events:ordered,evidence_sha256:sha({scenario,summary:stats,events:ordered})};
  }

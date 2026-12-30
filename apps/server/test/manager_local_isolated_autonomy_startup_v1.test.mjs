@@ -291,6 +291,7 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   }
  }
  if(observationMode){
+  const homepagePriority=process.env.GEOX_TEST_D37_HOME_PRIORITY==="1";let homepageEvidence=null;
   assert.equal(initial.manual_work_request,true);assert.equal(initial.max_model_operations,0);assert.equal(initial.max_model_water_m3,0);
   const recordsPath=prefix+'/work-records',readWork=()=>page.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),recordsPath);
   const markers=kind=>log.split('\n').filter(line=>line.startsWith(kind+' ')).map(line=>JSON.parse(line.slice(kind.length+1)));
@@ -305,6 +306,29 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   const trialBefore=await read();assert.equal(trialBefore.state,'RUNNING');assert(trialBefore.checkpoint.next_check_at_ms>trialBefore.checkpoint.checked_at_ms);
   await nav().getByRole('button',{name:'工作安排',exact:true}).click();const daily=rect('田块独立日常工作');
   await expect(daily.getByText('系统请求：观察苗床是否细碎',{exact:true})).toBeVisible({timeout:20000});
+  if(homepagePriority){
+   // Three real original-route manager work records deliberately compete with
+   // the older current observation. They are regression setup, not required
+   // customer inputs. No source times or original authority are modified.
+   for(let i=0;i<3;i++){
+    await daily.getByRole('button',{name:'登记日常工作',exact:true}).click();
+    await daily.getByLabel('工作名称',{exact:true}).fill('TEST_ONLY competing ordinary inspection '+i);
+    await daily.getByLabel('日常工作计划日期',{exact:true}).fill(requested.intent.planned_on);
+    const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===recordsPath);
+    await daily.getByRole('button',{name:'确认保存日常工作',exact:true}).click();assert.equal((await posted).status(),200);
+    await expect(daily.getByText('工作已保存并回读确认',{exact:true})).toBeVisible();
+   }
+   const crowded=(await readWork()).item.current;assert.equal(crowded.length,4);assert.equal(crowded.filter(w=>!w.observation_request&&w.intent.status==='PLANNED'&&w.intent.planned_on===requested.intent.planned_on&&w.occurred_at>requested.occurred_at).length,3);
+   const home=async()=>{await action('返回农场').click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'农场总览',exact:true}).click();return page.getByRole('region',{name:/^农场日常工作：/});};
+   const homeDaily=await home();await expect(homeDaily.getByText('系统请求：观察苗床是否细碎',{exact:true})).toHaveCount(1);
+   await expect(homeDaily.getByText(/当前需要实际观察/)).toHaveCount(1);
+   assert.match(await homeDaily.locator('article').first().innerText(),/当前需要实际观察/);
+   await expect(homeDaily.locator('article')).toHaveCount(3);
+   homepageEvidence={ordinary_competing_records:3,current_observation_request_first:true,current_observation_render_count:1,original_work_id:requested.intent.work_id};
+   console.log('PASS_CURRENT_OBSERVATION_HOMEPAGE_PRIORITY',JSON.stringify(homepageEvidence));
+   await homeDaily.getByRole('button',{name:'查看或登记日常工作',exact:true}).click();
+   await expect(daily.getByRole('button',{name:'报告实际苗床观察',exact:true})).toBeVisible();
+  }
   await daily.getByRole('button',{name:'报告实际苗床观察',exact:true}).click();
   await daily.getByRole('button',{name:'现在观察到苗床不细碎',exact:true}).click();
   await daily.getByLabel('苗床观察证据来源',{exact:true}).fill('TEST_ONLY independent human modeled observation note');
@@ -316,7 +340,15 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   await expect(daily.getByText(/经理观察已声明，尚未独立核验/)).toBeVisible();
   const declarationTime=Date.parse(body.observation_declaration.observed_at),declarationAckAt=Date.now();assert(declarationTime<=declarationAckAt&&declarationAckAt<restoreAt);
   const stillWaiting=await until(async()=>scienceMarkers().find(r=>Date.parse(r.observed_at)>declarationAckAt&&r.sowing_readiness==='WAIT_OR_CHECK'&&r.source_ref===initialSource.source_ref),Math.min(restoreAt-500,Date.now()+12000),'D37_DECLARATION_MUST_NOT_CURE_MISSING_SCIENCE');
-  assert.equal((await readWork()).item.current[0].observation_status,'MANAGER_DECLARED_UNVERIFIED');
+  assert.equal((await readWork()).item.current.find(w=>w.intent.work_id===requested.intent.work_id).observation_status,'MANAGER_DECLARED_UNVERIFIED');
+  if(homepagePriority){
+   await action('返回农场').click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'农场总览',exact:true}).click();
+   const homeDaily=page.getByRole('region',{name:/^农场日常工作：/});
+   await expect(homeDaily.getByText('TEST_ONLY competing ordinary inspection 2',{exact:true})).toBeVisible();
+   await expect(homeDaily.getByText(/经理观察已声明，尚未独立核验/)).toBeVisible();
+   await expect(homeDaily.getByText(/当前需要实际观察/)).toHaveCount(0);
+   homepageEvidence.declared_unverified_no_longer_pending_on_home=true;
+  }
   await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();await delay(100);
   assert(Date.now()<restoreAt,'D37_RESTORE_MUST_OCCUR_AFTER_BROWSER_CLOSED');
   const countMutations=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length,mBefore=countMutations();ledger.beginBackground({browser_closed:true,session_logged_out:true});
@@ -325,14 +357,14 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   const afterContext=await createContext();page=await afterContext.newPage();page.setDefaultTimeout(12000);await page.goto(login);
   const after=await until(async()=>{const q=await read();return q?.checkpoint?.recorded_revision>trialBefore.checkpoint.recorded_revision?q:null;},Date.now()+10000,'D37_NO_BACKGROUND_CHECKPOINT');
   assert.equal(after.state,'RUNNING');assert.equal(after.max_model_operations,0);assert.equal(after.max_model_water_m3,0);assert.equal(after.work_results?.length??0,0);assert.equal(after.harvest_results?.length??0,0);
-  const finalWork=(await readWork()).item;assert.equal(finalWork.current.length,1);assert.equal(finalWork.versions.length,2);assert.equal(finalWork.current[0].fact_id,declarationFact);assert.equal(finalWork.current[0].observation_status,'MANAGER_DECLARED_UNVERIFIED');
+  const finalWork=(await readWork()).item;assert.equal(finalWork.current.length,homepagePriority?4:1);assert.equal(finalWork.versions.length,homepagePriority?5:2);const finalObservation=finalWork.current.find(w=>w.intent.work_id===requested.intent.work_id);assert.equal(finalObservation.fact_id,declarationFact);assert.equal(finalObservation.observation_status,'MANAGER_DECLARED_UNVERIFIED');
   await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
   const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();let stopped=(await(await stop).json()).item;
   stopped=await until(async()=>{const q=await read();return q?.state==='STOPPED'?q:null;},Date.now()+10000,'D37_STOP_NOT_CONFIRMED');ledger.recordManagerInputAction('STOP_AUTHORIZATION',{channel:'BROWSER_UI'});
   await afterContext.close();
   const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_INDEPENDENT_MODELED_NECESSARY_OBSERVATION',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'SYSTEM_GENERATED_NECESSARY_OBSERVATION'},{stage:'ONE_HUMAN_OBSERVATION_DECLARATION'},{stage:'INDEPENDENT_SOURCE_RESTORE_REFERENCE_ONLY'},{stage:'TERMINAL_STOP'}],uncompleted:['REAL_CLIENT','REAL_SENSOR_VALIDATION','PHYSICAL_WORK','ACTUAL_ECONOMICS']}});
-  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='NECESSARY_OBSERVATION_DECLARATION'&&e.outcome==='HTTP_SUCCESS').length,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='MANUAL_WORK_OR_FEEDBACK').length,0);
-  const report={status:'PASS_D37_NORMAL_NO_DEVICE_NECESSARY_OBSERVATION_REFERENCE_TEST_ONLY',program_fact_id:p.fact_id,reference_only:true,manual_work_request:true,user_start_authorizations:1,observation_work_id:requested.intent.work_id,declaration_fact_id:declarationFact,declaration_remains_unverified:true,initial_source:initialSource,initial_science:missing,science_after_declaration_before_independent_restore:stillWaiting,independent_restore:recovered,background_isolated_server_api_mutations:0,actual_operations:0,actual_business_complete:false,production_hold:true,terminal_state:stopped.state,ledger:evidence};
+  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='NECESSARY_OBSERVATION_DECLARATION'&&e.outcome==='HTTP_SUCCESS').length,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='MANUAL_WORK_OR_FEEDBACK').length,homepagePriority?3:0);
+  const report={status:'PASS_D37_NORMAL_NO_DEVICE_NECESSARY_OBSERVATION_REFERENCE_TEST_ONLY',homepage_priority:homepageEvidence,program_fact_id:p.fact_id,reference_only:true,manual_work_request:true,user_start_authorizations:1,observation_work_id:requested.intent.work_id,declaration_fact_id:declarationFact,declaration_remains_unverified:true,initial_source:initialSource,initial_science:missing,science_after_declaration_before_independent_restore:stillWaiting,independent_restore:recovered,background_isolated_server_api_mutations:0,actual_operations:0,actual_business_complete:false,production_hold:true,terminal_state:stopped.state,ledger:evidence};
   if(process.env.GEOX_TEST_D37_STARTUP_OUTPUT)await writeFile(process.env.GEOX_TEST_D37_STARTUP_OUTPUT,JSON.stringify(report,null,2),{mode:0o600});
   console.log(JSON.stringify({...report,ledger:evidence.summary}));return;
  }

@@ -24,21 +24,39 @@ const reasons=new Set([
  'MCFT_I1_INCOMPLETE_CHAIN','MCFT_I1_CLOSED_HOUR_SOURCE_CONFLICT','MCFT_I1_SOURCE_CHANGED','MCFT_I1_CONTINUATION_GAP',
  'MCFT_I1_PREDECESSOR_NATIVE_PAIR_CHANGED','MCFT_I1_NUMERICAL_SOURCE_UNAVAILABLE','MCFT_I1_PAIR_OR_SOURCE_NOT_CURRENT','MCFT_I1_NATIVE_COMPOSITION_UNAVAILABLE'
 ]);
+// Source adapter's passive real-time attempt summaries only. The stage
+// durations are monotonic and the wall timestamps are observational; none
+// of these values can establish a raw/native pair, receipt, or authority.
+const retainPhases=new Set(['program','binding','support','calendar_raw_emit','thermal_snapshot','stage_kc','settled_source_return','source_proof_pin','pre_emit_gate','root_observation_emit_ack','boundary','calendar_state','final_source_pin','source_body','source_commit_ack']);
+const retainReasons=new Set(['MCFT_I1_SOURCE_REVOKED','MCFT_I1_EXACT_PROGRAM_OR_INSTALLATION_UNAVAILABLE','MCFT_I1_CURRENT_CALENDAR_OBSERVATION_UNAVAILABLE','MCFT_I1_CURRENT_POST_SETTLEMENT_SCIENTIFIC_METHOD_UNAVAILABLE','MCFT_I1_CURRENT_CROP_STAGE_KC_UNAVAILABLE','MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED','MCFT_I1_CURRENT_RAW_OBSERVATION_UNAVAILABLE','MCFT_I1_BOUNDARY_OR_WINDOW_UNAVAILABLE','MCFT_I1_CURRENT_MODELED_SEASON_PROOF_UNAVAILABLE','MCFT_I1_CURRENT_POST_SETTLEMENT_RAW_OBSERVATION_UNAVAILABLE','MCFT_I1_SOURCE_COMMIT_NOT_BEFORE_CLOSE']);
+const ms=x=>Number.isSafeInteger(x)&&x>=0;
+function retainTiming(x,plan){
+ const h=hour(x.logical),start=x.started_at_ms,end=x.observed_at_ms,elapsed=x.elapsed_ms,phases=x.phases;
+ if(x.program_fact_id!==plan||x.test_only!==true||!ordinal(x.cycle_ordinal)||h===null||!ms(start)||start<h-300000||start>=h||!ms(end)||end<start||!ms(elapsed)||elapsed>86400000||!ms(x.remaining_ms)||x.remaining_ms!==Math.max(0,h-end)||!phases||typeof phases!=='object'||Array.isArray(phases))return null;
+ const entries=Object.entries(phases);if(entries.some(([k,v])=>!retainPhases.has(k)||!ms(v)||v>elapsed)||entries.reduce((a,[,v])=>a+v,0)>elapsed)return null;
+ let root_ack=null;const r=x.root_ack,s=x.source_ack_at_ms;
+ if(r!==null){if(!r||typeof r!=='object'||Array.isArray(r)||!ms(r.observed_at_ms)||!ms(r.commit_ack_at_ms)||r.observed_at_ms<h-300000||r.observed_at_ms>r.commit_ack_at_ms||r.commit_ack_at_ms>end||!Object.hasOwn(phases,'root_observation_emit_ack'))return null;root_ack={observed_at_ms:r.observed_at_ms,commit_ack_at_ms:r.commit_ack_at_ms};}
+ if(s!==null&&(!ms(s)||s<start||s>end||!Object.hasOwn(phases,'source_commit_ack')||!root_ack||s<root_ack.commit_ack_at_ms))return null;
+ if(!(x.outcome==='HOLD'&&retainReasons.has(x.reason)||x.outcome==='EXCEPTION'&&x.reason===null||x.outcome==='PRECOMMIT_RETURNED'&&x.reason==='MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR'&&root_ack&&s!==null&&s<h&&root_ack.commit_ack_at_ms<h))return null;
+ return {logical_hour_ms:h,cycle_ordinal:x.cycle_ordinal,started_at_ms:start,observed_at_ms:end,elapsed_ms:elapsed,remaining_ms:x.remaining_ms,phases:Object.fromEntries(entries),root_ack,source_ack_at_ms:s,outcome:x.outcome,reason:x.reason,diagnostic_only:true,independent_fact_proof:false};
+}
 const latest=m=>[...m.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).at(-1)??null;
 const summary=m=>{const x=latest(m);return {distinct_hours:m.size,last_logical_hour_ms:x?.[0]??null,last_marker_at_ms:x?.[1]??null};};
 const pin=(m,k,v)=>{if(!m.has(k))m.set(k,v);else if(m.get(k)!==v)return false;return true;};
 export function observedPostSettlementProgressV1(log,planId){
  if(typeof planId!=='string'||!planId.length)return null;
- const thermal=new Map(),climate=new Map(),precommit=new Map(),pairs=new Map(),effects=new Map();
+ const thermal=new Map(),climate=new Map(),precommit=new Map(),pairs=new Map(),effects=new Map(),retainAttempts=new Map();
  let sourceStatus=null,conflict=false;
  const mark=(m,k,v)=>{if(!pin(m,k,v))conflict=true;};
  for(const line of String(log??'').split('\n')){
   const i=line.indexOf(' ');if(i<1)continue;const marker=line.slice(0,i);
   if(!['GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED','GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED',
-    'D23_NATIVE_SOURCE_PRECOMMITTED','D23_NORMAL_HOST_NATIVE_PAIR_RETAINED','D23_WORLD_SOURCE_STATUS','D23_SIMULATED_WORLD_EFFECT_RETAINED'].includes(marker))continue;
+    'D23_NATIVE_SOURCE_PRECOMMITTED','D23_NORMAL_HOST_NATIVE_PAIR_RETAINED','D23_WORLD_SOURCE_STATUS','D23_SIMULATED_WORLD_EFFECT_RETAINED','D23_ROOTZONE_RETAIN_TIMING'].includes(marker))continue;
   try{
    const x=JSON.parse(line.slice(i+1));if(!x||typeof x!=='object'||Array.isArray(x))continue;
-   if(marker==='GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED'){
+   if(marker==='D23_ROOTZONE_RETAIN_TIMING'){
+    const v=retainTiming(x,planId);if(v){const k=[v.logical_hour_ms,v.cycle_ordinal,v.started_at_ms].join(':');const prior=retainAttempts.get(k);if(!prior)retainAttempts.set(k,v);else if(JSON.stringify(prior)!==JSON.stringify(v))conflict=true;}
+   }else if(marker==='GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED'){
     const d=day(x.logical_day),observed=iso(x.actual_observed_at),retained=iso(x.actual_retained_at);
     if(x.program_fact_id===planId&&x.test_only===true&&x.actual_field_date===false&&d!==null&&observed!==null&&retained!==null&&retained>=observed)mark(thermal,d,retained);
    }else if(marker==='GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED'){
@@ -64,9 +82,10 @@ export function observedPostSettlementProgressV1(log,planId){
    }
   }catch{/* malformed/private payloads never echoed */}
  }
+ const lastAttempt=[...retainAttempts.values()].sort((a,b)=>a.observed_at_ms-b.observed_at_ms).at(-1)??null;
  const lastDay=latest(thermal),pairedEffects=[...effects.values()].filter(h=>pairs.has(h));
  return {test_only:true,production_hold:true,physical_execution:false,diagnostic_only:true,independent_fact_proof:false,conflicting_duplicate_marker:conflict,
   thermal:{distinct_logical_days:thermal.size,last_logical_day:lastDay?.[0]??null,last_marker_at_ms:lastDay?.[1]??null},
   climate:summary(climate),rootzone_precommit:summary(precommit),native_pair:summary(pairs),
-  source_status_unscoped:sourceStatus,water_effect_markers_in_scoped_hours:pairedEffects.length};
+  rootzone_retain_timing:{attempt_count:retainAttempts.size,latest:lastAttempt},source_status_unscoped:sourceStatus,water_effect_markers_in_scoped_hours:pairedEffects.length};
 }

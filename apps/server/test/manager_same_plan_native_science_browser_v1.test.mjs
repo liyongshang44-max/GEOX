@@ -151,7 +151,9 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  let token=null,caseInput=null,caseAllowed=true,productTrialRead=null;
  const fscope={...profile.scope,field_id:A};
  const hasSession=req=>!!token&&req.headers.cookie?.split('; ').includes('geox_whole_test='+token);
- intervention.installServerObserver(app,{isManagerRequest:hasSession});
+ // This isolated host maps every admitted manager session to the same
+ // existing provider-neutral subject/profile, not to a guessed client ID.
+ intervention.installServerObserver(app,{isManagerRequest:hasSession,resolveManagerSubjectScope:req=>hasSession(req)?{issuer,subject,tenant_id:profile.scope.tenant_id,project_id:profile.scope.project_id,group_id:profile.scope.group_id}:null});
  app.addHook('onRequest',async(req,reply)=>{
   if(!req.raw.url.startsWith('/api/v1/'))return;
   if(!hasSession(req))return reply.code(401).send({ok:false});
