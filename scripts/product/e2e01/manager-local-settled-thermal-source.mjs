@@ -73,7 +73,7 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
  if(!writerPool||!readerPool||writerPool===readerPool||!same(s,c.scope)||!id(c.generic_capability_set_approval_ref)||!id(c.generic_sowing_approval_ref)||(!id(c.generic_model_approval_ref)&&!id(c.generic_harvest_approval_ref))||!id(c.approval_ref)||c.test_only!==true||c.production_hold!==true||c.physical_execution!==false||!whole(c.created_at_ms)||!whole(c.valid_until_ms)||
   !validWorld(w,s,c,Date.now())||![current,sourceCurrent,readCurrentSowingReceipt,readModeledSowingEffectProof,readDeviceBinding,readCurrentThermalIdentity].every(x=>typeof x==='function'))throw Error('SETTLED_THERMAL_INDEPENDENT_SOURCE_ADMISSION_REQUIRED');
  if(c.generic_joint_side_band_p_approval_ref!==undefined&&typeof readModeledJointPEffectCurrent!=='function'||c.generic_harvest_approval_ref!==undefined&&typeof readOriginalModeledSowingDay!=='function')throw Error('SETTLED_THERMAL_ORIGINAL_SETTLEMENT_REQUIRED');
- let closed=false,active=null,cached=null;
+ let closed=false,active=null,activePublish=false,queuedWriter=null,cached=null,traceSeq=0;
  const worldPin=digest(w); // private immutable cloned model, no grant cache
  const live=()=>!closed&&Date.now()<until&&current()===true&&sourceCurrent(structuredClone(w),worldPin)===true;
  async function roles(){
@@ -144,35 +144,39 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
   return records;
  }
  async function insert(f,type,body,when){return (await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[f,iso(when),daySource,JSON.stringify({type,payload:sealed(body)})])).rowCount===1;}
- async function publishDay(ctx,next){
+ async function publishDay(ctx,next,aggregate){
+  const start=performance.now(),phases={};let prev=start,result='HOLD';const mark=k=>{const now=performance.now();phases[k]=Math.floor(now-prev);prev=now;};try{
   const t=Date.now(),f=dayRef(ctx.context_sha256,next.ordinal),values=[next.min_temp_f,next.max_temp_f,next.logical_day,ctx.context_sha256];
   if(!live()||t<=ctx.binding.field_bound_ts_ms||t<ctx.binding.admitted_since_ms||t<=ctx.proof.sowing_effect_retained_at_ms)return false;
   const body={scope:s,source_context_sha256:ctx.context_sha256,source_approval_ref:w.approval_ref,weather_device_id:w.weather_device_id,binding_sha256:digest(ctx.binding),...next,actual_observed_at_ms:t,raw_fact_ids:rawMetrics.map(([m])=>rawId(s,w.weather_device_id,m,t)),source_semantics:semantics,...flags};
-  if(!await insert(f+'-claim',claimType,body,t))return false;
+  const claimed=await insert(f+'-claim',claimType,body,t);mark('claim');if(!claimed)return false;
   for(let i=0;i<rawMetrics.length;i++){
    const [metric,unit]=rawMetrics[i];if(!live())return false;
    try{await ingestTelemetryV1(writerPool,{tenant_id:s.tenant_id,device_id:w.weather_device_id,metric,unit,value:values[i],ts_ms:t},{source:rawSource,project_id:s.project_id,group_id:s.group_id,field_id:s.field_id,quality_flags:['OK'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});}
-   catch(error){if(typeof values[i]!=='string'||error.message!=='DEVICE_OBSERVATION_VALUE_NOT_NUMERIC')return false;}
+   catch(error){if(typeof values[i]!=='string'||error.message!=='DEVICE_OBSERVATION_VALUE_NOT_NUMERIC')return false;}finally{mark('telemetry_'+i);}
   }
-  if(!live()||digest(await readDeviceBinding(w.weather_device_id))!==digest(ctx.binding))return false;
-  const retainedAt=Date.now();if(!await insert(f,dayType,{...body,actual_retained_at_ms:retainedAt},retainedAt))return false;
+  if(!live()||digest(await readDeviceBinding(w.weather_device_id))!==digest(ctx.binding))return false;mark('binding');
+  const retainedAt=Date.now();if(!await insert(f,dayType,{...body,actual_retained_at_ms:retainedAt},retainedAt))return false;mark('day');
   const actual=await readSettledModeledThermalDayV1({db:readerPool,scope:s,world:w,context_sha256:ctx.context_sha256,settled_at_ms:ctx.proof.sowing_effect_retained_at_ms,ordinal:next.ordinal,binding:ctx.binding,wall_now_ms:Date.now()});
-  if(actual.status!=='RETAINED')return false;
+  mark('reader');if(actual.status!=='RETAINED')return false;
   console.log('GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED',JSON.stringify({program_fact_id:s.program_fact_id,logical_day:next.logical_day,actual_observed_at:iso(t),actual_retained_at:iso(retainedAt),source_context_sha256:ctx.context_sha256,raw_fact_ids:body.raw_fact_ids,test_only:true,actual_field_date:false}));
-  return actual.record;
+  result='RETAINED';return actual.record;
+ }finally{for(const [k,v] of Object.entries(phases))aggregate[k]=(aggregate[k]??0)+v;aggregate.attempts=(aggregate.attempts??0)+1;if(result==='RETAINED')aggregate.completed=(aggregate.completed??0)+1;}
  }
  async function run(publish){
   cached=null;
+  const start=performance.now(),wall=Date.now(),seq=++traceSeq,phases={},dayPhases={};let prev=start,initial=null,final=null,result='HOLD';const mark=k=>{const now=performance.now();phases[k]=Math.floor(now-prev);prev=now;};
+  try{console.log('LOCAL_MCFT_THERMAL_SOURCE_START '+JSON.stringify({program_fact_id:s.program_fact_id,seq,started_at_ms:wall,publish,test_only:true}));}catch{}
   try{
-   if(!live()||!await roles())return null;
-   const ctx=await context();if(!ctx||!await anchorCurrent(ctx,publish))return null;
-   let records=await retained(ctx);if(!records)return null;
+   if(!live()||!await roles())return null;mark('roles');
+   const ctx=await context();mark('context');if(!ctx||!await anchorCurrent(ctx,publish))return null;mark('anchor');
+   let records=await retained(ctx);mark('retained');if(!records)return null;initial=final=records.length;
    if(publish)for(let count=0;count<8;count++){
     const next=nextSettledModeledThermalDayV1({world:w,settled_at_ms:ctx.proof.sowing_effect_retained_at_ms,retained_count:records.length,wall_now_ms:Date.now()});
     if(!next)break;
     if(records.at(-1)?.actual_observed_at_ms>=Date.now())break;
-    const record=await publishDay(ctx,next);if(!record)return null;records.push(record);
-   }
+    const record=await publishDay(ctx,next,dayPhases);if(!record)return null;records.push(record);final=records.length;
+   }mark('publish_total');
    // A prescribed logical day whose observation is already due but absent
    // cannot be replaced by the last day's values or a stale projection.
    const due=settledModeledThermalDueAtV1({world:w,settled_at_ms:ctx.proof.sowing_effect_retained_at_ms,ordinal:records.length+1});
@@ -180,13 +184,29 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
    if(dueMissing||!records.length||Date.now()-records.at(-1).actual_retained_at_ms>=w.max_age_ms||!live())return null;
    // Same current source and settlement after all DB reads; no restoration
    // from uncertain partial records or historical owner approvals.
-   const after=await context();if(!after||after.context_sha256!==ctx.context_sha256)return null;
+   const after=await context();mark('after');if(!after||after.context_sha256!==ctx.context_sha256)return null;
    const body={anchor:ctx.anchor,source_context_sha256:ctx.context_sha256,sowing_receipt:ctx.receipt,sowing_effect_proof:ctx.proof,identity:ctx.identity,
     modeled_sowing_day:w.model_start_day,logical_as_of:iso(Date.parse(w.model_start_day)+records.length*day+12*3600000),days:records,valid_until_ms:Math.min(until,records.at(-1).actual_retained_at_ms+w.max_age_ms),source_semantics:semantics,...flags};
-   cached=sealed(body);return structuredClone(cached);
-  }catch{return null;}
+   cached=sealed(body);result='CURRENT';return structuredClone(cached);
+  }catch{return null;}finally{try{console.log('LOCAL_MCFT_THERMAL_SOURCE_END '+JSON.stringify({program_fact_id:s.program_fact_id,seq,started_at_ms:wall,observed_at_ms:Date.now(),publish,initial,final,elapsed_ms:Math.ceil(performance.now()-start),phases,day_phases:dayPhases,result,test_only:true}));}catch{}}
  }
- function launch(publish){if(active)return active;active=run(publish).finally(()=>active=null);return active;}
+ function start(publish){
+  activePublish=publish;
+  active=run(publish).finally(()=>{
+   active=null;activePublish=false;
+   // Handoff only an explicitly requested writer, once per active reader.
+   // No new reader may overtake the pending request; run() still establishes
+   // fresh owner/context/time/role checks and the original per-day guards.
+   if(queuedWriter){const waiting=queuedWriter;queuedWriter=null;waiting.resolve(start(true));}
+  });
+  return active;
+ }
+ function launch(publish){
+  if(!active)return start(publish);
+  if(!publish||activePublish)return active;
+  if(!queuedWriter){let resolve;const promise=new Promise(ok=>{resolve=ok;});queuedWriter={promise,resolve};}
+  return queuedWriter.promise;
+ }
  const assertCurrentSettledThermalHistory=record=>live()&&!!cached&&Date.now()<cached.valid_until_ms&&exactHash(record)&&digest(record)===digest(cached);
  async function readInTransaction(tx,request){
   try{

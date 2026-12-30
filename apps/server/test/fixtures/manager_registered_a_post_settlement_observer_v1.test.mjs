@@ -61,3 +61,12 @@ test('harvest negative enumeration marker is bounded and unscoped, never credite
  assert.equal(x.thermal.distinct_logical_days,1);assert.equal(x.water_effect_markers_in_scoped_hours,0);assert(!JSON.stringify(x).includes('PRIVATE'));
  assert.equal(view(Array(10001).fill(h(v))).harvest_negative_qualification_unscoped.observed_count_capped,10000);
 });
+
+test('thermal activity projects scoped starts, bounded completion phases and pending without IDs or evidence claims',()=>{
+ const b={program_fact_id:plan,seq:1,started_at_ms:h-10000,publish:true,test_only:true};
+ const end={...b,observed_at_ms:h-9000,elapsed_ms:1000,phases:{roles:3,context:200,retained:5,publish_total:700},initial:0,final:8,day_phases:{attempts:8,completed:8,binding:100,telemetry_0:50,telemetry_1:50,telemetry_2:50,telemetry_3:50},result:'HOLD'};
+ const x=view([line('LOCAL_MCFT_THERMAL_SOURCE_START',b),line('LOCAL_MCFT_THERMAL_SOURCE_END',end),line('LOCAL_MCFT_THERMAL_SOURCE_START',{...b,seq:2,started_at_ms:h-8000}),line('LOCAL_MCFT_THERMAL_HOST_START',b),line('LOCAL_MCFT_THERMAL_HOST_END',{...end,phases:{historical_current:20,thermal_refresh:700,workers:100},result:'RETURNED'})]);
+ assert.equal(x.thermal_activity.writer.pending,true);assert.equal(x.thermal_activity.writer.latest_end.day_phases.completed,8);assert.equal(x.thermal_activity.host.pending,false);assert(!JSON.stringify(x).includes(plan));assert(!JSON.stringify(x).includes('PRIVATE'));
+ const y=view([line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,program_fact_id:'foreign'}),line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,day_phases:{attempts:9}}),line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,phases:{PRIVATE:1}}),line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,day_phases:{attempts:8,completed:8,binding:2000}})]);
+ assert.equal(y.thermal_activity.writer.latest_end,null);
+});

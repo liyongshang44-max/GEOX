@@ -164,3 +164,15 @@ test('source and notification timing are typed observations only and strip all i
  assert.equal(r.observed_entries,0);assert(!JSON.stringify(r).includes('PRIVATE'));assert.equal(r.retained_source_timing.observed_entries,1);assert.equal(r.retained_source_timing.entries[0].actual_retained_at_ms,1001);assert.equal(r.notification_timing.observed_entries,1);assert.equal(r.notification_timing.entries[0].source_changed,true);assert.equal(r.notification_timing.entries[0].independent_claim_or_outcome_proof,false);
  const many=sanitized([...Array(700).fill(l('LOCAL_SOWING_NOTIFICATION_TIMING',notification)),l('LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING',{test_only:true,remaining_ms:7,n_qualification_gate_ms:0}),l('REGIONAL_COUPLED_CURRENT_SOURCE_RETAINED',source)].join('\n'));assert.equal(many.observed_entries,1);assert.equal(many.entries[0].n_qualification_gate_ms,0);assert.equal(many.notification_timing.observed_entries,700);assert.equal(many.notification_timing.entries.length,300);assert.equal(many.retained_source_timing.entries.length,1);
 });
+
+test('qualification timings preserve typed bounded gates only, separate from current native plan diagnostics',()=>{
+ const marker='LOCAL_AUTONOMOUS_ENGINEERING_QUALIFICATION_TIMING',line=x=>marker+' '+JSON.stringify(x);
+ const v={elapsed_ms:110332,pre_consent_ms:19,pre_origin_ms:86000,provider_ms:24000,post_consent_ms:20,post_origin_ms:null,provider_row_count:0,test_only:true,diagnostic_only:true,action_authority:false,independent_work_outcome_proof:false};
+ const early={...v,elapsed_ms:1001,pre_consent_ms:1001,pre_origin_ms:null,provider_ms:null,post_consent_ms:null,provider_row_count:null};
+ const invalid=[{...v,elapsed_ms:86400001},{...v,pre_origin_ms:'PRIVATE_SECRET'},{...v,post_origin_ms:undefined},{...v,pre_consent_ms:-1},{...v,provider_ms:0.5},{...v,provider_row_count:33},{...v,action_authority:true},{...v,diagnostic_only:false},{...v,independent_work_outcome_proof:true},{...v,test_only:false}];
+ const r=sanitized([line({...v,identity:'PRIVATE_ID',reason:'PRIVATE_UPPERCASE',candidates:[{candidate_id:'PRIVATE_CANDIDATE'}]}),line(early),...invalid.map(line),'LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING '+JSON.stringify({engineering_ms:110332,candidate_count:0,test_only:true})].join('\n'));
+ assert.equal(r.observed_entries,1);assert.equal(r.engineering_qualification_timing.observed_entries,2);
+ assert.deepEqual(r.engineering_qualification_timing.entries,[{marker,...v},{marker,...early}]);assert(!JSON.stringify(r).includes('PRIVATE'));
+ const bound=sanitized([...Array(700).fill(line(v)), 'LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING '+JSON.stringify({engineering_ms:110332,candidate_count:0,test_only:true})].join('\n'));
+ assert.equal(bound.observed_entries,1);assert.equal(bound.engineering_qualification_timing.observed_entries,700);assert.equal(bound.engineering_qualification_timing.entries.length,300);
+});

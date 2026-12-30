@@ -102,7 +102,7 @@ export function createManagerLocalRegisteredCommonDeviceProviderV1({readInstalla
 export function createManagerLocalRegisteredSettledIrrigationCapabilityV1({environment,supportsIndependentWaterPolicy,readWaterAdmission}={}){
  if(process.env.NODE_ENV==='production'||environment?.kind!=='IRRIGATION_ENVIRONMENT'||!Object.entries(flags).every(([k,v])=>environment[k]===v)||![environment.supportsPolicy,environment.prepareEnvironment,supportsIndependentWaterPolicy,readWaterAdmission].every(x=>typeof x==='function'))throw Error('LOCAL_SETTLED_IRRIGATION_INDEPENDENT_PROVIDER_REQUIRED');
  const supportsPolicy=({profile,policy})=>{try{return process.env.NODE_ENV!=='production'&&supportsIndependentWaterPolicy({profile,policy:structuredClone(policy)})===true&&environment.supportsPolicy({profile,policy})===true;}catch{return false;}};
- return Object.freeze({...flags,kind:'IRRIGATION',requiresSettledThermalSource:true,supportsPolicy,async preparePorts(context){
+ return Object.freeze({...flags,kind:'IRRIGATION',requiresSettledThermalSource:true,...(environment.requiresCurrentThermalForInitialPreparation===true?{requiresCurrentThermalForInitialPreparation:true}:{}),supportsPolicy,async preparePorts(context){
   let env,resource,asset,closed=false;
   const close=async()=>{closed=true;try{await asset?.close?.();}finally{try{await env?.close?.();}finally{await resource?.close?.();}}};
   try{
@@ -205,7 +205,7 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
     if(!thermalInput(x)||!eq(x.scope,scope)||x.approval_ref!==consent.approval_ref||!live()||!await historicalCurrent()){await x?.close?.();return;}
     thermal=x;
    }catch{await x?.close?.();return;}}
-  if(thermalLive())await thermal.refresh();
+  if(thermalLive())return await thermal.refresh();
  }
  const readCurrentCompositeResourceSnapshot=async(tx,sc,cp)=>{
   if(tx!==undefined&&!tx?.query||!live()||!settledCurrent||!eq(sc,scope)||cp?.approval_ref!==consent.approval_ref||cp.program_fact_id!==scope.program_fact_id||!Array.isArray(cp.plan_review?.lines))return null;
@@ -245,21 +245,32 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
   }else return null;
   return live()&&eq(b,await installation.readDeviceBinding(e.device_id))?{ref,at}:null;
  };
+ let tickTraceSeq=0;
  async function tick(){
-  const v=await historicalCurrent();
+  const trace=!!settled,seq=++tickTraceSeq,wall=Date.now(),begin=performance.now(),phases={};let last=begin,result='HOLD';const mark=k=>{const at=performance.now();phases[k]=Math.floor(at-last);last=at;};
+  if(trace)try{console.log('LOCAL_MCFT_THERMAL_HOST_START '+JSON.stringify({program_fact_id:scope.program_fact_id,seq,started_at_ms:wall,test_only:true}));}catch{}
+  try{
+  const v=await historicalCurrent();mark('historical_current');
   if(!v){settledCurrent=false;latest=null;return null;}
   // Original settled effect cannot be silently substituted with another
   // receipt/source or reproduced after a worker's uncertain outcome.
   if(settled&&(!eq(v.receipt,settled.receipt)||v.sowing_effect_ref!==settled.sowing_effect_ref)){settledCurrent=false;latest=null;return null;}
   settled=v;settledCurrent=true;
-  try{await refreshThermal();}catch{/* independently current model weather missing */}
+  let thermalRefreshResult;try{thermalRefreshResult=await refreshThermal();}catch{/* independently current model weather missing */}mark('thermal_refresh');
   let found=[];
   for(const k of required){
+   // This existing I1 environment cannot prepare a new irrigation worker
+   // from an explicitly missing current thermal snapshot. Keep the normal
+   // next tick live without consuming its activation retry interval. Existing
+   // workers (including HARVEST whose initial prepare only requires the
+   // thermal interface) and other independent lanes still run unchanged.
+   if(k==='IRRIGATION'&&!workers[k]&&registry[k]?.requiresCurrentThermalForInitialPreparation===true&&thermalRefreshResult===null)continue;
    try{const x=workers[k]??await activate(k);if(!x||!live())continue;await x.refresh();const a=active(k),e=a&&await exactObservation(await a.latestObservationRef());if(e)found.push(e);}
    catch{/* independent current source unavailable; no action permission */}
   }
-  found.sort((a,b)=>b.at-a.at);latest=found[0]??null;
+  mark('workers');found.sort((a,b)=>b.at-a.at);latest=found[0]??null;result='RETURNED';
   return latest?.ref??null;
+  }finally{if(trace)try{console.log('LOCAL_MCFT_THERMAL_HOST_END '+JSON.stringify({program_fact_id:scope.program_fact_id,seq,started_at_ms:wall,observed_at_ms:Date.now(),elapsed_ms:Math.ceil(performance.now()-begin),phases,result,test_only:true}));}catch{}}
  }
  const refresh=()=>running??(running=tick().finally(()=>{running=null;}));
  // Deliberately empty native bindings when the independently registered

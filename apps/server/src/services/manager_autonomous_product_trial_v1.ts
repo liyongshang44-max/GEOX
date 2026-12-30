@@ -288,10 +288,21 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    const scopedEngineering:NonNullable<typeof readEngineering>=async(scope,program)=>{
     if(c.n_top_work_approval_ref&&!nutritionCurrent()||!qualificationLimits.length&&!harvestModel||!readEngineering||!same({...scope,program_fact_id:program},c.scope))return [];
     const mixedHarvest=!!c.generic_harvest_approval_ref&&!!c.generic_capability_set_approval_ref;
-    if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
-    const rows=await readEngineering(scope,program);
-    if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
-    return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
+    // Diagnostic only: retain the existing sequential gates and original
+    // provider/reconciliation semantics; no new database or authority read.
+    const began=performance.now(),timing:Record<string,number|null>={pre_consent_ms:null,pre_origin_ms:null,provider_ms:null,post_consent_ms:null,post_origin_ms:null};
+    const measured=async<T>(key:string,run:()=>Promise<T>):Promise<T>=>{const at=performance.now();try{return await run();}finally{timing[key]=Math.ceil(performance.now()-at);}};
+    let providerRowCount:number|null=null;
+    try{
+     if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>measured('pre_consent_ms',()=>readUnderConsent(l)),mixedHarvest?()=>measured('pre_origin_ms',()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id})):undefined))return [];
+     const rows=await measured('provider_ms',()=>readEngineering(scope,program));
+     if(Array.isArray(rows))providerRowCount=Math.min(rows.length,32);
+     if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>measured('post_consent_ms',()=>readUnderConsent(l)),mixedHarvest?()=>measured('post_origin_ms',()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id})):undefined))return [];
+     return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
+    }finally{
+     const elapsed_ms=Math.ceil(performance.now()-began);
+     if(mixedHarvest&&elapsed_ms>=1000)try{console.log('LOCAL_AUTONOMOUS_ENGINEERING_QUALIFICATION_TIMING',JSON.stringify({elapsed_ms,...timing,provider_row_count:providerRowCount,test_only:true,diagnostic_only:true,action_authority:false,independent_work_outcome_proof:false}));}catch{/* diagnostics cannot change result */}
+    }
    };
    const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel?{planning:{...originalReader.planning!,readEngineeringQualifications:scopedEngineering,...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
       if(!same({...scope,program_fact_id:program},c.scope)||!await readPreparedHarvestReferenceScopeCurrentV1(()=>!c.generic_capability_set_approval_ref||harvestModel.current.grantCurrent()===true,()=>readUnderConsent(l))||!harvestModel.current.grantCurrent()||!harvestModel.observationCurrent())return null;

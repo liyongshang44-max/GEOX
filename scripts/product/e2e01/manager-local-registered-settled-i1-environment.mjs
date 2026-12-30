@@ -100,5 +100,7 @@ export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsInde
     refresh:()=>active??(active=run().catch(()=>{if(live())science.clearContext();else science.clear();return null;}).finally(()=>active=null)),latestObservationRef:()=>live()?source.latestObservationRef():null,subscribeRaw:source.subscribeRaw,readCycleProof:source.readCycleProof,applyWaterEffect:source.applyWaterEffect,confirmWaterEffect:source.confirmWaterEffect,confirmModeledReceiptEffect:source.confirmModeledReceiptEffect,close});
   }catch{close();return null;}
  }
- return Object.freeze({...flags,kind:'IRRIGATION_ENVIRONMENT',supportsPolicy,prepareEnvironment});
+ // This specific existing prepareEnvironment rejects an absent current
+ // thermal snapshot before constructing downstream sources. Hint only.
+ return Object.freeze({...flags,kind:'IRRIGATION_ENVIRONMENT',requiresCurrentThermalForInitialPreparation:true,supportsPolicy,prepareEnvironment});
 }
