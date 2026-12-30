@@ -89,5 +89,11 @@ if [[ "${FOP_B3_OUTBOX_TEST_ONLY:-}" == 1 ]]; then
   runtime -c "SELECT device_id,device_mode FROM public.device_index_v1 WHERE FALSE; SELECT device_id,field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE FALSE"
   echo PASS_ISOLATED_B3_DEVICE_SCHEMA_PREPROVISION
 fi
-P6_TEST_ONLY=1 P6_TEST_DATABASE_URL="$admin_url" P6_TEST_RUNTIME_URL="$runtime_url" pnpm exec tsx "$fixture"
+if [[ "${FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY:-}" == 1 ]]; then
+  [[ "$fixture" == apps/server/test/fop_p16_native_business_chain_v0.fixture.ts && "${FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY:-}" == 1 ]]
+  telemetry_url="postgres://geox_telemetry_ingest_v1:$telemetry_pw@$base"
+  P6_TEST_ONLY=1 P6_TEST_DATABASE_URL="$admin_url" P6_TEST_RUNTIME_URL="$runtime_url" P6_TEST_TELEMETRY_URL="$telemetry_url" pnpm exec tsx "$fixture"
+else
+  P6_TEST_ONLY=1 P6_TEST_DATABASE_URL="$admin_url" P6_TEST_RUNTIME_URL="$runtime_url" pnpm exec tsx "$fixture"
+fi
 echo P6_B_C_NATIVE_COMMANDS=PASS

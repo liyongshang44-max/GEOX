@@ -1,0 +1,22 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {createIsolatedAutonomousProductJournalV1} from '../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+test('normal product journal refuses stale in-memory authority after a separate host durably revokes', {skip:!pg},async t=>{
+ const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');");
+ const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={connect:async()=>({query,release(){}})};
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='approval-a',actor='owner',valid_until_ms=1000000;
+ let wall=1000;const consent={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:wall,valid_until_ms,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+ const put=async(event,reason)=>{const body={consent,event,reason},fact_id='fop_product_trial_'+digest([scope,approval,event]);await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',[fact_id,'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event,body,body_sha256:digest(body)}})]);};
+ const journal=createIsolatedAutonomousProductJournalV1({pool,scope,actor_id:actor,approval_ref:approval,valid_until_ms,max_model_water_m3:10,max_model_operations:2,require_product_consent_journal:true,grantCurrent:()=>true,clock:()=>wall,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const checkpoint=(revision,state='REVIEW_REQUIRED')=>({scope,approval_ref:approval,revision,source_event_ref:'obs-1',program_fact_id:state==='STOPPED'?null:'prf',state,reason:state==='STOPPED'?'AUTHORITY_REVOKED':'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',checked_at_ms:wall,next_check_at_ms:state==='STOPPED'?null:wall+1000,candidate_ids:state==='STOPPED'?[]:['IRRIGATION_REVIEW'],test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+ await assert.rejects(journal.checkpoint.persist(0,checkpoint(1)),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);await put('CONSENT',null);
+ await journal.checkpoint.persist(0,checkpoint(1));await put('TERMINAL','AUTHORITY_REVOKED');wall+=1000;
+ await assert.rejects(journal.checkpoint.persist(1,checkpoint(2)),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);
+ await assert.rejects(journal.claim('new-receipt',{water_m3:1,source_event_ref:'obs-1'}),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);
+ await journal.checkpoint.persist(1,checkpoint(2,'STOPPED'));
+ const saved=await journal.readPort.read({scope,actor_id:actor});assert.equal(saved.checkpoint.state,'STOPPED');assert.equal(saved.receipts.length,0);
+ const facts=await query("SELECT record_json#>>'{payload,kind}' AS kind FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' ORDER BY occurred_at");assert.deepEqual(facts.rows.map(x=>x.kind),['CHECKPOINT','CHECKPOINT']);
+});

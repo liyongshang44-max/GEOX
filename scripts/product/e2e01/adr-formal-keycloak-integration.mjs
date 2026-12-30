@@ -29,7 +29,17 @@ if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='l
  assert.ok(cfg.site);
  const users=await call('/admin/realms/fdw-local/users?username='+cfg.site.username+'&exact=true',{token:admin});assert.equal(users.length,1);assert.equal(users[0].enabled,true);
  const groups=await call('/admin/realms/fdw-local/users/'+users[0].id+'/groups',{token:admin});assert.ok(groups.some(g=>g.path==='/fdw-manager-a'));
- writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects:{},site:{...cfg.site,subject:users[0].id}}),{mode:0o600});
+ let autonomous;
+ if(process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1'){
+  assert.equal(cfg.autonomous?.clientId,'geox-autonomous-fop-integration');assert.ok(cfg.autonomous.secret);
+  const clients=await call('/admin/realms/fdw-local/clients?clientId='+cfg.autonomous.clientId,{token:admin});
+  assert.equal(clients.length,1);assert.equal(clients[0].clientId,cfg.autonomous.clientId);assert.equal(clients[0].enabled,true);assert.equal(clients[0].serviceAccountsEnabled,true);assert.equal(clients[0].standardFlowEnabled,false);assert.equal(clients[0].directAccessGrantsEnabled,false);
+  const serviceUser=await call('/admin/realms/fdw-local/clients/'+clients[0].id+'/service-account-user',{token:admin});
+  assert.equal(serviceUser.enabled,true);assert.notEqual(serviceUser.id,users[0].id);
+  autonomous={...cfg.autonomous,subject:serviceUser.id,clientUuid:clients[0].id};
+  console.log('ISOLATED_AUTONOMOUS_DISTINCT_KEYCLOAK_SERVICE_CLIENT_READY');
+ }
+ writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects:{},site:{...cfg.site,subject:users[0].id},...(autonomous?{autonomous}:{})}),{mode:0o600});
  console.log('ISOLATED_B1_REAL_MANAGER_IDENTITY_READY_NO_ADR');process.exit(0);
 }
 const {createDeploymentEnvironment}=await imp('acceptance/deployment/fixture.mjs');

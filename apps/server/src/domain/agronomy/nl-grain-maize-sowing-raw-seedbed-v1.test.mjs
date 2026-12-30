@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {evaluateNlGrainMaizeSowingV1} from './nl-grain-maize-sowing-v1.mjs';
+const stable=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(stable).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';
+const digest=v=>createHash('sha256').update(stable(v)).digest('hex');
+const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s'},cutoff='2027-04-05T00:00:00.000Z';
+const program={fact_id:'p1',source:'manager/field-program/v1',occurred_at:cutoff,payload:{...scope,program_id:'program1',status:'DRAFT',crop_code:'CORN',targets:{planned_area_ha:20,yield_target_basis:{product_type:'GRAIN_MAIZE'}}}};
+const a='a'.repeat(64),e={scope,program_fact_id:'p1',program_id:'program1',season_id:'s',decision_cutoff:cutoff,semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY',test_only:true,action_authority:false,crop_code:'CORN',product_type:'GRAIN_MAIZE',seasonal_ref:{fact_id:'seed1',original_sha256:a},seed:{crop_code:'CORN',variety_name:'synthetic',lot_code:'lot1',supplier:'fixture',source_kind:'RETAINED_ORIGINAL',original_sha256:a,maturity_system:'FAO',maturity_value:'220'}};
+const evidence={...e,input_sha256:digest(e)},ref={scope,season_id:'s',fact_id:'source1',content_sha256:a,issued_at:cutoff};
+const site={...ref,region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2027-04-01',season_end_date:'2027-10-01',texture:'HEAVY_CLAY_LOAM'};
+const condition={...ref,evidence_kind:'ISOLATED_FIXTURE',start:'2027-04-06T08:00:00.000Z',end:'2027-04-06T09:00:00.000Z',valid_until:'2027-04-07T12:00:00.000Z',depth_cm:3.5,soil_temperature_c:13,previous_soil_temperature_c:12,seedbed_fine:true,trafficable:true,moist_seed_zone:true,no_frost_risk:true,no_rain_access_risk:true};
+const evaluate=c=>evaluateNlGrainMaizeSowingV1({test_only:true,program,evidence,site,conditions:[c]});
+const observation=(ref,value,age)=>({fact_id:'obs-'+ref,raw_ref:'raw-'+ref,ts_ms:Date.parse(cutoff)-age,value,content_sha256:digest(ref),raw_sha256:digest('raw'+ref)});
+const pair=(prev,cur)=>({semantics:'EXACT_SIMULATED_SEED_DEPTH_OBSERVATION_PAIR_TEST_ONLY',depth_cm:3.5,source_support_ref:'independent-installation',source_support_sha256:a,previous:observation('p',prev,2000),current:observation('c',cur,1000)});
+test('original KWS forecast and independent raw seed-depth actual pair must both support sowing; never an operation grant',()=>{
+ assert.equal(evaluate(condition).candidate_windows.length,1); // historical forecast-only lane unchanged
+ const run=(raw,extra={})=>evaluate({...condition,...extra,raw_seed_depth_required:true,raw_seed_depth_observations:raw});
+ const cold=run(pair(8,9));assert.equal(cold.candidate_windows.length,0);assert.deepEqual(cold.condition_checks[0].reasons,['CURRENT_SOIL_TOO_COLD']);
+ const warm=run(pair(9,12));assert.equal(warm.candidate_windows.length,1);assert.equal(warm.measure.seed_rate_seeds_per_ha,87500);
+ assert.equal(warm.measure.depth_cm,3.5);assert.equal(warm.action_authority,false);assert.equal(warm.scientific_qualification,'NOT_ESTABLISHED');
+ assert.equal(run(pair(12,11)).candidate_windows.length,0);
+ assert.equal(run(pair(9,12),{soil_temperature_c:9}).candidate_windows.length,0);
+ assert.equal(run(pair(9,12),{no_rain_access_risk:false}).candidate_windows.length,0);
+ assert.equal(run(undefined).candidate_windows.length,0);
+ const stale=pair(9,12);stale.current.ts_ms=Date.parse(cutoff)-3600000;stale.previous.ts_ms=stale.current.ts_ms-1000;
+ assert.equal(run(stale).candidate_windows.length,0);
+ const future=pair(9,12);future.current.ts_ms=Date.parse(cutoff)+1;
+ assert.equal(run(future).candidate_windows.length,0);
+ assert.equal(run({...pair(9,12),depth_cm:5}).candidate_windows.length,0);
+});

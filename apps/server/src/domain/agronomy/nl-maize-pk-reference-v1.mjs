@@ -1,4 +1,6 @@
 import {createHash} from 'node:crypto';
+import {MANITOBA_GRAIN_NUTRIENT_PROFILE_V1 as mb,MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1 as mbHash,mbNutrientProgramV1,mbNutrientSiteV1,mbNutrientRecordV1,mbNutrientModelStageV1,mbNutrientSampleV1,mbNutrientTablePointV1,mbNutrientFlagsV1,mbNutrientIdentityV1 as mbId,mbNutrientRoundV1 as mbRound,mbNutrientNumV1 as mbNum,digestMbNutrientV1 as mbDigest,mbMicronutrientDiagnosticV1} from './manitoba-grain-maize-nutrient-profile-v1.mjs';
+
 // Legacy source identity is retained only for exact historical Basis replay.
 // New regional-catalog captures use CBGV 2024 section 3.3 table 3-6 and section 3.4 table 3-10.
 // CBGV permits reuse of its advice when the source is explicitly cited; this remains a bounded reference.
@@ -30,6 +32,7 @@ const release=Object.freeze({...catalogSource,table:'3-6',revision:'2024-table36
 export const cbgvTable36Pin=Object.freeze({role:'adr.cbgv.table36',ref:release.id+'@'+release.revision,sha256:digest(release)});
 
 export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=null,soil=null,inputs=null,grain_analysis=null,p_fertilizer=null}={},tablePin=null){
+ if(site?.region==='CA-MB')return manitobaPK({test_only,program,evidence,site,soil,inputs,p_fertilizer});
  const pinned=tablePin===cbgvTable36Pin;
  const points=pinned?table36:rows;
  const catalogSite=pinned||site?.source_catalog_version==='GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1';
@@ -72,4 +75,31 @@ export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=nu
  const kRemain=kBudget!==null&&ledger?round(Math.max(0,kBudget-inputs.committed_k2o_kg_ha)):null;
  if(product==='GRAIN_MAIZE')missing.push('GRAIN_SPECIFIC_K_DOSE_CALIBRATION');
  return finish({...base,status:'REFERENCE_EVALUATED',scope:evidence.scope,program_fact_id:program.fact_id,season_id:p.season_id,input_sha256,decision_cutoff:t,refs,product_type:product,target_dry_matter_t_ha:dm,phosphorus:{p_al:pa,p_cacl2:pc,row_reference_no_broadcast_kg_p2o5_ha:pRef,remaining_row_kg_p2o5_ha:pRemain,candidate:pCandidate,planned_grain_removal_kg_p2o5_ha:removal?.p2o5_kg_ha??null},potassium:{k_cacl2:kc,silage_reference_kg_k2o_ha:kBudget,remaining_silage_kg_k2o_ha:kRemain,planned_grain_removal_kg_k2o_ha:removal?.k2o_kg_ha??null,grain_removal_balance_gap_kg_k2o_ha:removal&&ledger?round(Math.max(0,removal.k2o_kg_ha-inputs.committed_k2o_kg_ha)):null,grain_recommended_dose_kg_k2o_ha:null},missing_inputs:missing,limitations:['P_ROW_REFERENCE_NOT_TOTAL_SEASON_P','NO_PBI_FORMULA_OR_CLASS_WITHOUT_SOURCE_RECONCILIATION','GRAIN_REMOVAL_IS_NOT_K_FERTILIZER_REQUIREMENT','SILAGE_K_FORMULA_NOT_TRANSFERRED_TO_GRAIN','ONE_YEAR_SAMPLE_AGE_AND_GRID_BOUNDS_ARE_CONSERVATIVE_ENGINEERING_LIMITS','NO_AUTOMATIC_APPLICATION_OR_LEGAL_LIMIT_ASSESSMENT']});
+}
+
+// Original PK consumer's regional strategy. Current modeled P/K/S table
+// outputs do not imply a verified method or all pre-sowing tasks completed.
+function manitobaPK({test_only,program,evidence,site,soil,inputs,p_fertilizer}){
+ const t=evidence?.decision_cutoff,p=program?.payload,base={...mbNutrientFlagsV1,source:{...mb},source_parameters_sha256:mbHash,regional_method:'MANITOBA_PKS_TABLE6_SIDE_BAND_REFERENCE_V1'};
+ const finish=x=>({...x,result_sha256:mbDigest(x)}),stop=(reason,missing_inputs)=>finish({...base,status:'NOT_EVALUATED',reason,missing_inputs,phosphorus:null,potassium:null,sulphur:null});
+ if(!mbNutrientProgramV1(test_only,program,evidence)||!mbNutrientSiteV1(site,program,t))return stop('MANITOBA_PKS_SOURCE_OR_SCOPE_NOT_ESTABLISHED',['CURRENT_LOCAL_SOURCE_AND_SCOPE']);
+ // PK previously has no stage input. It consumes a separately hash-sealed
+ // model current stage from its existing complete placement ledger.
+ const stage=inputs?.stage;
+ if(!mbNutrientModelStageV1(stage,site,program,t))return stop('MANITOBA_PRE_SOWING_STAGE_NOT_ESTABLISHED',['CURRENT_MODEL_STAGE']);
+ const pv=mbNutrientSampleV1(soil,'p',program,t,site,stage),kv=mbNutrientSampleV1(soil,'k',program,t,site,stage),sv=mbNutrientSampleV1(soil,'s',program,t,site,stage);
+ const pr=mbNutrientTablePointV1(mb.p_table_6_sideband_lb_ac,pv,20),kr=mbNutrientTablePointV1(mb.k_table_6_sideband_lb_ac,kv,200),sr=mbNutrientTablePointV1(mb.s_table_6_lb_ac,sv,40);
+ const ledger=mbNutrientRecordV1(soil,program,t)&&mbNutrientRecordV1(inputs,program,t)&&inputs.semantics==='INDEPENDENT_COMPLETE_MODEL_NUTRIENT_LEDGER_NOT_REAL_INPUTS'&&inputs.boundary_sha256===site.boundary_sha256&&inputs.model_calendar_sha256===site.model_calendar_sha256&&inputs.soil_sample_ref===soil?.fact_id&&inputs.soil_sample_sha256===soil?.content_sha256&&inputs.complete===true&&inputs.credit_provenance_verified===true&&inputs.no_other_unmodeled_nutrient_sources===true&&inputs.p_k_placement==='SIDE_BANDED'&&mbNum(inputs.committed_sideband_p2o5_lb_ac)&&mbNum(inputs.committed_sideband_k2o_lb_ac)&&inputs.committed_s_lb_ac===0;
+ if(!ledger)return stop('MANITOBA_PKS_COMPLETE_PLACEMENT_LEDGER_NOT_ESTABLISHED',['EXACT_PLACEMENT_LEDGER']);
+ const get=(x,c)=>x===null?null:Math.max(0,x-c),pRemain=get(pr,inputs.committed_sideband_p2o5_lb_ac),kRemain=get(kr,inputs.committed_sideband_k2o_lb_ac),sRemain=sr===null?null:sr;
+ const kg=x=>x===null?null:mbRound(x*mb.lb_ac_to_kg_ha),pKg=kg(pRemain),label=mbNutrientRecordV1(p_fertilizer,program,t)&&p_fertilizer.semantics==='INDEPENDENT_MODELED_FERTILIZER_LABEL_NOT_REAL_CERTIFICATION'&&typeof p_fertilizer.product_label==='string'&&p_fertilizer.product_label.trim()===p_fertilizer.product_label&&p_fertilizer.product_label.length>0&&mbNum(p_fertilizer.p2o5_mass_pct)&&p_fertilizer.p2o5_mass_pct>0&&p_fertilizer.p2o5_mass_pct<=100&&p_fertilizer.n_mass_pct===0&&p_fertilizer.k2o_mass_pct===0&&p_fertilizer.s_mass_pct===0;
+ const status=x=>x===null?'NOT_EVALUATED':x===0?'NO_REMAINING_INPUT_IN_EXACT_TABLE_REFERENCE':'INPUT_REFERENCE_REQUIRED';
+ const micro=mbMicronutrientDiagnosticV1(site,soil,program,t,stage);
+ return finish({...base,status:'REFERENCE_EVALUATED',scope:evidence.scope,program_fact_id:program.fact_id,season_id:p.season_id,input_sha256:evidence.input_sha256,decision_cutoff:t,product_type:'GRAIN_MAIZE',refs:{site:mbId(site),stage:mbId(stage),soil:mbId(soil),inputs:mbId(inputs),p_fertilizer:label?mbId(p_fertilizer):null},
+  phosphorus:{olsen_p_ppm:pv,sideband_reference_lb_p2o5_ac:pr,remaining_sideband_lb_p2o5_ac:pRemain,remaining_sideband_kg_p2o5_ha:pKg,prerequisite_reference_status:status(pRemain),candidate:pRemain>0?{kind:'BASE_FERTILIZATION',timing:'AT_SOWING_SIDE_BANDED_REFERENCE',placement:'SIDE_BAND_REFERENCE_ONLY',p2o5_kg_ha:pKg,product_label:label?p_fertilizer.product_label:null,product_rate_kg_ha:label?mbRound(pKg/(p_fertilizer.p2o5_mass_pct/100)):null}:null},
+  potassium:{ammonium_acetate_k_ppm:kv,sideband_reference_lb_k2o_ac:kr,remaining_sideband_lb_k2o_ac:kRemain,remaining_sideband_kg_k2o_ha:kg(kRemain),prerequisite_reference_status:status(kRemain),candidate:null},
+  sulphur:{water_soluble_so4_s_lb_ac:sv,reference_lb_s_ac:sr,remaining_lb_s_ac:sRemain,remaining_kg_s_ha:kg(sRemain),prerequisite_reference_status:status(sRemain),candidate:null},
+  ...(micro!==undefined?{micronutrient_reference:micro}:{}),
+  missing_inputs:[...(pr===null?['EXACT_OLSEN_P_0_6IN_TABLE_POINT']:[]),...(kr===null?['EXACT_AMMONIUM_ACETATE_K_0_6IN_TABLE_POINT']:[]),...(sr===null?['EXACT_WATER_SOLUBLE_SO4_S_0_24IN_TABLE_POINT']:[]),...(pRemain>0&&!label?['SINGLE_P_FERTILIZER_LABEL']:[]),...(kRemain>0?['K_OPERATION_METHOD_AND_RESOURCE_NOT_ESTABLISHED']:[]),...(sRemain>0?['S_OPERATION_METHOD_AND_RESOURCE_NOT_ESTABLISHED']:[]),...(micro===undefined?['CURRENT_MICRONUTRIENT_AND_OTHER_REQUIRED_PRECONDITIONS_REVIEW']:micro.status==='NO_CURRENT_CRITICAL_OR_MARGINAL_SIGNAL_IN_TABLE7_TESTED_MODEL_DOMAIN'?[]:['CURRENT_LOCAL_MICRONUTRIENT_REVIEW_REQUIRED']),'CURRENT_REGULATORY_AND_OPERATIONAL_LIMITS'],
+  limitations:['EXACT_MODEL_TABLE6_POINT_ONLY_NO_REAL_LAB_EQUIVALENCE','P_SIDE_BAND_NOT_NL_ROW_OR_SEED_PLACED','NO_K_OR_S_EXECUTION_CANDIDATE','NO_AUTOMATIC_APPLICATION_OR_ALL_PREREQUISITE_ASSERTION']});
 }

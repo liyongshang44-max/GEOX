@@ -195,6 +195,29 @@ test('Manager nitrogen: invalid source versions cannot select historical arithme
   check({region:'US'},{},'REFERENCE_SCOPE_NOT_ESTABLISHED');
   check({},{depth_bottom_cm:90},'NMIN_INPUT_NOT_APPLICABLE');
   check({source_method_crosswalk_status:'VERIFIED'},{},'NMIN_METHOD_CROSSWALK_NOT_ESTABLISHED');
+
+  // D19: Even when all independently modelled late-season facts meet
+  // the existing V3/V4 secondary-dose reference conditions, the current
+  // catalogue method must not fall back to historic arithmetic or produce
+  // an N_TOP work candidate. A claim in a source record is not a crosswalk.
+  const topdressSoil={...soil,depth_bottom_cm:60,
+   timing_support:'V3_V4_15_20_CM_FROM_ROW'};
+  const topdressStage=record('v3-v4-stage',{phase:'V3_V4',
+   exceptionally_cold_wet_spring:true,low_mineralization_concern:true});
+  const topdressCredits=record('topdress-ledger',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',
+   excludes_sampled_n:true,complete:true,residual_n_kg_ha:0,other_committed_effective_n_kg_ha:20});
+  const fertilizer=record('current-label',{product_label:'TEST_ONLY single N',form:'MINERAL_SINGLE_N',
+   n_mass_pct:50,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1});
+  const review=computeManagerProductionScienceReferenceV1(program,evidence,{nitrogen:{
+   site:{...site,source_method_crosswalk_status:'VERIFIED'},soil:{...topdressSoil,method_crosswalk_status:'VERIFIED'},
+   stage:topdressStage,credits:topdressCredits,fertilizer}});
+  assert.equal(review.results.nitrogen.status,'NOT_EVALUATED');
+  assert.equal(review.results.nitrogen.reason,'NMIN_METHOD_CROSSWALK_NOT_ESTABLISHED');
+  assert.deepEqual(review.results.nitrogen.missing_inputs,['NMIN_METHOD_CROSSWALK_TO_CBGV_NMIN']);
+  assert.equal(review.results.nitrogen.scientific_qualification,'NOT_ESTABLISHED');
+  assert.equal(review.results.nitrogen.action_authority,false);
+  assert.equal(review.production_eligible,false);
+  assert.ok(!review.candidates.some(x=>x.candidate_id==='N_TOP_REFERENCE'));
  }
 });
 

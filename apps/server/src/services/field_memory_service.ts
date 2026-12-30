@@ -59,7 +59,13 @@ export function normalizeMemoryType(type: string): FieldMemoryTypeV1 {
   return type as FieldMemoryTypeV1;
 }
 
-function num(v: unknown): number | undefined { const n = Number(v); return Number.isFinite(n) ? n : undefined; }
+// Unknown or blank metrics are not observations. Preserve a real explicit
+// numeric zero, including a numeric string from PostgreSQL.
+function num(v: unknown): number | undefined {
+  if (typeof v !== "number" && !(typeof v === "string" && v.trim())) return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
 
 function parseJsonMaybe(v: unknown): any {
   if (v && typeof v === "object") return v;

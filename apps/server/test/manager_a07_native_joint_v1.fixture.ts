@@ -284,7 +284,7 @@ try{
  }};
  let s2Fixture:import('../src/services/retained_s2_field_reference_v1.js').RetainedS2FieldReferenceV1|null=null;let s2Display=true;
  authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,resolveS2Reference:async a=>s2Display&&a.field_id===f?s2Fixture:null};
- if(climateHistory)authorityConfig.r2RecordedContext.publicStationHistory={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)};
+ if(climateHistory){authorityConfig.r2RecordedContext.publicStationHistory={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)};authorityConfig.r2RecordedContext.historicalCropComparisonExample={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},example_id:"FR_OISE_2010_2014_NL_HISTORICAL_CROP_COMPARISON_V1"};}
  authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,historicalProductionAllowed:(a,season)=>!realManager&&intakeHistoryEnabled&&w1BrowserActive&&a.actor_id===actorId&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===w1BrowserField&&season===intakeHistorySeason,w3ReferenceEnabled:a=>w1BrowserActive&&a.actor_id===actorId&&a.mapping_version===mappingVersion&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===w1BrowserField,evaluateSoilAcidity:(a,program,report)=>{
   if(!w1BrowserActive||a.actor_id!==actorId||a.mapping_version!==mappingVersion||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==w1BrowserField||program.payload.field_id!==w1BrowserField||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:w1BrowserField};
@@ -615,9 +615,33 @@ try{
  if(!t14){
    const activeProgram=(await req('GET',base+'/'+f+'/programs/'+r2Browser.program.payload.program_id)).json().item;
    const exactPlan=base+'/'+f+'/programs/'+activeProgram.payload.program_id+'?view=production-plan&fact_id='+activeProgram.fact_id;
-   // O5 also replays the existing report-bearing work history; keep its own
-   // independent read grant while testing the separate MCFT display grant.
-   assert.equal((await req('GET',exactPlan)).statusCode,403);
+   // A manager still authorized to the plan may read unrelated plan data.
+   // Revoked exact report-bearing source/work stays withheld and the individual
+   // original work reader must still fail closed; do not hide the whole plan.
+   const partial=await req('GET',exactPlan);assert.equal(partial.statusCode,200,partial.body);
+   const restricted=partial.json().item;
+   assert.equal(restricted.fact_id,activeProgram.fact_id);
+   assert.equal(restricted.production_plan.program_fact_id,activeProgram.fact_id);
+   assert.deepEqual(restricted.payload,activeProgram.payload);
+   assert.equal(restricted.production_plan.saved_source_scope_unavailable,true);
+   assert.deepEqual(restricted.production_plan.works,[]);
+   assert.deepEqual(restricted.production_plan.production_measures,[]);
+   assert.equal(JSON.stringify(restricted).includes('r2-browser-work-report'),false);
+   assert.equal(restricted.production_plan.sources.mcft_reference.forecast_points,undefined);
+   // The baseline soil-work draft itself references the independently
+   // authorized pre-report Basis; its separate report-bearing feedback is
+   // the restricted record. Preserve the former and demand 403 for the latter.
+   const workPath=base+'/'+f+'/programs/'+activeProgram.payload.program_id+'/soil-work';
+   const originalWorks=await req('GET',workPath);assert.equal(originalWorks.statusCode,200,originalWorks.body);
+   const originalRows=originalWorks.json().item;
+   assert.equal(originalRows.length,1);
+   assert.equal(originalRows[0].fact_id,r2Browser.soilWorkFactId);
+   assert.equal(originalRows[0].draft.basis_fact_id,r2Browser.basis.fact_id);
+   assert.equal(JSON.stringify(originalRows).includes('r2-browser-work-report'),false);
+   assert.ok(r2Browser.reportBasisFactId);
+   assert.equal((await req('GET',workPath+'/'+r2Browser.soilWorkFactId+'/feedback')).statusCode,403);
+   assert.equal((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.reportBasisFactId)).statusCode,403);
+   // Restore only the independent soil read grant for the MCFT display probe.
    grants.add('READ_SOIL_DOCUMENT');
    try{
    const absent=await req('GET',exactPlan);assert.equal(absent.statusCode,200,absent.body);
@@ -709,18 +733,39 @@ try{
  assert.equal(lb.basis.manager_program_snapshot.program_fact_id,lp.fact_id);
  assert.deepEqual(lb.basis.manager_program_snapshot.payload.crop_selection,lp.payload.crop_selection);
  assert.equal(lb.basis.status,'PARTIAL');assert.equal(lb.basis.action_authority,false);assert.equal(lb.basis.source_trace,undefined);
- assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
+ const linkedBasisPath=base+'/'+f+'/decision-bases/'+lb.fact_id;
  const lookup=base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id+'/decision-bases';
- assert.deepEqual((await req('GET',lookup)).json().item,lb);
+ // The browser captured this exact historical reference with independent
+ // S2 display permission; the surrounding finally deliberately withdrew it.
+ // Compare the complete saved record when authorized and the precise
+ // non-disclosing projection when the independent grant is absent.
+ assert.ok(lb.basis.satellite_reference);
+ const {satellite_reference:_linkedSatellite,...linkedBasisWithoutSatellite}=lb.basis;
+ const lbRestricted={...lb,basis:{...linkedBasisWithoutSatellite,satellite_reference_status:'UNAVAILABLE_OR_CHANGED'}};
+ const verifyLinkedBasis=async(path:string,expected:any)=>{
+  const response=await req('GET',path);
+  assert.equal(response.statusCode,200,response.body);
+  assert.deepEqual(response.json().item,expected);
+ };
+ await verifyLinkedBasis(linkedBasisPath,lbRestricted);
+ await verifyLinkedBasis(lookup,lbRestricted);
+ s2Display=true;
+ try{
+  await verifyLinkedBasis(linkedBasisPath,lb);
+  await verifyLinkedBasis(lookup,lb);
+ }finally{s2Display=false;}
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',lookup)).statusCode,403);grants.add('READ_DECISION_BASIS');
  const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
  const productionEdit=climateHistory?{targets:{...lp.payload.targets,yield_kg_per_ha:44000},budget:null}:{};
- if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.basis.manager_program_snapshot.payload.targets,lp.payload.targets);}
- const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,...productionEdit,expected_fact_id:lp.fact_id});
- assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
+ if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,goal_profile:lp.payload.goal_profile,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.basis.manager_program_snapshot.payload.targets,lp.payload.targets);}
+ const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,...productionEdit,goal_profile:lp.payload.goal_profile,expected_fact_id:lp.fact_id});
+ assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);assert.deepEqual(lv.json().item.payload.goal_profile,lp.payload.goal_profile);
  if(climateHistory){assert.deepEqual(lv.json().item.payload.targets,productionEdit.targets);console.log('PASS R2_Y2_TARGET_REVISION_PRESERVES_HARVEST_BASIS_TEST_ONLY');}
  assert.deepEqual((await req('GET',base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id)).json().item,lp);
- assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
+ await verifyLinkedBasis(linkedBasisPath,lbRestricted);
+ s2Display=true;
+ try{await verifyLinkedBasis(linkedBasisPath,lb);await verifyLinkedBasis(lookup,lb);}
+ finally{s2Display=false;}
  console.log('PASS R2_CROP_REVIEW_EXACT_PROGRAM_BASIS_AND_VERSION_LINK_TEST_ONLY',JSON.stringify({review_id:selectedReviewId,program_id:lp.payload.program_id,basis_fact_id:lb.fact_id}));
  r2Selection=sourceGrant;
  for(const action of r2Actions)grants.delete(action);

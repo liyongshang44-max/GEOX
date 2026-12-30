@@ -4,7 +4,7 @@ import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerActionV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
-import {cropEconomicsInputV1,compareDeclaredCropEconomicsV1} from '../domain/crop/crop_planning_v1.js';
+import {cropEconomicsInputV1,compareDeclaredCropEconomicsV1,projectDeclaredEconomicsReviewV1} from '../domain/crop/crop_planning_v1.js';
 import {digest,sha256,parseSoilCsv} from '../domain/field/soil_csv_p2_v1.js';
 const reviews='geox_manager_v1.field_crop_review_p3_v1';
 const revisions='geox_manager_v1.field_soil_document_revision_p2_v1';
@@ -43,7 +43,7 @@ function projection(row:any){
   row.basis.intent?.review_id!==row.review_id||row.result.basis_sha256!==digest(row.basis)||row.result.action_authority!==false||
   row.result.status!=='PENDING_NATIVE_ASSESSMENT')throw new Hold(409,'CROP_REVIEW_HISTORY_INTEGRITY');
  const {credential_ref:_credential,...audit}=row.basis.audit;
- return {review_id:row.review_id,actor_id:row.actor_id,intent_sha256:row.intent_sha256,basis:{...row.basis,audit},result:row.result,result_sha256:row.result_sha256,created_at:row.created_at};
+ return {review_id:row.review_id,actor_id:row.actor_id,intent_sha256:row.intent_sha256,basis:{...row.basis,audit},result:row.result,result_sha256:row.result_sha256,created_at:row.created_at,...(row.result.economics?{economics_review:projectDeclaredEconomicsReviewV1(row.result.economics)}:{})};
 }
 export function registerManagerCropReviewsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{inventoryOnly?:true}={}){
  const path='/api/v1/manager/fields/:field_id/crop-reviews';
@@ -76,7 +76,7 @@ export function registerManagerCropReviewsV1(app:FastifyInstance,pool:Pool,autho
   if(options.inventoryOnly&&Object.keys((req.query??{}) as object).length){reply.header('cache-control','no-store');return reply.code(400).send({ok:false,error:'QUERY_INVALID'});}
   return run(req,reply,'READ_CROP_REVIEW',async(c,_a,s)=>{
   const rows=(await c.query('SELECT '+cols+' FROM '+reviews+' WHERE '+where+' ORDER BY created_at DESC,review_id ASC LIMIT 101',s)).rows;
-  return {ok:true,reviews:rows.slice(0,100).map(r=>{const x=projection(r);return {review_id:x.review_id,created_at:x.created_at,intent:x.basis.intent,status:x.result.status,action_authority:false,...(x.result.economics?{economics:x.result.economics}:{})};}),more_history_available:rows.length>100};
+  return {ok:true,reviews:rows.slice(0,100).map(r=>{const x=projection(r);return {review_id:x.review_id,created_at:x.created_at,intent:x.basis.intent,status:x.result.status,action_authority:false,...(x.result.economics?{economics:x.result.economics,economics_review:x.economics_review}:{})};}),more_history_available:rows.length>100};
   });
  });
  // Isolated Observe mounts only the existing inventory GET.

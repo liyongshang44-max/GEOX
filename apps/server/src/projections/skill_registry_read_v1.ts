@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 type TenantTriple = { tenant_id: string; project_id: string; group_id: string };
 
@@ -193,16 +193,17 @@ async function ensureSkillRegistryReadTable(pool: Pool): Promise<void> {
   await pool.query(`ALTER TABLE skill_registry_read_v1 ADD COLUMN IF NOT EXISTS legacy_category text NULL`);
 }
 
-export async function computeSkillRegistryReadRowsV1(pool: Pool, tenant: TenantTriple): Promise<SkillRegistryReadRow[]> {
+export async function computeSkillRegistryReadRowsV1(pool: Pool | PoolClient, tenant: TenantTriple, options?:{managerCropHistory?:true;exactSkillHistory?:string}): Promise<SkillRegistryReadRow[]> {
   const factsQ = await pool.query(
     `SELECT fact_id, occurred_at, (record_json::jsonb) AS record_json
      FROM facts
-     WHERE (record_json::jsonb->>'type') IN ('skill_definition_v1','skill_binding_v1','skill_run_v1')
+     WHERE (record_json::jsonb->>'type') IN ('skill_definition_v1','skill_binding_v1'${(options?.managerCropHistory||options?.exactSkillHistory)?"":",'skill_run_v1'"})
        AND (record_json::jsonb#>>'{payload,tenant_id}') = $1
        AND (record_json::jsonb#>>'{payload,project_id}') = $2
        AND (record_json::jsonb#>>'{payload,group_id}') = $3
+       ${options?.exactSkillHistory?"AND source='api/skill_registry/v1' AND (record_json::jsonb#>>'{payload,skill_id}')=$4":""}
      ORDER BY occurred_at ASC, fact_id ASC`,
-    [tenant.tenant_id, tenant.project_id, tenant.group_id]
+    [tenant.tenant_id, tenant.project_id, tenant.group_id,...(options?.exactSkillHistory?[options.exactSkillHistory]:[])]
   );
 
   const staged: SkillRegistryReadRow[] = (factsQ.rows ?? []).map((row: any) => {
@@ -245,6 +246,11 @@ export async function computeSkillRegistryReadRowsV1(pool: Pool, tenant: TenantT
     };
   }).filter((x) => x.fact_type && x.skill_id && x.version);
 
+  // The manager crop authority resolves a unique latest registration from
+  // every historical definition/binding. Do not collapse equal timestamps
+  // using random fact IDs before that fail-closed decision. The shared legacy
+  // read projection and all other consumers retain their existing selection.
+  if(options?.managerCropHistory||options?.exactSkillHistory)return staged;
   const latest = selectLatest(staged);
   return latest;
 }

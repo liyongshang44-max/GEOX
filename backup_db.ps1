@@ -1,63 +1,77 @@
-# GEOX/scripts/ops/backup_db.ps1
-# Ops1: create a PostgreSQL logical backup file via pg_dump inside docker container.
-
+# Create a checked logical backup without overwriting an existing archive.
+[CmdletBinding()]
 param(
-  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path, # Resolve repository root from script location by default.
-  [string]$BackupRoot = ".\backups\ops", # Default backup output directory relative to repo root.
-  [string]$ContainerName = "geox-postgres", # Default postgres container name from docker-compose.
-  [string]$DatabaseName = "landos", # Default GEOX database name.
-  [string]$DbUser = "landos", # Default postgres user.
-  [string]$OutputFile = "", # Optional explicit output file path.
-  [switch]$SkipContainerCheck # Allow callers to skip container running verification when needed.
+  [string]$RepoRoot = $PSScriptRoot,
+  [string]$BackupRoot = (Join-Path 'backups' 'ops'),
+  [string]$ContainerName = 'geox-postgres',
+  [string]$DatabaseName = 'landos',
+  [string]$DbUser = 'landos',
+  [string]$OutputFile = '',
+  [switch]$SkipContainerCheck
 )
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
-Set-StrictMode -Version Latest # Enforce strict PowerShell semantics.
-$ErrorActionPreference = "Stop" # Stop immediately on any error.
+if ($ContainerName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$' -or
+    $DatabaseName -cnotmatch '^[A-Za-z_][A-Za-z0-9_-]{0,62}$' -or
+    $DbUser -cnotmatch '^[A-Za-z_][A-Za-z0-9_-]{0,62}$') {
+  throw 'BACKUP_DB_INVALID_SOURCE'
+}
+$repo = (Resolve-Path -LiteralPath $RepoRoot).ProviderPath
+function Resolve-FromRepo([string]$Path) {
+  if (-not [IO.Path]::IsPathRooted($Path)) { $Path = Join-Path $repo $Path }
+  return [IO.Path]::GetFullPath($Path)
+}
+if ([string]::IsNullOrWhiteSpace($OutputFile)) {
+  $stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
+  $OutputFile = Join-Path (Resolve-FromRepo $BackupRoot) ("geox_db_${DatabaseName}_$stamp.dump")
+}
+$output = Resolve-FromRepo $OutputFile
+if (Test-Path -LiteralPath $output) { throw 'BACKUP_DB_OUTPUT_ALREADY_EXISTS' }
 
-function Assert([bool]$cond, [string]$msg){ # Define simple assertion helper.
-  if (-not $cond) { throw ("ASSERT_FAIL: " + $msg) } # Throw descriptive error on failed assertion.
-} # End assertion helper.
+function Invoke-DockerChecked([string]$Phase, [string[]]$CommandArguments) {
+  & docker @CommandArguments
+  if ($LASTEXITCODE -ne 0) { throw ('BACKUP_DB_' + $Phase + '_FAILED: exit=' + $LASTEXITCODE) }
+}
+$running = Invoke-DockerChecked 'CONTAINER_LOOKUP' @('inspect', '--format', '{{.Id}} {{.State.Running}}', '--', $ContainerName)
+if ([string]$running -cnotmatch '^([a-f0-9]{64}) (true|false)$') { throw 'BACKUP_DB_CONTAINER_UNKNOWN' }
+$container = $Matches[1]
+if (-not $SkipContainerCheck -and $Matches[2] -ne 'true') { throw 'BACKUP_DB_CONTAINER_NOT_RUNNING' }
 
-$repoRootResolved = (Resolve-Path $RepoRoot).Path # Normalize repo root to an absolute path.
-$backupRootResolved = if ([System.IO.Path]::IsPathRooted($BackupRoot)) { $BackupRoot } else { Join-Path $repoRootResolved $BackupRoot } # Normalize backup directory to absolute path.
-New-Item -ItemType Directory -Force -Path $backupRootResolved | Out-Null # Ensure backup output directory exists.
+$parent = [IO.Path]::GetDirectoryName($output)
+[IO.Directory]::CreateDirectory($parent) | Out-Null
+$id = [Guid]::NewGuid().ToString('N')
+$stage = Join-Path $parent ('.geox-backup-stage-' + $id)
+$work = '/tmp/geox-backup-' + $id
+$archive = $work + '/archive.dump'
+$staged = $false
+try {
+  Invoke-DockerChecked 'STAGE' @('exec', $container, 'mkdir', '-m', '0700', '--', $work) | Out-Null
+  $staged = $true
+  Invoke-DockerChecked 'DUMP' @('exec', $container, 'pg_dump', '--format=custom', "--username=$DbUser",
+    "--dbname=$DatabaseName", '--no-password', "--file=$archive") | Out-Null
+  Invoke-DockerChecked 'ARCHIVE_CHECK' @('exec', $container, 'pg_restore', '--format=custom', '--list', $archive) | Out-Null
+  $sum = Invoke-DockerChecked 'ARCHIVE_HASH' @('exec', $container, 'sha256sum', '--', $archive)
+  if ([string]$sum -cnotmatch '^([a-f0-9]{64})  /tmp/geox-backup-[a-f0-9]{32}/archive\.dump$') { throw 'BACKUP_DB_ARCHIVE_HASH_INVALID' }
+  $expected = $Matches[1]
+  Invoke-DockerChecked 'COPY' @('cp', ("${container}:$archive"), $stage) | Out-Null
+  if ((Get-Item -LiteralPath $stage -Force).Length -le 0 -or
+      (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ine $expected) {
+    throw 'BACKUP_DB_COPY_VERIFICATION_FAILED'
+  }
 
-if (-not $SkipContainerCheck) { # Run container preflight by default.
-  $containerId = (& docker ps -q -f "name=^${ContainerName}$").Trim() # Query running container id by exact name.
-  Assert (-not [string]::IsNullOrWhiteSpace($containerId)) ("postgres container not running: " + $ContainerName) # Require running postgres container.
-} # End container preflight.
+  # Same-parent atomic move, and File.Move refuses to overwrite a racing output.
+  [IO.File]::Move($stage, $output)
+} finally {
+  if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue }
+  if ($staged) {
+    try {
+      Invoke-DockerChecked 'CLEANUP' @('exec', $container, 'rm', '-rf', '--', $work) | Out-Null
+    } catch {
+      Write-Warning ('Disposable backup staging needs cleanup: ' + $work)
+    }
+  }
+}
 
-$ts = Get-Date -Format "yyyyMMdd_HHmmss" # Generate timestamp for output naming.
-$outputPath = if ([string]::IsNullOrWhiteSpace($OutputFile)) { Join-Path $backupRootResolved ("geox_db_" + $DatabaseName + "_" + $ts + ".dump") } else { if ([System.IO.Path]::IsPathRooted($OutputFile)) { $OutputFile } else { Join-Path $repoRootResolved $OutputFile } } # Resolve final dump path.
-$outputDir = Split-Path -Parent $outputPath # Read parent directory of dump file.
-if (-not [string]::IsNullOrWhiteSpace($outputDir)) { New-Item -ItemType Directory -Force -Path $outputDir | Out-Null } # Ensure parent directory exists.
-if (Test-Path $outputPath) { Remove-Item -Force $outputPath } # Remove existing output file to avoid append/corruption.
-
-$argList = @("exec", $ContainerName, "sh", "-lc", ("pg_dump -U {0} -d {1} -Fc" -f $DbUser, $DatabaseName)) # Build docker exec command for pg_dump.
-$psi = New-Object System.Diagnostics.ProcessStartInfo # Allocate process start info for binary-safe piping.
-$psi.FileName = "docker" # Execute docker CLI.
-$psi.RedirectStandardOutput = $true # Capture binary dump stream from stdout.
-$psi.RedirectStandardError = $true # Capture stderr for diagnostics.
-$psi.UseShellExecute = $false # Disable shell execute to allow redirection.
-foreach ($a in $argList) { [void]$psi.ArgumentList.Add($a) } # Append each docker argument safely.
-$proc = [System.Diagnostics.Process]::Start($psi) # Start docker process.
-Assert ($null -ne $proc) "failed to start docker pg_dump process" # Require process start success.
-$fileStream = [System.IO.File]::Open($outputPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None) # Open output file for binary write.
-try { # Guard stream copy with finally cleanup.
-  $proc.StandardOutput.BaseStream.CopyTo($fileStream) # Copy pg_dump binary stream to backup file.
-} finally { # Always close output file.
-  $fileStream.Dispose() # Close file stream.
-} # End stream copy cleanup.
-$stderr = $proc.StandardError.ReadToEnd() # Read textual stderr after stdout copy finishes.
-$proc.WaitForExit() # Wait for docker process completion.
-if ($proc.ExitCode -ne 0) { # Fail if pg_dump command returned non-zero.
-  if (Test-Path $outputPath) { Remove-Item -Force $outputPath } # Delete incomplete dump file on failure.
-  throw ("BACKUP_DB_FAILED: exit=" + $proc.ExitCode + " stderr=" + $stderr) # Throw diagnostic error.
-} # End backup failure guard.
-
-Assert (Test-Path $outputPath) "dump file not created" # Require dump file existence.
-$size = (Get-Item $outputPath).Length # Read output file size.
-Assert ($size -gt 0) "dump file is empty" # Require non-empty dump.
-
-Write-Host ("OK: db backup created " + $outputPath) # Print success marker with output path.
-Write-Host ("OK: bytes=" + $size) # Print output size for audit trail.
+Write-Host ('OK: db backup created ' + $output)
+Write-Host ('OK: bytes=' + (Get-Item -LiteralPath $output).Length)

@@ -208,7 +208,10 @@ export default function DeviceOnboardingPage(): React.ReactElement {
       setOnboardingSuccess(`设备 ${nextDeviceId} 已创建，正在跳转详情页。`);
       navigate(`/devices/${encodeURIComponent(nextDeviceId)}`);
     } catch (e: any) {
-      setOnboardingError(`创建设备失败：${e?.bodyText || e?.message || String(e)}`);
+      const detail=String(e?.bodyText||e?.message||e);
+      if(detail.includes("DEVICE_ALREADY_REGISTERED_USE_CREDENTIAL_ENDPOINT"))setOnboardingError("设备已经登记，本次没有重复生成凭据。请在设备详情中核对现有凭据及田块绑定。");
+      else if(detail.includes("DEVICE_REGISTRATION_IDENTITY_CONFLICT"))setOnboardingError("这个设备编号已用于不同的设备类型或登记资料。请核对原设备，不要重复登记。");
+      else setOnboardingError(`创建设备失败：${detail}`);
     } finally {
       setOnboardingBusy(false);
     }

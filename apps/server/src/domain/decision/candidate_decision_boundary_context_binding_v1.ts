@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { FieldProgramV1 } from "@geox/contracts";
+import {fieldProgramGoalProfileV1Schema,programPriorityKeysV1,type FieldProgramV1} from "@geox/contracts";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
@@ -15,7 +15,6 @@ export const B09Y_BOUNDARY_FACT_TYPE_V1 = "canonical_decision_boundary_envelope_
 export const B09Y_CONTEXT_FACT_TYPE_V1 = "context_snapshot_v1" as const;
 export const B09Y_RUNTIME_SOURCE_V1 = "b09y/candidate_decision_boundary_context/v1" as const;
 
-const programPrioritySchema = z.enum(["low", "medium", "high"]);
 const fieldProgramStatusSchema = z.enum([
   "DRAFT",
   "ACTIVE",
@@ -34,13 +33,9 @@ const fieldProgramPayloadSchema = z.object({
   season_id: z.string().min(1),
   crop_code: z.string(),
   variety_code: z.string().nullable().optional(),
-  goal_profile: z.object({
-    yield_priority: programPrioritySchema,
-    quality_priority: programPrioritySchema,
-    residue_priority: programPrioritySchema,
-    water_saving_priority: programPrioritySchema,
-    cost_priority: programPrioritySchema,
-  }).passthrough(),
+  // The historical boundary reader ignored extra compatibility keys; retain
+  // only canonical priority values and the new optional manager provenance.
+  goal_profile: z.preprocess(v=>v&&typeof v==="object"&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).filter(([k])=>k==="manager_intent"||programPriorityKeysV1.some(x=>x===k))):v,fieldProgramGoalProfileV1Schema),
   constraints: z.object({
     forbid_pesticide_classes: z.array(z.string()),
     forbid_fertilizer_types: z.array(z.string()),
@@ -287,13 +282,7 @@ function toFieldProgramV1(
       season_id: p.season_id,
       crop_code: p.crop_code,
       variety_code: p.variety_code ?? null,
-      goal_profile: {
-        yield_priority: p.goal_profile.yield_priority,
-        quality_priority: p.goal_profile.quality_priority,
-        residue_priority: p.goal_profile.residue_priority,
-        water_saving_priority: p.goal_profile.water_saving_priority,
-        cost_priority: p.goal_profile.cost_priority,
-      },
+      goal_profile: p.goal_profile,
       constraints: {
         forbid_pesticide_classes: p.constraints.forbid_pesticide_classes,
         forbid_fertilizer_types: p.constraints.forbid_fertilizer_types,

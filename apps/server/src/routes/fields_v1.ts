@@ -26,15 +26,53 @@
 
 import crypto from "node:crypto"; // Node crypto for deterministic hashes used in fact ids.
 import type { FastifyInstance } from "fastify"; // Fastify app instance type.
-import type { Pool } from "pg"; // Postgres pool type.
+import type { Pool, PoolClient } from "pg"; // Postgres pool type.
 
 import { requireAoActScopeV0 } from "../auth/ao_act_authz_v0.js"; // Token/scope auth helper.
+import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {simulatedConnectionActionV1,simulatedConnectionIdV1,simulatedConnectionResponseFlagsV1,simulatedConnectionDeniedV1,
+ sameSimulatedConnectionAuthorityV1,sameSimulatedConnectionGrantV1,simulatedConnectionGrantCurrentV1,readSimulatedConnectionCandidateV1,readSimulatedConnectionProposalV1,
+ type SimulatedConnectionCandidateV1,type ManagerSimulatedDeviceConnectionV1} from './manager_simulated_device_connection_v1.js';
 import type { AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js"; // Auth context type.
 import { STAGE1_REFRESH_SEMANTICS, STAGE1_RUNTIME_DIAGNOSTIC_BOUNDARY } from "../domain/sensing/stage1_sensing_contract_v1.js";
 import { ensureDeviceSkillBindings } from "../services/device_skill_bindings.js";
 import { refreshFieldReadModelsWithObservabilityV1 } from "../services/field_read_model_refresh_v1.js";
 import { ingestTelemetryV1 } from "../services/telemetry_ingest_service_v1.js";
 import { reconcileDeviceTemplateSkillBindingsV1 } from "../services/skill_binding_validation_service_v1.js";
+
+class ExistingDeviceBindingConflictV1 extends Error {}
+// Single native field/device ledger writer. Manager TEST_ONLY connection uses
+// the exact same fact/index and only the previously-unbound branch; it never
+// receives an operator token or changes any Skill binding. Call in an already
+// open transaction; independently granted manager authority is rechecked by
+// the trusted caller under the device row lock and immediately before commit.
+type NativeBindingInputV1={tenant_id:string;device_id:string;field_id:string;actor_id:string} & (
+ {mode:"NATIVE_OPERATOR";token_id:string} |
+ {mode:"TEST_ONLY_UNBOUND";approval_ref:string;credential_ref:string});
+async function writeRegisteredDeviceFieldBindingV1(c:PoolClient,input:NativeBindingInputV1,assertBeforeWrite?:()=>Promise<void>){
+ const {tenant_id,device_id,field_id,actor_id}=input;
+ const device=await c.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=$2 FOR UPDATE',[tenant_id,device_id]);
+ if(device.rows.length!==1)throw new ExistingDeviceBindingConflictV1('DEVICE_REGISTRATION_CHANGED');
+ const restricted=input.mode==="TEST_ONLY_UNBOUND";
+ if(restricted){
+  if(!assertBeforeWrite)throw new ExistingDeviceBindingConflictV1('INDEPENDENT_CONNECTION_APPROVAL_REQUIRED');
+  // A previous/foreign binding is never inferred from missing current rows.
+  const current=await c.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[tenant_id,device_id]);
+  if(current.rows.length>1||current.rows.some(r=>r.field_id!==field_id))throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_CONFLICT');
+  await assertBeforeWrite();
+  if(current.rows.length===1)return {changed:false,bound_ts_ms:Number(current.rows[0].bound_ts_ms)};
+  const history=await c.query(`SELECT fact_id FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 LIMIT 1`,[tenant_id,device_id]);
+  if(history.rows.length)throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_HISTORY_REQUIRES_REVIEW');
+ }
+ const now_ms=Date.now(),fact_id='bind_'+sha256Hex(`device_bound_to_field_v1|${tenant_id}|${device_id}|${field_id}`);
+ const record={type:"device_bound_to_field_v1",entity:{tenant_id,device_id,field_id},payload:{bound_ts_ms:now_ms,actor_id,
+  ...(input.mode==="NATIVE_OPERATOR"?{token_id:input.token_id}:{approval_ref:input.approval_ref,credential_ref:input.credential_ref,source_lane:"SIMULATED_DEV_ONLY",test_only:true,action_authority:false})}};
+ const written=await c.query(`INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1,$2::timestamptz,$3,$4) ON CONFLICT (fact_id) DO NOTHING RETURNING fact_id`,[fact_id,new Date(now_ms).toISOString(),"control",JSON.stringify(record)]);
+ if(restricted&&written.rows.length!==1)throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_HISTORY_REQUIRES_REVIEW');
+ const bound=await c.query(`INSERT INTO device_binding_index_v1 (tenant_id,device_id,field_id,bound_ts_ms) VALUES ($1,$2,$3,$4) ${restricted?'ON CONFLICT (tenant_id,device_id) DO NOTHING':'ON CONFLICT (tenant_id,device_id) DO UPDATE SET field_id=EXCLUDED.field_id,bound_ts_ms=EXCLUDED.bound_ts_ms'} RETURNING field_id`,[tenant_id,device_id,field_id,now_ms]);
+ if(restricted&&(bound.rows.length!==1||bound.rows[0].field_id!==field_id))throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_CONFLICT');
+ return {changed:true,bound_ts_ms:now_ms};
+}
 
 function isNonEmptyString(v: any): v is string { // Helper: check for non-empty strings.
   return typeof v === "string" && v.trim().length > 0; // True only when string has visible content.
@@ -1603,36 +1641,10 @@ export function registerFieldsV1Routes(app: FastifyInstance, pool: Pool) { // Ro
     ); // End query.
     if (fieldQ.rowCount === 0) return notFound(reply); // Missing field => 404.
 
-    const now_ms = Date.now(); // Server time.
-    const occurredAtIso = new Date(now_ms).toISOString(); // occurred_at.
-    const stable_id = sha256Hex(`device_bound_to_field_v1|${auth.tenant_id}|${device_id}|${field_id}`); // Deterministic binding id.
-    const fact_id = `bind_${stable_id}`; // Fact id.
-
-    const record = { // Ledger record.
-      type: "device_bound_to_field_v1", // Fact type.
-      entity: { tenant_id: auth.tenant_id, device_id, field_id }, // Entity envelope.
-      payload: { bound_ts_ms: now_ms, actor_id: auth.actor_id, token_id: auth.token_id }, // Payload.
-    }; // End record.
-
     const clientConn = await pool.connect(); // Acquire connection.
     try { // Transaction.
       await clientConn.query("BEGIN"); // Begin tx.
-
-      await clientConn.query( // Insert append-only fact.
-        `INSERT INTO facts (fact_id, occurred_at, source, record_json)
-         VALUES ($1, $2::timestamptz, $3, $4)
-         ON CONFLICT (fact_id) DO NOTHING`,
-        [fact_id, occurredAtIso, "control", JSON.stringify(record)]
-      ); // End insert.
-
-      await clientConn.query( // Upsert current device binding.
-        `INSERT INTO device_binding_index_v1 (tenant_id, device_id, field_id, bound_ts_ms)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id, device_id) DO UPDATE SET
-           field_id = EXCLUDED.field_id,
-           bound_ts_ms = EXCLUDED.bound_ts_ms`,
-        [auth.tenant_id, device_id, field_id, now_ms]
-      ); // End upsert.
+      await writeRegisteredDeviceFieldBindingV1(clientConn,{...auth,device_id,field_id,mode:"NATIVE_OPERATOR",token_id:auth.token_id});
       await reconcileDeviceTemplateSkillBindingsV1(clientConn, {
         tenant_id: auth.tenant_id,
         project_id: auth.project_id,
@@ -1651,3 +1663,97 @@ export function registerFieldsV1Routes(app: FastifyInstance, pool: Pool) { // Ro
     } // End try/finally.
   }); // End POST /api/v1/devices/:device_id/bind-field.
 } // End registerFieldsV1Routes.
+
+// Registered field/device authority boundary owns the isolated manager route
+// and its native binding transaction. The read helper cannot write bindings.
+export function registerManagerSimulatedDeviceConnectionV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config:ManagerSimulatedDeviceConnectionV1){
+ if(config.mode!=='TEST_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||config.physical_execution!==false||typeof config.resolveGrant!=='function')throw Error('ISOLATED_DEVICE_CONNECTION_COMPOSITION_REQUIRED');
+ const path='/api/v1/manager/fields/:field_id/resources/device-connections';
+ const action=simulatedConnectionActionV1,id=simulatedConnectionIdV1,common=simulatedConnectionResponseFlagsV1,
+ denied=simulatedConnectionDeniedV1,sameAuth=sameSimulatedConnectionAuthorityV1,equalGrant=sameSimulatedConnectionGrantV1,
+ grantCurrent=simulatedConnectionGrantCurrentV1,readCandidate=readSimulatedConnectionCandidateV1;
+ async function handle(req:any,reply:any,connect:boolean,batch=false){
+  reply.header('cache-control','no-store');
+  const field=req.params?.field_id,device=req.params?.device_id;
+  const ids=batch?req.body?.device_ids:undefined,proposal=batch?req.body?.proposal_sha256:undefined;
+  if(!id(field)||connect&&!batch&&!id(device)||Object.keys(req.query??{}).length||connect&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||(!batch&&Object.keys(req.body).length))||
+     batch&&(Object.keys(req.body??{}).length!==2||typeof proposal!=='string'||!/^[a-f0-9]{64}$/.test(proposal)||!Array.isArray(ids)||!ids.length||ids.length>32||!ids.every(id)||new Set(ids).size!==ids.length||JSON.stringify(ids)!==JSON.stringify([...ids].sort())))return reply.code(400).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_REQUEST_INVALID'});
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
+  if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+  let c:PoolClient|undefined,inTransaction=false;
+  try{
+   const a=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);
+   const g=structuredClone(await config.resolveGrant(a));
+   if(!grantCurrent(g,a)||connect&&(batch?(!g.device_roles||ids.some((d:string)=>!g.device_ids.includes(d))):!g.device_ids.includes(device)))throw denied();
+   const recheck=async()=>{
+    const current=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
+    const live=structuredClone(await config.resolveGrant(current));
+    if(!sameAuth(a,current)||!grantCurrent(live,current)||!equalGrant(g,live))throw denied();
+   };
+   c=await pool.connect();await c.query(connect?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');inTransaction=true;await c.query("SET LOCAL statement_timeout='5s'");
+   const fieldRow=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[a.tenant_id,a.project_id,a.group_id,field]);
+   if(fieldRow.rows.length!==1)throw denied();
+   if(connect){
+    const selected:string[]=batch?ids:[device];
+    if(batch){
+     // Lock the complete authorized candidate set in a deterministic order.
+     // Existing native writer still owns every actual fact/index mutation.
+     const locked=await c.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[]) ORDER BY device_id FOR UPDATE',[a.tenant_id,selected]);
+     if(locked.rows.length!==selected.length)throw denied();
+     if((await readSimulatedConnectionProposalV1(c,a,g,selected)).connection_proposal?.proposal_sha256!==proposal)throw denied();
+    }
+    for(const target of selected){
+     // A caller cannot bypass an unresolved explicit role assignment by
+     // changing to the older per-device URL. Role-less independent grants
+     // retain their existing native single-device behavior.
+     const grouped=!!g.device_roles;
+     const read=()=>grouped&&(!g.device_roles?.[target]||g.device_ids.filter(x=>g.device_roles?.[x]?.role===g.device_roles?.[target]?.role).length!==1)?Promise.resolve(null):readCandidate(c!,a,g,target,grouped);
+     if(!batch&&!await read())throw denied();
+     await writeRegisteredDeviceFieldBindingV1(c,{tenant_id:a.tenant_id,device_id:target,field_id:field,actor_id:a.actor_id,mode:'TEST_ONLY_UNBOUND',approval_ref:g.approval_ref,credential_ref:a.credential_ref},async()=>{
+      await recheck();if(!await read())throw denied();
+     });
+     if(!batch&&(await read())?.status!=='CONNECTED')throw denied();
+    }
+    // Fresh entire exact proposal, approval and readback before commit; any
+    // mixed-invalid member, stale role/identity or withdrawal rolls all back.
+    if(batch){
+     const final=(await readSimulatedConnectionProposalV1(c,a,g,selected)).connection_proposal;
+     if(!final||final.proposal_sha256!==proposal||final.devices.some(r=>r.status!=='CONNECTED'))throw denied();
+    }
+    await recheck();
+    await c.query('COMMIT');inTransaction=false;c.release();c=undefined;
+    await recheck();
+    return reply.send({ok:true,field_id:field,...(batch?{device_ids:selected}:{device_id:device}),status:'CONNECTED',...common});
+   }
+   if(g.device_roles){
+    // Use one exact strict role/capability snapshot and fresh readback.
+    // The legacy directory has a narrower generic flow-meter descriptor;
+    // mixing it with resource Skill descriptors invalidates the proposal.
+    const first=await readSimulatedConnectionProposalV1(c,a,g);
+    await recheck();await c.query('COMMIT');inTransaction=false;
+    const {directory_devices:devices,...grouped}=await readSimulatedConnectionProposalV1(c,a,g,undefined,true);
+    if(first.connection_proposal?.proposal_sha256!==grouped.connection_proposal?.proposal_sha256||
+       JSON.stringify(first.connection_issues)!==JSON.stringify(grouped.connection_issues)||
+       JSON.stringify(first.directory_devices.map(x=>[x.device_id,x.status,x.role,x.metrics]))!==JSON.stringify(devices.map(x=>[x.device_id,x.status,x.role,x.metrics])))throw denied();
+    await recheck();return reply.send({ok:true,field_id:field,devices,...grouped,...common});
+   }
+   const first: (SimulatedConnectionCandidateV1|null)[]=[];for(const d of g.device_ids)first.push(await readCandidate(c,a,g,d));
+   await recheck();await c.query('COMMIT');inTransaction=false;
+   // Return only a fresh current read. Re-check grant and the original
+   // credential/Skill/binding after the initial snapshot, not cached inventory.
+   const devices:SimulatedConnectionCandidateV1[]=[];
+   for(const row of first)if(row){const fresh=await readCandidate(c,a,g,row.device_id);if(fresh&&fresh.status===row.status&&fresh.template_code===row.template_code)devices.push(fresh);}
+   await recheck();
+   return reply.send({ok:true,field_id:field,devices,...common});
+  }catch(e){
+   if(c&&inTransaction)await c.query('ROLLBACK').catch(()=>{});
+   if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
+   if(e instanceof ExistingDeviceBindingConflictV1)return reply.code(409).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_CONFLICT'});
+   req.log.error({sqlstate:(e as {code?:string})?.code??null},'isolated device connection unavailable');
+   return reply.code(503).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_UNAVAILABLE'});
+  }finally{c?.release();}
+ }
+ app.get(path,(req,reply)=>handle(req,reply,false));
+ app.post(path+'/batch',(req,reply)=>handle(req,reply,true,true));
+ app.post(path+'/:device_id',(req,reply)=>handle(req,reply,true));
+}

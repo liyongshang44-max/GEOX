@@ -14,10 +14,12 @@ type Row={scene_id:string;sensing_time_utc:string;status:'SCENE_REFERENCE_AVAILA
 type OriginalRef={sha256:string;request_sha256:string;retrieved_at:string};
 type StoredRow=Row&{catalog_sha256:string;available_at:string;originals:{catalog:OriginalRef;statistics:OriginalRef;rgb:OriginalRef|null}};
 type Prior={scope:ReturnType<typeof scope>;boundary_sha256:string;boundary_version:string;receipt_sha256s:string[];rows:Row[];test_only:true};
-type State={schema:'S2_INCREMENTAL_TEST_ONLY_V1';scope:ReturnType<typeof scope>;boundary_sha256:string;boundary_version:string;algorithm:string;rows:StoredRow[];seed_receipts:string[];last_catalog:OriginalRef|null;next_due_ms:number;last_checked_at:string|null;last_status:string};
+type AttemptBudget={key:string;binding:string;max:number;authorized_at:string|null};
+type AttemptReservation=AttemptBudget&{used:number};
+type State={attempt_budgets?:AttemptReservation[];schema:'S2_INCREMENTAL_TEST_ONLY_V1';scope:ReturnType<typeof scope>;boundary_sha256:string;boundary_version:string;algorithm:string;rows:StoredRow[];seed_receipts:string[];last_catalog:OriginalRef|null;next_due_ms:number;last_checked_at:string|null;last_status:string};
 // Structural subset of S3CompatiblePrivateEvidenceObjectClientV1, scoped to a private TEST_ONLY prefix.
 type Objects={getObject(key:string,allowedStatuses:readonly number[]):Promise<{status:number;body:Buffer}>;putObject(input:{key:string;body:Buffer;content_type:string;metadata:Readonly<Record<string,string>>}):Promise<unknown>};
-type Ports={objects:Objects;assertCurrent:(b:Readonly<S2FieldBoundaryV1>)=>void|Promise<void>;assertExclusive:(scopeKey:string)=>void|Promise<void>;loadRetained:()=>Promise<Prior|null>;loadCredentials:()=>Promise<{clientId:string;clientSecret:string}>;fetch?:typeof fetch};
+type Ports={objects:Objects;assertCurrent:(b:Readonly<S2FieldBoundaryV1>)=>void|Promise<void>;assertExclusive:(scopeKey:string)=>void|Promise<void>;loadRetained:()=>Promise<Prior|null>;loadCredentials:()=>Promise<{clientId:string;clientSecret:string}>;fetch?:typeof fetch;attemptBudget?:AttemptBudget};
 // Lifetime is per service instance. Secrets are provided by its existing secure local configuration;
 // no browser credentials, secret files, token persistence, logs or automatic immediate retries.
 export function createCdseS2IncrementalV1(ports:Ports){
@@ -41,12 +43,36 @@ export function createCdseS2IncrementalV1(ports:Ports){
    if(prior)need(prior.test_only===true&&digest(prior.scope)===digest(sc)&&prior.boundary_sha256===b.boundary_sha256&&prior.boundary_version===b.updated_ts_ms&&prior.receipt_sha256s.length>0&&prior.receipt_sha256s.every(x=>hex.test(x))&&prior.rows.every(rowOk),'RETAINED_SCOPE');
    const raw=await get(stateKey,1_000_000);const state:State=raw?JSON.parse(raw.toString('utf8')):{schema:'S2_INCREMENTAL_TEST_ONLY_V1',scope:sc,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,algorithm,rows:[],seed_receipts:prior?.receipt_sha256s??[],last_catalog:null,next_due_ms:0,last_checked_at:null,last_status:'NOT_RUN'};
    need(state.schema==='S2_INCREMENTAL_TEST_ONLY_V1'&&digest(state.scope)===digest(sc)&&state.boundary_sha256===b.boundary_sha256&&state.boundary_version===b.updated_ts_ms&&state.algorithm===algorithm&&Array.isArray(state.rows)&&state.rows.length<=512&&Array.isArray(state.seed_receipts)&&state.seed_receipts.every(h=>hex.test(h)&&prior?.receipt_sha256s.includes(h))&&(state.last_catalog===null||refOk(state.last_catalog))&&Number.isSafeInteger(state.next_due_ms)&&state.next_due_ms>=0&&(state.last_checked_at===null||iso(state.last_checked_at))&&state.rows.every(r=>rowOk(r)&&hex.test(r.catalog_sha256)&&iso(r.available_at)&&refOk(r.originals?.catalog)&&r.originals.catalog.sha256===r.catalog_sha256&&refOk(r.originals.statistics)&&r.originals.statistics.sha256===r.statistics_sha256&&(r.rgb_sha256===null?r.originals.rgb===null:!!r.originals.rgb&&refOk(r.originals.rgb)&&r.originals.rgb.sha256===r.rgb_sha256)),'STATE_INVALID');
+   const budgetOk=(x:AttemptBudget)=>x&&typeof x.key==='string'&&hex.test(x.key)&&typeof x.binding==='string'&&hex.test(x.binding)&&Number.isSafeInteger(x.max)&&x.max>=1&&x.max<=4&&(x.authorized_at===null||iso(x.authorized_at)&&Date.parse(x.authorized_at)<=Date.now());
+   const entries=state.attempt_budgets;
+   need(entries===undefined||Array.isArray(entries)&&entries.length>=1&&entries.length<=64&&entries.every(x=>x&&Object.keys(x).length===5&&budgetOk(x)&&Number.isSafeInteger(x.used)&&x.used>=1&&x.used<=x.max)&&new Set(entries.map(x=>x.key)).size===entries.length,'ATTEMPT_BUDGET_STATE_INVALID');
    const seen=new Set<string>(),checked=new Set<string>();const verify=async(h:string)=>{if(!checked.has(h)){await verifyRaw(h);checked.add(h);}};if(state.last_catalog)await verify(state.last_catalog.sha256);for(const r of state.rows){need(!seen.has(id(r.scene_id)),'STATE_DUPLICATE');seen.add(id(r.scene_id));await verify(r.catalog_sha256);await verify(r.statistics_sha256);if(r.rgb_sha256)await verify(r.rgb_sha256);}
    for(const r of prior?.rows??[])seen.add(id(r.scene_id));
    const lastValid=()=>{const r=[...(prior?.rows??[]),...state.rows].filter(r=>r.status==='SCENE_REFERENCE_AVAILABLE').sort((a,b)=>b.sensing_time_utc.localeCompare(a.sensing_time_utc))[0];return r?{scene_id:r.scene_id,sensing_time_utc:r.sensing_time_utc,ndvi:r.ndvi,valid_coverage:r.valid_coverage,statistics_sha256:r.statistics_sha256,rgb_sha256:r.rgb_sha256}:null;};
    const result=(status:string,processed:number)=>({status,processed,last_status:state.last_status,next_due_ms:state.next_due_ms,last_checked_at:state.last_checked_at,last_valid:lastValid(),test_only:true,action_authority:false});
    const save=()=>{const bytes=Buffer.from(JSON.stringify(state));need(bytes.length<=1_000_000,'STATE_CAPACITY');return put(stateKey,bytes,'application/json');};
    if(Date.now()<state.next_due_ms){await guard();return result('NOT_DUE',0);}
+   // Reserve a due provider attempt under the existing exclusive scope and
+   // verified state write BEFORE loading credentials. A failed or interrupted
+   // attempt remains spent. NOT_DUE never writes or spends.
+   const budget=ports.attemptBudget;
+   if(budget){
+    need(Object.keys(budget).length===4&&budgetOk(budget),'ATTEMPT_BUDGET_INVALID');
+    const found=entries?.find(x=>x.key===budget.key);
+    if(found){
+     need(found.binding===budget.binding&&found.max===budget.max&&found.authorized_at===budget.authorized_at,'ATTEMPT_BUDGET_BINDING_CHANGED');
+     need(found.used<found.max,'ATTEMPT_BUDGET_EXHAUSTED');
+     found.used++;
+    }else{
+     // A legacy grant cannot be proved unspent against a pre-existing state.
+     // Only an explicitly new authorization following prior recorded activity
+     // may initialise an entry on such a state. Never infer a missing counter.
+     need(!raw||budget.authorized_at!==null&&(state.last_checked_at===null||Date.parse(state.last_checked_at)<Date.parse(budget.authorized_at)),'ATTEMPT_BUDGET_PRIOR_USE_UNKNOWN');
+     need((entries?.length??0)<64,'ATTEMPT_BUDGET_CAPACITY');
+     state.attempt_budgets=[...(entries??[]),{...budget,used:1}];
+    }
+    await save();await guard();
+   }else need(entries===undefined,'ATTEMPT_BUDGET_REQUIRED');
    state.seed_receipts=[...new Set([...state.seed_receipts,...(prior?.receipt_sha256s??[])])];
    let retryAt=0,processed=0;
    const transport:typeof fetch=async(input,init)=>{await guard();const response=await (ports.fetch??fetch)(input,init);if(response.status===401)token=null;if(response.status===429){const h=response.headers.get('retry-after');const ms=h&&/^\d+$/.test(h)?Number(h)*1000:h?Date.parse(h)-Date.now():0;retryAt=Date.now()+Math.max(60_000,Number.isFinite(ms)?ms:0);}await guard();return response;};

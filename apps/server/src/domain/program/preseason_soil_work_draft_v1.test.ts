@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {preparePreseasonSoilWorkDraftV1} from "./preseason_soil_work_draft_v1.js";
+import {preparePreseasonSoilWorkDraftV1,prepareSourceBoundMeasureV1} from "./preseason_soil_work_draft_v1.js";
 
 const fixture=()=>({
   scope:{tenant_id:"t1",project_id:"p1",group_id:"g1",field_id:"f1",actor_id:"m1"},
@@ -80,4 +80,23 @@ test("select exact reference candidate without injecting testing scope or author
   assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,basis:b,intent:{...intent,reference_candidate:ref}}),/WORK_REFERENCE_CANDIDATE_MISMATCH/);
  }
  assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,basis:b,intent:{...intent,reference_candidate:{...sel,requested_tests:["fake"]}}}),/WORK_INTENT_INVALID/);
+});
+
+test("verified sowing does not suppress an unqualified irrigation planning draft",()=>{
+ const i=fixture(),p=i.currentProgram as Parameters<typeof prepareSourceBoundMeasureV1>[0];
+ const scoped={...i.scope};
+ const b={...i.basis,basis:{...i.basis.basis,
+  manager_production_evidence:{result:{program_fact_id:p.fact_id,program_id:p.payload.program_id,season_id:p.payload.season_id,
+   scope:scoped,scientific_qualification:"NOT_ESTABLISHED",action_authority:false,historical_records:[],input_sha256:"exact-input"}},
+  manager_production_science:{selection:[{role:"fixture"}],result:{program_fact_id:p.fact_id,production_evidence_sha256:"exact-input",
+   candidates:[{measure:{kind:"SOWING"},action_authority:false}],action_authority:false}}
+ }} as unknown as Parameters<typeof prepareSourceBoundMeasureV1>[1];
+ const t=prepareSourceBoundMeasureV1(p,b,"IRRIGATION",undefined,true);
+ assert.equal(t.measure.kind,"IRRIGATION");
+ assert.equal(t.measure.kind==="IRRIGATION"&&t.measure.gross_depth_mm,null);
+ assert.equal(t.binding.action_authority,false);
+ assert.equal(t.binding.science_candidate_id,undefined);
+ assert.throws(()=>prepareSourceBoundMeasureV1(p,b,"SOWING",undefined,true),/WORK_PLANNING_ONLY_INVALID/);
+ assert.throws(()=>prepareSourceBoundMeasureV1(p,b,"IRRIGATION","arbitrary",true),/WORK_SCIENCE_CANDIDATE_MISMATCH/);
+ assert.throws(()=>prepareSourceBoundMeasureV1(p,b,"IRRIGATION"),/WORK_NO_APPLICABLE_SCIENCE_CANDIDATE/);
 });

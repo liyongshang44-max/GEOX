@@ -1,3 +1,4 @@
+import {isDeviceTemplatePackageSkillIdV1} from '../domain/device_templates/registered_device_template_v1.js';
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 
@@ -47,6 +48,7 @@ export function registerSkillRuntimeV1Routes(app: FastifyInstance, pool: Pool): 
     if (!skill_id || !version) {
       return reply.code(400).send({ ok: false, error: "INVALID_BODY", message: "skill_id and version are required" });
     }
+    if(isDeviceTemplatePackageSkillIdV1(skill_id))return reply.code(403).send({ok:false,error:"DESCRIPTOR_ONLY_SKILL"});
     const category = String(body.category ?? "").trim().toUpperCase();
     const approvalId = String(body?.input?.approval_id ?? "").trim();
     if (category === "DEVICE" || skill_id === "mock_valve_control_skill_v1") {

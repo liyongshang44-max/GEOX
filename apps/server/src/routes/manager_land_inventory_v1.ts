@@ -1,9 +1,10 @@
 // Explicit manager-pilot read only. Never enumerate all fields by tenant.
 import type {FastifyInstance} from 'fastify';
+import type {ManagerAdditionalFieldRegistrationV1} from './manager_field_commands_v1.js';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
 
-export function registerManagerLandInventoryV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,workspaceName?:string){
+export function registerManagerLandInventoryV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,workspaceName?:string,additionalRegistration?:ManagerAdditionalFieldRegistrationV1){
  app.get('/api/v1/manager/fields',async(req,reply)=>{
   reply.header('cache-control','no-store');
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
@@ -16,6 +17,12 @@ export function registerManagerLandInventoryV1(app:FastifyInstance,pool:Pool,aut
    const inventory=await authority.listAuthorizedFields(token);
    authority.assertInventoryCurrent(inventory);
    if(!inventory.fields.length)return reply.send({ok:true,fields:[],...(workspaceName===undefined?{}:{workspace_name:workspaceName})});
+   let nextRegistration;
+   if(additionalRegistration)try{
+    const a=await authority.authorize(token,null,'CREATE_FIELD');
+    const fid=a.create_target_field_id;
+    if(fid&&additionalRegistration.isAdditional(fid)&&additionalRegistration.isCurrent(a))nextRegistration=a;
+   }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    const bindings=inventory.fields.map(({tenant_id,project_id,group_id,field_id})=>({tenant_id,project_id,group_id,field_id}));
    c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
    await c.query("SET LOCAL statement_timeout='15s'");
@@ -32,7 +39,13 @@ export function registerManagerLandInventoryV1(app:FastifyInstance,pool:Pool,aut
     return {field_id:row.field_id,name:row.name,area_ha:area,field_updated_ts_ms:version};
    });
    authority.assertInventoryCurrent(inventory);await c.query('COMMIT');authority.assertInventoryCurrent(inventory);
-   return reply.send({ok:true,fields,...(workspaceName===undefined?{}:{workspace_name:workspaceName})});
+   let registration={};
+   if(nextRegistration&&nextRegistration.create_target_field_id&&additionalRegistration?.isCurrent(nextRegistration)&&
+      !fields.some(f=>f.field_id===nextRegistration.create_target_field_id)){
+    try{authority.assertCurrent(nextRegistration,null,'CREATE_FIELD');registration={additional_registration_field_id:nextRegistration.create_target_field_id};}
+    catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+   }
+   return reply.send({ok:true,fields,...registration,...(workspaceName===undefined?{}:{workspace_name:workspaceName})});
   }catch(e){
    if(c)await c.query('ROLLBACK').catch(()=>{});
    if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});

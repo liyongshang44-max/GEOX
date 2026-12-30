@@ -26,6 +26,11 @@ import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
 import {registerOperatorDispatchActionRoutes} from '../src/routes/v1/operator_dispatch_actions.js';
 import {prepareIrrigationExecutionTestOnlyV1,type IrrigationExecutionPreparationV1} from '../src/domain/controlplane/irrigation_action_mapping_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
+import {runFopNativeAutonomousDispatchFixtureV1} from './fop_p16_autonomous_native_dispatch_v1.fixture.mjs';
+import {createIsolatedAutonomousKeycloakServiceIdentityV1} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
+import {createManagerAutonomousServiceAuthorityV1,type AutonomousNativeDelegationV1} from '../src/auth/manager_autonomous_service_authority_v1.js';
+import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.js';
+import {bindNativeSimulatedOperatingProgramV1,recordNativeSimulatedOperatingV1,type NativeSimulatedOperatingPermitV1} from '../src/domain/program/manager_native_simulated_operating_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
 assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
 assert.equal(process.env.GITHUB_HEAD_REF,'acceptance/fop01b-native-b1-private');
@@ -38,14 +43,20 @@ const cfg=JSON.parse(await readFile(process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG!,'
 const real=await prepareRealManagerIdentity(cfg);
 const field=real.field,scope={tenant_id:'p6_native_t',project_id:'p6_native_p',group_id:'p6_native_g',field_id:field};
 const actor='fdw_'+real.subject,mapping='fdw-local-mapping-v1';
-let allowCreate=false,readAllowed=true,businessActive=true,businessExpiry=Date.now()+600000;
+const b6=process.env.FOP_B6_SIMULATED_OPERATING_TEST_ONLY==='1';
+const b7=process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1';
+const b8=process.env.FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY==='1';
+const b12=process.env.FOP_B12_NATIVE_MULTI_OPERATION_TEST_ONLY==='1';if(b12)assert(b8);
+if(b8){assert.equal(b7,true);assert.ok(process.env.FOP_B8_RECEIPT);}
+if(b7){assert.equal(b6,true);assert.ok(process.env.FOP_B7_RECEIPT);assert.ok(process.env.FDW_SERVICE_SOURCE);}
+let allowCreate=false,readAllowed=true,businessActive=true,businessExpiry=Date.now()+600000,programWriteAllowed=b6;
 const config:ManagerPilotCompositionV1={identity:real.identity,issuer:real.issuer,canonicalTenantRef:real.tenant,async resolveLandGrant({assertion,field_id,action}){
  if(assertion.subject!==real.subject||assertion.mapping_version!==mapping)return null;
- if(action==='CREATE_FIELD'?!allowCreate:field_id!==field||action!=='READ_FIELD_GEOMETRY'||!readAllowed)return null;
+ if(action==='CREATE_FIELD'?!allowCreate:field_id!==field||!readAllowed||!(action==='READ_FIELD_GEOMETRY'||b6&&(action==='READ_FIELD_PROGRAM'||programWriteAllowed&&['WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON'].includes(action))))return null;
  const now=Date.now();return {status:'ACTIVE',issuer:real.issuer,subject:real.subject,canonical_tenant_ref:real.tenant,membership_ref:real.membership,mapping_version:mapping,source_ref:{...real.tenant,id:'private-b1-current-land-grant'},actor_id:actor,tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 const authority=registerManagerPilotModuleV1(app,runtime,config);
-const imp=(p:string)=>import(pathToFileURL(resolve(process.env.FDW_B1_SOURCE!,p)).href);
+const imp=(p:string)=>import(pathToFileURL(resolve(b7?process.env.FDW_SERVICE_SOURCE!:process.env.FDW_B1_SOURCE!,p)).href);
 const {createManagerBusinessTestOnly}=await imp('src/manager-business-test-only.mjs');
 const {registerManagerBusinessHttpTestOnly}=await imp('src/manager-business-http-test-only.mjs');
 const bs={...scope,crop_cycle_id:'research-2027',canonical_tenant_ref:real.tenant};
@@ -69,6 +80,7 @@ const b3Execution=process.env.FOP_B3_EXECUTOR_TEST_ONLY==='1';
 if(b3Execution){assert.equal(b3Outbox,true);assert.ok(process.env.FOP_B3_EXECUTION_RECEIPT);}
 const b4=process.env.FOP_B4_AS_EXECUTED_TEST_ONLY==='1';
 const b5=process.env.FOP_B5_NATIVE_READ_TEST_ONLY==='1';
+if(b6){assert.equal(b5,true);assert.equal(b4,true);assert.ok(process.env.FOP_B6_RECEIPT);}
 const b3Failure=process.env.FOP_B3_FAILURE_CASE_TEST_ONLY==='1';
 if(b3Failure){assert.equal(b3Execution,true);assert.equal(b4,false);assert.equal(b5,false);assert.ok(process.env.FOP_B3_FAILURE_RECEIPT);}
 if(b5){assert.equal(b4,true);assert.ok(process.env.FOP_B5_RECEIPT);registerFopManagerNativeReadTestOnlyV0(app,runtime,authority,async(credential,s,id)=>{
@@ -115,11 +127,11 @@ const downstream=async()=>{
  const rels=(await admin.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename ~ '(task|dispatch|receipt|as_executed|acceptance|outcome|roi|field_memory|operation_plan_transition)' ORDER BY tablename")).rows;
  const out:Record<string,string>={};for(const {tablename} of rels){assert.match(tablename,/^[a-z0-9_]+$/);out[tablename]=(await admin.query('SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text,\'[]\')) AS h FROM public.'+tablename+' t')).rows[0].h;}return out;
 };
-async function caseWithDecision(id:string,decision:string){
+async function caseWithDecision(id:string,decision:string,depth=12){
  const path=root+'/'+id;
  let c=await actual('POST',root,{id,field_id:field,crop_cycle_id:bs.crop_cycle_id,task_id:'P16-04',title:'B1 isolated business dose',proposal:'manual TEST_ONLY proposal',observations:[]});
- c=await actual('POST',path+'/workflow',{expected_version:c.version,workflow_data:{business_constraints:'TEST_ONLY manual business proposal; no device',unknown_conditions:'field observation and scientific qualification unknown',quantity:'12',unit:'mm',irrigation_method:'drip',zone:field,water_constraint:'TEST_ONLY',equipment_source:'no device',cost:'unknown',quantity_source_kind:'MANUAL',quantity_source:'manual test declaration',calculator_identity:'not applicable',method_version:'not applicable',input_sources:'none',calculated_at:'',evidence_refs:[]},case_refs:[],field_record_refs:[]});
- c=await actual('POST',path+'/alternatives',{expected_version:c.version,title:'B1 selected dose',proposal:'test-only manual 12 mm',benefits:'test declaration',risks:'no field qualification',option_kind:'DOSE_OPTION',reason:'manual business test',quantity:'12',unit:'mm',irrigation_method:'drip',cost:'unknown',basis_refs:[]});
+ c=await actual('POST',path+'/workflow',{expected_version:c.version,workflow_data:{business_constraints:'TEST_ONLY manual business proposal; no device',unknown_conditions:'field observation and scientific qualification unknown',quantity:String(depth),unit:'mm',irrigation_method:'drip',zone:field,water_constraint:'TEST_ONLY',equipment_source:'no device',cost:'unknown',quantity_source_kind:'MANUAL',quantity_source:'manual test declaration',calculator_identity:'not applicable',method_version:'not applicable',input_sources:'none',calculated_at:'',evidence_refs:[]},case_refs:[],field_record_refs:[]});
+ c=await actual('POST',path+'/alternatives',{expected_version:c.version,title:'B1 selected dose',proposal:'test-only manual '+depth+' mm',benefits:'test declaration',risks:'no field qualification',option_kind:'DOSE_OPTION',reason:'manual business test',quantity:String(depth),unit:'mm',irrigation_method:'drip',cost:'unknown',basis_refs:[]});
  const option=c.alternatives.at(-1);
  c=await actual('POST',path+'/review',{expected_version:c.version});assert.equal(c.review.status,'SUCCEEDED');
  c=await actual('POST',path+'/decision',{expected_version:c.version,decision,reason:'isolated business decision',selected_alternative_id:option.id});
@@ -128,9 +140,40 @@ async function caseWithDecision(id:string,decision:string){
 try{
  await real.start(app);allowCreate=true;
  await actual('POST',base,{field_id:field,name:'Private B1 reference field',area_ha:3.565839});allowCreate=false;
+ // B6 opt-in is part of the same private CI only. At initial setup the
+ // ordinary authenticated manager creates one original Test-only Program
+ // on the exact existing field, with the FDW crop cycle as the season.
+ let b6Program:any=null,b6Permit:NativeSimulatedOperatingPermitV1|null=null,b6Binding:string|null=null;
  const approved=await caseWithDecision('b1-approved','APPROVE'),deferred=await caseWithDecision('b1-deferred','DEFER'),mutable=await caseWithDecision('b1-mutable','APPROVE');
  business.close();business=createManagerBusinessTestOnly(options);
  const stored=await actual('GET',root+'/b1-approved');assert.deepEqual(stored.exact_ref,approved.exact_ref);assert.equal(stored.status,'APPROVED');
+ const extraApproved=b12?[await caseWithDecision('b12-second-approved','APPROVE',8),await caseWithDecision('b12-cap-rejected','APPROVE',1)]:[];
+ if(b6){
+  // The E2E01 gateway intentionally denies R2 Program routes. Keep that
+  // frozen grammar. The initial authorized setup calls the same existing
+  // native domain transaction directly, using the real manager proof already
+  // resolved by the original authenticated FDW Case GET. No additional route.
+  assert(managerCredential);
+  const write=await authority.authorize(managerCredential,field,'WRITE_FIELD_PROGRAM');
+  const season=await authority.authorize(managerCredential,field,'CREATE_PLANNED_SEASON');
+  assert.equal(write.actor_id,season.actor_id);assert.equal(write.credential_ref,season.credential_ref);assert.equal(write.tenant_id,season.tenant_id);
+  const checkWrite=()=>authority.assertCurrent(write,field,'WRITE_FIELD_PROGRAM');
+  const checkSeason=()=>authority.assertCurrent(season,field,'CREATE_PLANNED_SEASON');
+  const period={start_date:new Date(Date.now()-86400000).toISOString().slice(0,10),end_date:new Date(Date.now()+60*86400000).toISOString().slice(0,10)};
+  const c=await runtime.connect();
+  try{
+   await c.query('BEGIN');checkWrite();checkSeason();
+   b6Program=await createManagerProgramV1(c,write,{request_id:'b6-native-original-program',season_id:bs.crop_cycle_id,crop_code:'CORN',name:'TEST_ONLY B6 original season program',create_planned_season:true,planned_season_period:period,
+    goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'high',cost_priority:'high'},
+    // Only B8 has an explicit synthetic grain-maize production objective.
+    // The native FAO56 reference requires the declared product type AND
+    // covered area; the original B1–B7 business-only setup remains unknown.
+    targets:b8?{yield_kg_per_ha:1000,seasonal_irrigation_mm:null,planned_area_ha:0.001,yield_target_basis:{product_type:'GRAIN_MAIZE',moisture_pct:null,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}}:{yield_kg_per_ha:null,seasonal_irrigation_mm:null,planned_area_ha:null},
+    constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:20,manual_approval_required_for:[],allow_night_irrigation:false},budget:null},checkWrite,undefined,checkSeason,season.grant_source_ref);
+   checkWrite();checkSeason();await c.query('COMMIT');
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+  assert.equal(b6Program.payload.season_id,bs.crop_cycle_id);assert.equal(b6Program.payload.field_id,field);programWriteAllowed=false;
+ }
  const before=await snapshot(),down=await downstream();
  assert.equal((await admin.query("SELECT to_regclass('public.operation_plan_index_v1') IS NOT NULL AS present")).rows[0].present,true);
  // Newly approved test window only; retain the full 600-second interval.
@@ -178,7 +221,41 @@ try{
  assert.deepEqual(await downstream(),down,'B1_DOWNSTREAM_TABLES_CHANGED');
  const receipt={status:'PASS_FOP_01B_B1_NATIVE_CASE_APPROVAL_CREATED_PLAN_TEST_ONLY',case_ref:stored.exact_ref,request_fact_id:req.fact_id,request_id:req.request_id,decision_fact_id:d.decision_fact_id,decision_id:d.decision_id,operation_plan_id:plan.operation_plan_id,operation_plan_fact_id:plan.operation_plan_fact_id,actual_fact_types:added.map(x=>x.record_json.type),index_status:index[0].status,fdw_authorized_reads:authorizedReads,denial_cases:['missing credential','scope','foreign','hash','DEFER','expired window','extra source field','FDW revoked','land revoked','grant expired','self approval','changed window','invalid decision fact','H38 rejection','stale modified persisted Case'],idempotent:true,downstream_tables_unchanged:Object.keys(down),production:false,action_authority:false};
  console.log(JSON.stringify(receipt));if(process.env.FOP_B1_RECEIPT)await writeFile(process.env.FOP_B1_RECEIPT,JSON.stringify(receipt,null,2)+'\n');
- if(b2){
+ if(b6){
+  assert(b6Program&&managerCredential);
+  b6Permit={purpose:'BIND_AND_READ_NATIVE_SIMULATED_OPERATING_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,scope:{...scope,season_id:bs.crop_cycle_id,program_id:b6Program.payload.program_id,program_fact_id:b6Program.fact_id},owner_actor_id:actor,approval_ref:'TEST_ONLY-b6-native-program-binding',valid_until_ms:businessExpiry,case_ref:stored.exact_ref,operation_plan_id:plan.operation_plan_id,operation_plan_fact_id:plan.operation_plan_fact_id,comparison:{evidence_class:'TEST_ONLY',source_ref:'FOP_B6_DECLARED_SCENARIO_PRICE_V1',pre_fraction:0.23,post_fraction:0.27,depth_top_cm:0,depth_bottom_cm:30,water_rate_eur_m3:2}};
+  const b6Grant=await authority.authorize(managerCredential,field,'READ_FIELD_PROGRAM');
+  const b6Ports={readCurrentPermit:()=>businessActive&&readAllowed?structuredClone(b6Permit):null,assertCurrentAuthority:()=>authority.assertCurrent(b6Grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id}:any)=>({source:'fdw.p16.actual-manager-read.test-only.v0',source_method:'FDW_P16_GET',scope:s,case:await business.invoke({credential:managerCredential!,field_id:field,method:'get',args:[id]})})};
+  const link=await bindNativeSimulatedOperatingProgramV1(runtime,b6Grant,b6Permit,b6Ports);b6Binding=link.binding_fact_id;assert.equal(link.idempotent_replay,false);
+  assert.equal((await bindNativeSimulatedOperatingProgramV1(runtime,b6Grant,b6Permit,b6Ports)).idempotent_replay,true);
+  await assert.rejects(bindNativeSimulatedOperatingProgramV1(runtime,b6Grant,{...b6Permit,scope:{...b6Permit.scope,program_fact_id:'wrong-version'}},b6Ports),/PERMIT_DENIED/);
+ }
+ if(b8){
+  // B8 is a separate private sandbox run, not a substitute for B1–B7
+  // positive and negative suite. Initial manager goal and one-time plan
+  // approval already exist; the host owns subsequent native operations.
+  assert(b6Permit&&b6Binding&&b6Program&&managerCredential);
+  const extraOperations=[];
+  if(b12){
+   // Initial owner authorizes a finite TEST_ONLY envelope of three exact
+   // native plans. Further source-triggered selection requires no manager.
+   // Third plan individually valid but exceeds cumulative 20 mm daily cap.
+   for(const [i,caseRecord] of extraApproved.entries()){
+    const extraWindow={start_ts:window.start_ts+(i===0?60000:100000),end_ts:window.end_ts};
+    const requestInput={field_id:field,case_ref:caseRecord.exact_ref,time_window:extraWindow};
+    const rq=await yes('/isolated/b1/request',requestInput,requester.token);
+    const decision=await yes('/isolated/b1/decide',{...requestInput,request_id:rq.request_id,decision:'APPROVED',reason:'initial isolated operation envelope'},approver.token);
+    const extraPlan=await yes('/isolated/b1/plan',{...requestInput,request_id:rq.request_id,decision_fact_id:decision.decision_fact_id},operator.token);
+    assert(managerCredential);
+    const extraPermit:NativeSimulatedOperatingPermitV1={...b6Permit,approval_ref:'TEST_ONLY-b12-native-envelope-'+i,case_ref:caseRecord.exact_ref,operation_plan_id:extraPlan.operation_plan_id,operation_plan_fact_id:extraPlan.operation_plan_fact_id};
+    const grant=await authority.authorize(managerCredential,field,'READ_FIELD_PROGRAM');
+    const ports={readCurrentPermit:()=>businessActive&&readAllowed?structuredClone(extraPermit):null,assertCurrentAuthority:()=>authority.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id}:any)=>({source:'fdw.p16.actual-manager-read.test-only.v0',source_method:'FDW_P16_GET',scope:s,case:await business.invoke({credential:managerCredential!,field_id:field,method:'get',args:[id]})})};
+    const bound=await bindNativeSimulatedOperatingProgramV1(runtime,grant,extraPermit,ports);
+    extraOperations.push({plan:extraPlan,permit:extraPermit,window:extraWindow,stored:caseRecord,bindingId:bound.binding_fact_id});
+   }
+  }
+  await runFopNativeAutonomousDispatchFixtureV1({cfg,real,scope,field,actor,mapping,admin,runtime,program:b6Program,permit:b6Permit,plan,window,virtualConfiguration,stored,options,bindingId:b6Binding,extraOperations,createManagerBusinessTestOnly,replaceBusiness:(next:any)=>{business.close();business=next;},clearManagerCredential:()=>{managerCredential=null;},yes,tokens:{transitioner,taskWriter,dispatcher,outboxWriter,executor,asExecutedWriter,acceptanceWriter}});
+ }else if(b2){
   // Continue from the actual B1 case/plan in the same running app and database.
   // No synthetic plan, approval or task rows; all writes below use native HTTP.
   const identity=(await runtime.query("SELECT current_database() AS db,current_user AS principal,pg_catalog.has_schema_privilege(current_user,'public','CREATE') AS can_create")).rows[0];
@@ -408,7 +485,8 @@ try{
       // Wait for the NEW native approved window, not an altered historical plan.
       const delay=Math.max(0,window.start_ts-Date.now());
       assert.ok(delay<=30000,'FOP_B3_APPROVED_WINDOW_WAIT_BOUND');
-      if(delay)await new Promise(r=>setTimeout(r,delay));
+      const deadline=performance.now()+delay+2000;
+      while(Date.now()<window.start_ts&&performance.now()<deadline)await new Promise(r=>setTimeout(r,Math.max(1,window.start_ts-Date.now())));
       assert.ok(Date.now()>=window.start_ts&&Date.now()+60000<=window.end_ts);
       const preExecution=await snapshot();
       const execPath=resolve('apps/executor/dist/run_dispatch_once.js');
@@ -605,6 +683,58 @@ try{
         assert.deepEqual(await snapshot(),before);assert.deepEqual(await downstream(),downBefore);assert.deepEqual(await readIndex(),beforeIndexB4);
         const receiptB5={status:'PASS_FOP_01B_B5_NATIVE_MANAGER_OUTCOME_READ_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,receipt_fact_id:nr.fact_id,as_executed_id:ae.as_executed_id,acceptance_fact_id:acceptance.fact_id,manager_http:200,case_link:v.case_link.status,source_lane:v.execution.source_lane,actual_cost:v.cost.total_actual_cost,outcome:v.outcome.status,causal_effect:v.outcome.agronomic_causal_effect,actual_metered_volume_l:v.execution.simulation.actual_metered_volume_l,read_only:true,production:false,physical_execution:false,negative_checks:['anonymous','land grant revoked','business grant revoked'],browser_verified:true,controlled_comparison:comparison};
         console.log(JSON.stringify(receiptB5));await writeFile(process.env.FOP_B5_RECEIPT!,JSON.stringify(receiptB5,null,2)+'\n');
+        if(b6){
+         assert(b6Permit&&b6Binding&&managerCredential);
+         const b6Grant=await authority.authorize(managerCredential,field,'READ_FIELD_PROGRAM');
+         const b6Ports={readCurrentPermit:()=>businessActive&&readAllowed?structuredClone(b6Permit):null,assertCurrentAuthority:()=>authority.assertCurrent(b6Grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id}:any)=>({source:'fdw.p16.actual-manager-read.test-only.v0',source_method:'FDW_P16_GET',scope:s,case:await business.invoke({credential:managerCredential!,field_id:field,method:'get',args:[id]})})};
+         const actualCount=async()=>Number((await admin.query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n);
+         const actualBefore=await actualCount(),indexBefore=await readIndex();
+         const op=await recordNativeSimulatedOperatingV1(runtime,b6Grant,b6Permit,b6Ports);assert.equal(op.idempotent_replay,false);
+         const replay=await recordNativeSimulatedOperatingV1(runtime,b6Grant,b6Permit,b6Ports);assert.equal(replay.idempotent_replay,true);assert.deepEqual(replay.item,op.item);assert.equal(replay.fact_id,op.fact_id);
+         assert.equal(op.item.scope.program_fact_id,b6Program.fact_id);assert.equal(op.item.scope.season_id,bs.crop_cycle_id);assert.equal(op.item.binding_fact_id,b6Binding);
+         assert.equal(op.item.receipt_fact_id,nr.fact_id);assert.equal(op.item.as_executed_record_id,ae.as_executed_id);assert.equal(op.item.acceptance_fact_id,acceptance.fact_id);
+         assert.equal(op.item.simulated_consumption.quantity,0.12);assert.equal(op.item.simulated_water_cost.estimated_amount_minor,24);assert.equal(op.item.simulated_water_cost.actual_cost,null);
+         assert.equal(op.item.simulated_consumption.actual_quantity,null);assert.equal(op.item.actual_operating_fact_written,false);
+         businessActive=false;try{await assert.rejects(recordNativeSimulatedOperatingV1(runtime,b6Grant,b6Permit,b6Ports),/PERMIT_DENIED/);}finally{businessActive=true;}
+         assert.equal(await actualCount(),actualBefore);assert.deepEqual(await readIndex(),indexBefore);
+         const result={status:'PASS_FOP_B6_NATIVE_SIMULATED_OPERATING_SAME_PROGRAM_TEST_ONLY',binding_fact_id:b6Binding,operating_fact_id:op.fact_id,program_fact_id:b6Program.fact_id,season_id:bs.crop_cycle_id,receipt_fact_id:nr.fact_id,simulated_cost_minor:24,simulated_water_m3:0.12,actual_cost:null,actual_operating_fact_written:false,physical_execution:false,production:false,idempotent:true};
+         console.log(JSON.stringify(result));await writeFile(process.env.FOP_B6_RECEIPT!,JSON.stringify(result,null,2)+'\n');
+         if(b7){
+          // The original manager session is explicitly ended. A separate real
+          // isolated Keycloak service account may only read the same bound case.
+          const membershipRef={issuer:real.issuer,id:'TEST_ONLY-autonomous-service-membership',version:'1'};
+          const validUntil=Math.min(b6Permit.valid_until_ms,Date.now()+180000);
+          const serviceDelegation:AutonomousNativeDelegationV1={purpose:'AUTONOMOUS_REFERENCE_READ_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,scope:{...b6Permit.scope},owner_actor_id:actor,service_subject:cfg.autonomous.subject,service_issuer:real.issuer,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,approval_ref:'TEST_ONLY-b7-service-case-read',grant_source_ref:{issuer:'urn:geox:private-test-owner',id:'b7-exact-case-read',version:'1'},valid_until_ms:validUntil,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
+          let serviceActive=true;
+          const directory={status:'ACTIVE',issuer:real.issuer,subject:cfg.autonomous.subject,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,valid_until:new Date(validUntil).toISOString()};
+          assert.notEqual(cfg.autonomous.subject,real.subject);
+          const serviceIdentity=createIsolatedAutonomousKeycloakServiceIdentityV1({client:cfg.autonomous,ca:await readFile(cfg.ca),canonicalTenantRef:real.tenant,membershipRef,mappingVersion:mapping,readDirectory:()=>serviceActive?directory:null});
+          try{
+           const serviceAuthority=createManagerAutonomousServiceAuthorityV1({delegation:serviceDelegation,identity:serviceIdentity.identity as any,readCurrentDelegation:()=>serviceActive?structuredClone(serviceDelegation):null});
+           const serviceOptions={...options,serviceRead:{identity:serviceIdentity.identity,authority:serviceAuthority,resolveBusinessGrant:({assertion,land,caseId}:any)=>serviceActive&&caseId===stored.exact_ref.id?{...bs,status:'ACTIVE',test_only:true,production_hold:true,principal_kind:'SERVICE_ACCOUNT',issuer:assertion.issuer,subject:assertion.subject,actor_id:land.actor_id,mapping_version:assertion.mapping_version,operations:['READ'],case_ref:stored.exact_ref,valid_from:new Date(validUntil-180000).toISOString(),valid_until:new Date(validUntil).toISOString()}:null}};
+           business.close();business=createManagerBusinessTestOnly(serviceOptions);
+           const oldManager=managerCredential;await real.logoutForAutonomousTest();managerCredential=null;
+           const token=await serviceIdentity.getCredential();assert.ok(token,'ACTUAL_KEYCLOAK_SERVICE_CREDENTIAL_REQUIRED');
+           const caseRead=await business.invokeServiceRead({credential:token,field_id:field,case_id:stored.exact_ref.id});
+           assert.deepEqual(caseRead.exact_ref,stored.exact_ref);
+           await assert.rejects(business.invokeServiceRead({credential:oldManager,field_id:field,case_id:stored.exact_ref.id}));
+           await assert.rejects(business.invokeServiceRead({credential:token,field_id:'wrong-field',case_id:stored.exact_ref.id}));
+           await assert.rejects(business.invokeServiceRead({credential:token,field_id:field,case_id:'wrong-case'}));
+           await assert.rejects(serviceAuthority.authorize(token,field,'WRITE_FIELD_PROGRAM'));
+           const grant=await serviceAuthority.authorize(token,field,'READ_FIELD_PROGRAM');
+           const servicePorts={readCurrentPermit:()=>serviceActive?structuredClone(b6Permit):null,assertCurrentAuthority:()=>serviceAuthority.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id}:any)=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:serviceDelegation.service_subject,delegation_ref:serviceDelegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})};
+           const serviceReplay=await recordNativeSimulatedOperatingV1(runtime,grant,b6Permit,servicePorts);
+           assert.equal(serviceReplay.idempotent_replay,true);assert.equal(serviceReplay.fact_id,op.fact_id);assert.deepEqual(serviceReplay.item,op.item);
+           serviceActive=false;assert.equal(await serviceIdentity.getCredential(),null);
+           await assert.rejects(business.invokeServiceRead({credential:token,field_id:field,case_id:stored.exact_ref.id}));
+           await assert.rejects(recordNativeSimulatedOperatingV1(runtime,grant,b6Permit,servicePorts),{message:'AUTONOMOUS_NATIVE_DELEGATION_DENIED',status:403});
+           assert.equal(await actualCount(),actualBefore);assert.deepEqual(await readIndex(),indexBefore);
+           const b7Receipt={status:'PASS_FOP_B7_ACTUAL_SERVICE_ACCOUNT_CASE_AND_OPERATING_READ_TEST_ONLY',case_ref:stored.exact_ref,program_fact_id:b6Program.fact_id,operating_fact_id:op.fact_id,receipt_fact_id:nr.fact_id,real_keycloak_client_credentials:true,human_session_logged_out:true,owner_delegation_revoked_denied:true,old_manager_credential_denied:true,wrong_field_and_case_denied:true,new_operating_fact_written:false,actual_cost:null,physical_execution:false,production:false};
+           console.log(JSON.stringify(b7Receipt));await writeFile(process.env.FOP_B7_RECEIPT!,JSON.stringify(b7Receipt,null,2)+'\n');
+          }finally{serviceIdentity.close();}
+         }
+
+        }
        }
       }
       }

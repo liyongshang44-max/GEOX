@@ -22,6 +22,7 @@ export type FieldMemoryContextV1 = {
 };
 
 function asNum(value: unknown): number | null {
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -39,23 +40,43 @@ export async function loadFieldMemoryContextForRecommendation(
   input: LoadFieldMemoryContextInput,
 ): Promise<FieldMemoryContextV1> {
   const limit = Math.max(10, Math.min(200, Math.floor(input.lookback_limit ?? 50)));
-  const projectId = String(input.project_id ?? "").trim() || null;
-  const groupId = String(input.group_id ?? "").trim() || null;
+  // The caller's existing authorization binds all four scope keys. Never
+  // broaden an incomplete key to an unscoped project/group query.
+  const exactKey = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.trim() === v;
+  const projectId = input.project_id;
+  const groupId = input.group_id;
+  if (![input.tenant_id, projectId, groupId, input.field_id].every(exactKey)) {
+    return {weak_response_count: 0, execution_deviation_count: 0, low_reliability_count: 0, skill_failure_count: 0, memory_refs: [], reasons: []};
+  }
   const seasonId = String(input.season_id ?? "").trim() || null;
 
+  // Match the existing field_memory_service formal promotion trust contract.
+  // This is recommendation consumption, not the diagnostic/history read API.
+  // Filter before ORDER/LIMIT and refs/counts so recent technical or model
+  // rows cannot suppress older accepted same-field history. A NULL season is
+  // retained because the original formal producer can have no season ID.
+  // Legacy acceptance_id alone cannot establish a formal acceptance.
   const rows = (await pool.query(
     `SELECT memory_id, memory_type, metric_key, before_value, after_value, delta_value, confidence, summary_text, occurred_at, season_id
        FROM field_memory_v1
       WHERE tenant_id = $1
         AND field_id = $2
-        AND ($3::text IS NULL OR project_id = $3)
-        AND ($4::text IS NULL OR group_id = $4)
+        AND project_id = $3
+        AND group_id = $4
+        AND memory_lane = 'FORMAL_FIELD_MEMORY'
+        AND trust_level = 'FORMAL_ACCEPTED'
+        AND NULLIF(btrim(formal_acceptance_id), '') IS NOT NULL
+        AND upper(btrim(source_lane)) IN ('FORMAL_OPERATION', 'FORMAL_ACCEPTANCE')
+        AND customer_visible_memory IS TRUE
+        AND learning_eligible IS TRUE
+        AND NULLIF(btrim(learning_excluded_reason), '') IS NULL
+        AND weather_interference_detected IS NOT TRUE
       ORDER BY
         CASE
           WHEN $5::text IS NOT NULL AND season_id = $5 THEN 0
           ELSE 1
         END ASC,
-        occurred_at DESC
+        occurred_at DESC, memory_id ASC
       LIMIT $6`,
     [
       input.tenant_id,

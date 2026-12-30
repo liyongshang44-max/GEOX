@@ -1,0 +1,120 @@
+// Shared product composition for the existing normal local customer executable.
+// Only infrastructure adapters differ; both use the original manager module,
+// native Program routes, service lifecycle, journal and workbench.
+import {isDeepStrictEqual} from 'node:util';
+import {createManagerReferenceOnlyProductTrialCompositionV1} from '../../../apps/server/src/modules/product/manager_reference_only_product_trial_composition_v1.ts';
+import {validGenericModeledHarvestPolicyV1,genericHarvestPolicyIdentityV1,validGenericModeledIrrigationPolicyV1,validGenericModelCombinationPolicyV1,validProductGenericSowingWorkLimitsV1,validGenericCapabilitySetPolicyV1,genericCapabilitySetIdentityV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
+import {issuer,customerWorkspaceProfile,customerWorkspaceLiveRoute,customerWorkspaceCreateBodyAllowed,customerLocalDeviceDisplay} from './contract.mjs';
+export function localCustomerRouteDenialV1({method,path,customer,readPolicy,trial,additionalAllowed}){
+ if(method!=='GET'&&path.endsWith('/autonomous-trial')&&!trial)return 'ISOLATED_PRODUCT_TRIAL_NOT_ADMITTED';
+ return customerWorkspaceLiveRoute(method,path,customer,readPolicy)||additionalAllowed?.(method,path)?null:'E2E01_ROUTE_OR_SCOPE_DENIED';
+}
+export function localCustomerCreateAllowedV1(body,customer){return customerWorkspaceCreateBodyAllowed(body,customer);}
+// The common customer host assembles a reference lifecycle from a trusted
+// environment's independent owner/service grant and current read ports. A
+// normal deployment with no such separately verified runtime exposes
+// readiness only; it cannot mint the test service identity or journal.
+const capabilityScope=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'];
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
+const genericKinds=x=>Array.isArray(x)&&x.length===1&&x[0]==='IRRIGATION';
+export const genericHarvestFields=['generic_harvest_approval_ref','generic_harvest_observation_approval_ref','generic_harvest_world_ref','generic_harvest_max_operations','generic_harvest_max_total_kg','generic_harvest_cost_semantics','harvest_observation_limit','harvest_crop_code'];
+export const hasGenericHarvestPolicy=x=>genericHarvestFields.some(k=>Object.hasOwn(x??{},k));
+export const genericIrrigationFields=['generic_model_approval_ref','generic_model_allowed_kinds','generic_model_max_cost','generic_model_currency'];
+export const hasGenericSowingPolicy=x=>Object.hasOwn(x??{},'generic_sowing_approval_ref');
+export const springBandPolicyFields=['generic_capability_set_approval_ref','generic_capability_kinds','generic_spring_band_n_approval_ref'];
+export const jointSideBandPolicyFields=['generic_joint_side_band_p_approval_ref'];
+export const genericCombinationFields=['generic_model_combination_approval_ref','generic_model_combination_resource_policy'];
+const legacyFields=['reference_only','continuous_reference','manual_work_request_approval_ref','scenario_calendar','multi_cycle_approval_ref','preseason_work_approval_ref','season_work_approval_ref','n_top_work_approval_ref','work_limits'];
+export const validLocalGenericHarvestPolicyV1=(g,owner)=>!!g&&validGenericModeledHarvestPolicyV1(g)&&genericHarvestFields.every(k=>Object.hasOwn(g,k))&&
+ [g.generic_harvest_approval_ref,g.generic_harvest_observation_approval_ref,g.generic_harvest_world_ref].every(v=>v!==owner&&id(v))&&
+ Number.isSafeInteger(g.harvest_observation_limit)&&g.harvest_observation_limit>=g.generic_harvest_max_operations&&g.harvest_observation_limit<=16&&id(g.harvest_crop_code)&&g.max_model_water_m3===0&&g.max_model_operations===0&&
+ [...genericIrrigationFields,...legacyFields,'generic_sowing_approval_ref',...springBandPolicyFields,...jointSideBandPolicyFields,...genericCombinationFields].every(k=>g[k]===undefined);
+export function localSowingCapabilityMaxRuntimeV1(g){return g?.generic_model_approval_ref&&(!g.generic_harvest_approval_ref||g.generic_model_combination_approval_ref)?24*3600000:3600000;}
+export const hasLocalGenericSowingCombinationV1=g=>!!g?.generic_sowing_approval_ref&&!!(g.generic_model_approval_ref||g.generic_harvest_approval_ref);
+export function localSowingPolicyKeysV1(g){
+ return ['generic_sowing_approval_ref','work_limits','max_model_water_m3','max_model_operations',...(g?.generic_capability_set_approval_ref!==undefined?['generic_capability_set_approval_ref','generic_capability_kinds']:[]),...(g?.generic_spring_band_n_approval_ref!==undefined?['generic_spring_band_n_approval_ref']:[]),...(g?.generic_joint_side_band_p_approval_ref!==undefined?jointSideBandPolicyFields:[]),...(g?.generic_model_approval_ref!==undefined?genericIrrigationFields:[]),...(g?.generic_harvest_approval_ref!==undefined?genericHarvestFields:[]),...(g?.generic_model_combination_approval_ref!==undefined?genericCombinationFields:[])];
+}
+export function validLocalGenericSowingPolicyV1(g,owner){
+ if(!g||!id(g.generic_sowing_approval_ref)||g.generic_sowing_approval_ref===owner||!validGenericCapabilitySetPolicyV1(g)||!validGenericModeledIrrigationPolicyV1(g)||!validGenericModeledHarvestPolicyV1(g)||!validGenericModelCombinationPolicyV1(g)||!validProductGenericSowingWorkLimitsV1(g.work_limits,g.generic_spring_band_n_approval_ref!==undefined,g.generic_joint_side_band_p_approval_ref!==undefined)||legacyFields.filter(k=>k!=='work_limits').some(k=>g[k]!==undefined))return false;
+ const water=g.generic_model_approval_ref!==undefined,harvest=g.generic_harvest_approval_ref!==undefined,band=g.generic_spring_band_n_approval_ref!==undefined,joint=g.generic_joint_side_band_p_approval_ref!==undefined,set=g.generic_capability_set_approval_ref!==undefined;
+ // The set is authority only, never a phase order or an agronomic prerequisite.
+ // Actual current science must establish whether prior N work is needed.
+ if((!set&&(band||joint||water||harvest))||set&&g.generic_capability_kinds?.length!==1+Number(band)+Number(joint)+Number(water)+Number(harvest))return false;
+ if(water?(!Number.isFinite(g.max_model_water_m3)||g.max_model_water_m3<=0||g.max_model_water_m3>10000||!Number.isSafeInteger(g.max_model_operations)||g.max_model_operations<1||g.max_model_operations>32):g.max_model_water_m3!==0||g.max_model_operations!==0)return false;
+ if(harvest?(!genericHarvestFields.every(k=>Object.hasOwn(g,k))||!Number.isSafeInteger(g.harvest_observation_limit)||g.harvest_observation_limit<g.generic_harvest_max_operations||g.harvest_observation_limit>16||!id(g.harvest_crop_code)):genericHarvestFields.some(k=>g[k]!==undefined))return false;
+ const permits=[g.generic_sowing_approval_ref,g.generic_capability_set_approval_ref,g.generic_spring_band_n_approval_ref,g.generic_joint_side_band_p_approval_ref,g.generic_model_approval_ref,g.generic_harvest_approval_ref,g.generic_harvest_observation_approval_ref,g.generic_harvest_world_ref,g.generic_model_combination_approval_ref].filter(x=>x!==undefined);
+ return permits.every(x=>id(x)&&x!==owner)&&new Set(permits).size===permits.length;
+}
+export const sowingPolicyCopy=g=>Object.fromEntries(localSowingPolicyKeysV1(g).filter(k=>k!=='max_model_water_m3'&&k!=='max_model_operations').map(k=>[k,structuredClone(g[k])]));
+const harvestPolicyCopy=g=>Object.fromEntries(genericHarvestFields.map(k=>[k,g[k]]));
+
+// Only this composition issues a callback that ends in the exact runtime's
+// independently current full grant read. Never infer this proof from a
+// caller-supplied callback, and never retain a resolved grant across calls.
+const exactComposedModelCurrent=new WeakMap();
+export function currentLocalComposedModelGrantV1(runtime,current,readGrant){
+ return current()&&(exactComposedModelCurrent.get(current)===runtime||!!readGrant());
+}
+const nonExecutionFlags={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};
+export function composeLocalCustomerAutonomousTrialV1({customer,pool,readPolicy,autonomousProductTrial,referenceRuntime,genericModelRuntime}){
+ if(!referenceRuntime&&!genericModelRuntime)return autonomousProductTrial;
+ const model=!!genericModelRuntime,runtime=genericModelRuntime??referenceRuntime;
+ if(!customer||autonomousProductTrial||referenceRuntime&&genericModelRuntime||runtime.mode!=='TEST_ONLY'||runtime.isolated_database!==true||
+    runtime.external_sources_disabled!==true||runtime.production_hold!==true||runtime.physical_execution!==false||
+    typeof readPolicy!=='function'||typeof runtime.readGrant!=='function'||
+    (model?typeof runtime.prepareModel!=='function'||runtime.continuous_reference!==undefined:referenceRuntime.continuous_reference!==true||typeof referenceRuntime.prepareReader!=='function'))
+  throw Error('AUTONOMOUS_CONTINUOUS_REFERENCE_TRUSTED_ISOLATED_PROVIDER_REQUIRED');
+ // Independent trusted capability permission complements current manager land
+ // and read rights. Neither WRITE_FIELD_PROGRAM nor a SIMULATED Skill is
+ // itself a work grant; the separate owner/cap must be present and current.
+ const readGrant=()=>{try{
+  const p=readPolicy(),fresh=customerWorkspaceProfile(p,customer.subject),g=runtime.readGrant();
+  const scope={...fresh.scope,field_id:fresh.field_id},required=['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY',...(model?['READ_FIELD_RESOURCES']:[]),...(!model&&g?.manual_work_request_approval_ref?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[])];
+  if(p.status!=='ACTIVE'||Date.parse(p.expires_at)<=Date.now()||!required.every(a=>p.field_grants.includes(a))||fresh.field_id!==customer.field_id||
+   !Object.keys(customer.scope).every(k=>fresh.scope[k]===customer.scope[k])||!g||g.actor_id!=='fdw_'+customer.subject||
+   !Object.keys(scope).every(k=>g.scope?.[k]===scope[k])||g.valid_until_ms>Date.parse(p.expires_at))return null;
+  return g;
+ }catch{return null;}};
+ if(!model)return createManagerReferenceOnlyProductTrialCompositionV1({pool,...nonExecutionFlags,continuous_reference:true,
+  readGrant(){const g=readGrant();return g?.continuous_reference===true?g:null;},prepareReader:referenceRuntime.prepareReader,onError:referenceRuntime.onError});
+ // Selection here is by independently authorized capability/kind only; the
+ // provider consumes the actual Program and its current source/Skill facts.
+ // No crop, phase, source ID, modeled stage, interval schedule or quantity
+ // is selected from the manager command or the product runtime policy.
+ const resolve=(scope,actor_id)=>{
+  const g=readGrant(),now=Date.now();
+  if(!g||g.mode!=='TEST_ONLY'||g.status!=='ACTIVE'||g.production_hold!==true||g.physical_execution!==false||g.action_authority!==false||
+   !capabilityScope.every(k=>id(scope?.[k]))||!capabilityScope.slice(0,4).every(k=>scope[k]===g.scope[k])||g.actor_id!==actor_id||!id(g.owner_ref)||
+   !Number.isSafeInteger(g.valid_until_ms)||g.valid_until_ms<=now||!Number.isSafeInteger(g.max_runtime_ms)||g.max_runtime_ms<3000||
+   !Number.isSafeInteger(g.interval_ms)||g.interval_ms<Math.max(5000,Math.ceil(g.max_runtime_ms/3000))||g.interval_ms>60000)return null;
+  const harvest=hasGenericHarvestPolicy(g),sowing=hasGenericSowingPolicy(g);
+  if(sowing?!validLocalGenericSowingPolicyV1(g,g.owner_ref)||g.max_runtime_ms>localSowingCapabilityMaxRuntimeV1(g):harvest?!validLocalGenericHarvestPolicyV1(g,g.owner_ref)||g.max_runtime_ms>3600000:
+    [...legacyFields,...genericHarvestFields,...springBandPolicyFields,...jointSideBandPolicyFields].some(k=>g[k]!==undefined)||!id(g.generic_model_approval_ref)||g.generic_model_approval_ref===g.owner_ref||
+    !genericKinds(g.generic_model_allowed_kinds)||!Number.isFinite(g.generic_model_max_cost)||g.generic_model_max_cost<0||g.generic_model_max_cost>1e12||!['EUR','CNY'].includes(g.generic_model_currency)||
+    !Number.isFinite(g.max_model_water_m3)||g.max_model_water_m3<=0||!Number.isSafeInteger(g.max_model_operations)||g.max_model_operations<1||g.max_model_operations>32||g.max_runtime_ms>24*3600000)return null;
+  return {scope:{...scope},actor_id,owner_ref:g.owner_ref,...(sowing?sowingPolicyCopy(g):harvest?harvestPolicyCopy(g):{generic_model_approval_ref:g.generic_model_approval_ref,generic_model_allowed_kinds:['IRRIGATION'],generic_model_max_cost:g.generic_model_max_cost,generic_model_currency:g.generic_model_currency}),
+   valid_until_ms:g.valid_until_ms,max_runtime_ms:g.max_runtime_ms,interval_ms:g.interval_ms,max_model_water_m3:g.max_model_water_m3,max_model_operations:g.max_model_operations,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};
+ };
+ return {...nonExecutionFlags,source_lane:'SIMULATED_DEV_ONLY',resolve,
+  async prepare(consent,live){
+   const harvest=hasGenericHarvestPolicy(consent),sowing=hasGenericSowingPolicy(consent);
+   const current=()=>{if(!live())return false;const g=resolve(consent.scope,consent.actor_id);return !!g&&g.owner_ref===consent.owner_ref&&harvest===hasGenericHarvestPolicy(g)&&sowing===hasGenericSowingPolicy(g)&&
+    (sowing?validLocalGenericSowingPolicyV1(consent,consent.owner_ref)&&isDeepStrictEqual(sowingPolicyCopy(g),sowingPolicyCopy(consent))&&[g.generic_sowing_approval_ref,g.generic_capability_set_approval_ref,g.generic_spring_band_n_approval_ref,g.generic_joint_side_band_p_approval_ref,g.generic_model_approval_ref,g.generic_harvest_approval_ref,g.generic_harvest_observation_approval_ref,g.generic_harvest_world_ref,g.generic_model_combination_approval_ref].every(x=>x!==consent.approval_ref):harvest?validLocalGenericHarvestPolicyV1(consent,consent.owner_ref)&&[consent.generic_harvest_approval_ref,consent.generic_harvest_observation_approval_ref,consent.generic_harvest_world_ref].every(x=>x!==consent.approval_ref)&&JSON.stringify(genericHarvestPolicyIdentityV1(g))===JSON.stringify(genericHarvestPolicyIdentityV1(consent))&&g.harvest_observation_limit===consent.harvest_observation_limit&&g.harvest_crop_code===consent.harvest_crop_code:
+     g.generic_model_approval_ref===consent.generic_model_approval_ref&&g.generic_model_approval_ref!==consent.approval_ref&&genericKinds(consent.generic_model_allowed_kinds)&&g.generic_model_max_cost===consent.generic_model_max_cost&&g.generic_model_currency===consent.generic_model_currency)&&
+    g.max_model_water_m3===consent.max_model_water_m3&&g.max_model_operations===consent.max_model_operations&&g.interval_ms===consent.interval_ms&&g.valid_until_ms>=consent.valid_until_ms&&
+    g.max_runtime_ms>=consent.valid_until_ms-consent.created_at_ms&&Date.now()<consent.valid_until_ms;};
+   exactComposedModelCurrent.set(current,runtime);
+   if(!current()||consent.test_only!==true||consent.production_hold!==true||consent.physical_execution!==false||legacyFields.some(k=>(!sowing||k!=='work_limits')&&consent[k]!==undefined))
+    throw Error('AUTONOMOUS_GENERIC_MODEL_CONSENT_DENIED');
+   const p=await runtime.prepareModel(consent,current);
+   if(!current()||harvest!==!!p.harvestModel||sowing&&(!p.reader?.planning||!p.fieldWork||!!consent.generic_spring_band_n_approval_ref!==!!p.reader.planning.readModeledSpringBandNQualification||!!consent.generic_joint_side_band_p_approval_ref!==!!p.reader.planning.readCurrentCoupledSowingRelease||p.reader.draftAuthority||p.reader.manualRequest||p.currentSeasonScience||p.scenarioScience||p.harvestObservation||p.refreshRawScience)||harvest&&(!p.reader?.planning||p.reader.draftAuthority||!sowing&&p.fieldWork||p.harvestObservation||p.refreshRawScience)){await p.close();throw Error('AUTONOMOUS_GENERIC_MODEL_REVOKED_OR_ADAPTER_MISMATCH');}
+   return p;
+  }};
+}
+export function registerManagerLocalCustomerHostV1(app,pool,{customer,readPolicy,subject,identity,grants,autonomousProductTrial,productPorts={}}){
+ if(!customer||Object.hasOwn(productPorts,"r2AutonomousProductTrial")||autonomousProductTrial&&(autonomousProductTrial.mode!=='TEST_ONLY'||autonomousProductTrial.isolated_database!==true||autonomousProductTrial.external_sources_disabled!==true||autonomousProductTrial.production_hold!==true))throw Error('AUTONOMOUS_PRODUCT_TRIAL_TRUSTED_ISOLATED_COMPOSITION_REQUIRED');
+ return registerManagerPilotModuleV1(app,pool,{...productPorts,identity,issuer,canonicalTenantRef:customer.tenantRef,...grants,customerWorkspaceName:customer.farm_name,
+  localDeviceDisplay:a=>customerLocalDeviceDisplay(readPolicy(),subject,a),r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
+  ...(autonomousProductTrial?{r2AutonomousProductTrial:autonomousProductTrial}:{})});
+}

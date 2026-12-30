@@ -1,8 +1,11 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
-import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
+import {legacyProductionAdapterV1,resolveManagerProductionScienceAdapterV1} from "./manager_reviewed_production_adapters_v1.js";
+import {MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1,MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1} from "../agronomy/manitoba-grain-maize-nutrient-profile-v1.mjs";
+import {MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1} from "../agronomy/manitoba-grain-maize-sowing-source-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
+import {isIssuedReviewedPhosphorusPdfLabelV1,reviewedPhosphorusPdfLabelRole} from "./manager_reviewed_phosphorus_pdf_label_reader_v1.js";
 import {isIssuedReviewedSowingProjectionV1,reviewedSowingProjectionRole} from "./manager_reviewed_sowing_reader_v1.js";
 import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
@@ -10,7 +13,7 @@ import type {ProgramFactV1} from "../program/manager_field_program_v1.js";
 import {ProgramHoldV1} from "../program/manager_field_program_v1.js";
 type RecordValue=Record<string,any>;
 export type ScienceSourceSelectionV1=ReadonlyArray<{role:string;ref:string;sha256:string}>;
-type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;conditions?:RecordValue[];reviewed_reference?:RecordValue};nitrogen?:{site?:RecordValue|null;history?:RecordValue|null;soil?:RecordValue|null;credits?:RecordValue|null;stage?:RecordValue|null;fertilizer?:RecordValue|null};phosphorus_potassium?:{site?:RecordValue|null;soil?:RecordValue|null;inputs?:RecordValue|null;grain_analysis?:RecordValue|null;p_fertilizer?:RecordValue|null};irrigation?:{scope?:RecordValue;context?:RecordValue|null}|null;regional_soil_context?:RecordValue};
+type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;conditions?:RecordValue[];reviewed_reference?:RecordValue;population_reference?:RecordValue};nitrogen?:{site?:RecordValue|null;history?:RecordValue|null;soil?:RecordValue|null;credits?:RecordValue|null;stage?:RecordValue|null;fertilizer?:RecordValue|null};phosphorus_potassium?:{site?:RecordValue|null;soil?:RecordValue|null;inputs?:RecordValue|null;grain_analysis?:RecordValue|null;p_fertilizer?:RecordValue|null};irrigation?:{scope?:RecordValue;context?:RecordValue|null}|null;regional_soil_context?:RecordValue};
 // Only the existing trusted server composition can resolve original inputs.
 // The reader MUST independently authorize each exact source, verify its
 // semantics/content hash and return a current rights check; never browser data.
@@ -57,21 +60,59 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
        !Number.isFinite(x.depth_top_cm)||!Number.isFinite(x.depth_bottom_cm)))fail();
  }else if(pin)fail();
  for(const k of ["site","seed_quality"] as const)selected(refs,"sowing."+k,i.sowing?.[k]);
+ const mbManifest=refs.filter(r=>r.role==="independent.manitoba_sowing_source_manifest");
+ if(i.sowing?.site?.region==="CA-MB"){
+  if(mbManifest.length!==1||mbManifest[0].ref!=="sha256:"+MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1||!sameHash(mbManifest[0].sha256,MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1)||i.sowing.site.source_manifest_sha256!==MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1)fail();
+ }else if(mbManifest.length)fail();
+
  const reviewed=i.sowing?.reviewed_reference;
  if(reviewed!==undefined){
-  const privateProof=refs.filter(r=>["independent.source_bundle",reviewedSowingProjectionRole].includes(r.role)&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
+  const proofRole=refs.some(r=>r.role===reviewedSowingProjectionRole)?reviewedSowingProjectionRole:"independent.source_bundle";
+  const privateProof=refs.filter(r=>r.role===proofRole&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
   if(!reviewed||privateProof.length!==1||privateProof[0].role===reviewedSowingProjectionRole&&!isIssuedReviewedSowingProjectionV1(reviewed,privateProof[0].sha256))fail();
   selected(refs,"sowing.reviewed_reference",reviewed);
  }else if(refs.some(r=>r.role==="sowing.reviewed_reference"||r.role===reviewedSowingProjectionRole))fail();
+ const population=i.sowing?.population_reference;
+ if(population!==undefined){
+  const proof=refs.filter(r=>r.role==='independent.source_bundle'&&r.ref==='sha256:'+String(r.sha256).replace(/^sha256:/,''));
+  if(proof.length!==1||p.payload.crop_code!=='SOYBEAN'||p.payload.crop_skill_snapshot?.production_science_adapter!=='SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1'||reviewed!==undefined)fail();
+  selected(refs,'sowing.population_reference',population);
+ }else if(refs.some(r=>r.role==='sowing.population_reference'))fail();
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
+ const mbNutrient=refs.filter(r=>r.role==="independent.manitoba_nutrient_source_manifest");
+ const mbNutrientSites=[i.nitrogen?.site,i.phosphorus_potassium?.site].filter(s=>s?.region==="CA-MB");
+ if(mbNutrientSites.length){
+  if(mbNutrient.length!==1||mbNutrient[0].ref!=="sha256:"+MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1||!sameHash(mbNutrient[0].sha256,MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1)||mbNutrientSites.some(s=>s?.source_manifest_sha256!==MANITOBA_GRAIN_NUTRIENT_PROFILE_SHA256_V1))fail();
+ }else if(mbNutrient.length)fail();
+ const mbMicro=refs.filter(r=>r.role==="independent.manitoba_micronutrient_diagnostic_profile");
+ const microSite=i.phosphorus_potassium?.site;
+ if(microSite?.region==="CA-MB"&&microSite?.micronutrient_review_version!==undefined){
+  if(microSite.micronutrient_review_version!=="MANITOBA_LIMITED_PRE_SOWING_PRECONDITIONS_V1"||microSite.micronutrient_profile_sha256!==MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1||mbMicro.length!==1||mbMicro[0].ref!=="sha256:"+MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1||!sameHash(mbMicro[0].sha256,MANITOBA_GRAIN_MICRONUTRIENT_DIAGNOSTIC_PROFILE_SHA256_V1))fail();
+ }else if(mbMicro.length)fail();
+
+
  for(const k of ["site","soil","inputs","grain_analysis","p_fertilizer"] as const)selected(refs,"phosphorus_potassium."+k,i.phosphorus_potassium?.[k]);
+ const pdfLabelPins=refs.filter(x=>x.role===reviewedPhosphorusPdfLabelRole);
+ if(pdfLabelPins.length===1){const pin=pdfLabelPins[0],label=i.phosphorus_potassium?.p_fertilizer;if(!label||pin.ref!=='sha256:'+pin.sha256||!isIssuedReviewedPhosphorusPdfLabelV1(label,pin.sha256))fail();}else if(pdfLabelPins.length>1)fail();
  const c=i.irrigation?.context;
  if(!c)return;
  if(!scopeKeys.every(k=>i.irrigation?.scope?.[k]===c.scope?.[k]))fail();
  const m=trace?.mcft;
  if(!m||!scopeKeys.every(k=>c.scope?.[k]===m.scope?.[k])||c.state_ref?.ref!==m.state_record?.object_ref||!sameHash(c.state_ref?.hash,m.state_record?.object_hash)||c.forecast_ref?.ref!==m.forecast_record?.object_ref||!sameHash(c.forecast_ref?.hash,m.forecast_record?.object_hash))fail();
  for(const k of ["state_ref","forecast_ref","hydraulic_support_ref"])selected(refs,"irrigation."+k,c[k],"object");
+ const method=c.method_comparison;
+ if(method!==undefined){
+  const {content_sha256,...payload}=method??{};
+  if(!method||!sameHash(content_sha256,digest(payload)))fail();
+  selected(refs,"irrigation.method_comparison",method);
+ }else if(refs.some(r=>r.role==="irrigation.method_comparison"))fail();
+ const single=c.single_facility_refill_support;
+ if(single!==undefined){
+  const {content_sha256,...payload}=single??{};
+  if(!single||!sameHash(content_sha256,digest(payload)))fail();
+  selected(refs,"irrigation.single_facility_refill_support",single);
+ }else if(refs.some(r=>r.role==="irrigation.single_facility_refill_support"))fail();
  if(Array.isArray(c.daily_points))for(const [idx,day] of c.daily_points.entries())for(const k of ["stage_ref","kc_ref","et0_ref","depletion_ref"])selected(refs,"irrigation.daily."+idx+"."+k,day?.[k],"object");
 }
 
@@ -115,13 +156,14 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
 // Combine only independently read, missing roles from a confirmed report.
 // The manager declaration cannot overwrite an independent source, qualify a
 // sample, or promote a regional map estimate to laboratory evidence.
-export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}):ProductionScienceReaderV1|undefined{
- if(!soil?.read.load||!soil.read.assertCurrent)return reader;
+export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},cropScienceEnabled?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<boolean>):ProductionScienceReaderV1|undefined{
+ if(!soil?.read.load||!soil.read.assertCurrent)return reader&&cropScienceEnabled?async(a,p,e,t,mode,selection)=>mode==="REPLAY"||await cropScienceEnabled(a,p)?reader(a,p,e,t,mode,selection):null:reader;
  const load=soil.read.load,assertCurrent=soil.read.assertCurrent,reportSelection=soil.selection;
  const lanes=["nitrogen","phosphorus_potassium"] as const;
  const isSoilRole=(role:string)=>lanes.some(k=>role===k+".soil");
  const sameRef=(a:{ref:string;sha256:string},b:{ref:string;sha256:string})=>a.ref===b.ref&&sameHash(a.sha256,b.sha256);
  return async(a,p,evidence,trace,mode,selection)=>{
+  if(mode!=="REPLAY"&&cropScienceEnabled&&!await cropScienceEnabled(a,p))return null;
   const pin=mode==="REPLAY"?selection?.find(r=>r.role===reportRole):undefined;
   if(mode==="REPLAY"&&!pin)return await reader?.(a,p,evidence,trace,mode,selection)??null;
   let supplied:Awaited<ReturnType<ProductionScienceReaderV1>>=null;
@@ -166,17 +208,24 @@ export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1
  };
 }
 
-export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void){
+export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void,onCurrentNitrogenInputs?:(inputs:Inputs['nitrogen'])=>void,onCurrentWorkInputs?:(inputs:Pick<Inputs,'nitrogen'|'sowing'|'phosphorus_potassium'>)=>void){
  // Never replace an old missing-source snapshot with a new source on replay.
  // A publication pin belongs to Basis, not to the external field-data reader.
  const publicationRole="adr.cbgv.table36";
+ const selectedMethod=p.payload.crop_skill_snapshot?.production_science_adapter;
+ const adapter=selectedMethod==null?legacyProductionAdapterV1:resolveManagerProductionScienceAdapterV1(p.payload.crop_code,selectedMethod);
+ // A missing compiled implementation must never fall through to another
+ // crop's science or request its sources. Historical replay fails closed.
+ if(!adapter&&mode==="REPLAY")fail();
+ const effectiveAdapter=adapter??legacyProductionAdapterV1;
+
  const replaySelection=mode==="REPLAY"?retained?.selection?.filter(x=>x.role!==publicationRole):undefined;
- const resolved=mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,replaySelection)??null;
+ const resolved=!adapter||mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,replaySelection)??null;
  if(retained?.selection&&!resolved)fail();
  if(resolved?.selection.some(r=>r.role===publicationRole))fail();
  const pkSite=resolved?.inputs?.phosphorus_potassium?.site;
  const replayLegacy=mode==="REPLAY"&&!retained?.selection?.some(x=>x.role===publicationRole);
- const tablePin=replayLegacy?null:resolveManagerTable36Pin(pkSite,p.payload.crop_code,(evidence as RecordValue)?.product_type);
+ const tablePin=replayLegacy?null:effectiveAdapter.publicationPin?.(pkSite,p.payload.crop_code,(evidence as RecordValue)?.product_type)??null;
  if(!replayLegacy&&pkSite?.source_catalog_version==="GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V2"&&
     pkSite.reference_applicability==="NL_MAIZE_PK_METHOD_CONFIRMED"&&!tablePin)fail();
  const selection=resolved?validateSelection(tablePin?[...resolved.selection,tablePin]:resolved.selection):null;
@@ -201,11 +250,17 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  // parameter or a substitute for measured root-zone support.
  const {regional_soil_context:regionalSoilContext,...agronomyInputs}=inputs;
  const exactAgronomyInputs={...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}};
- let result=computeManagerProductionScienceReferenceV1(p,e,exactAgronomyInputs,tablePin);
+ let result=effectiveAdapter.compute(p,e,exactAgronomyInputs,tablePin);
+ // New specialist methods consume the same exact source validation and
+ // candidate contract. No scientific or action authority can be injected.
+ if((!adapter||!resolved)&&result.candidates.length)fail();
+ if(result.program_fact_id!==p.fact_id||result.season_id!==p.payload.season_id||result.production_evidence_sha256!==e.input_sha256||result.test_only!==true||result.action_authority!==false||result.production_eligible!==false||result.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(result.candidates)||result.candidates.some((candidate:any)=>!candidate||candidate.action_authority!==false||typeof candidate.candidate_id!=="string"||typeof candidate.source!=="string"||!Object.prototype.hasOwnProperty.call(result.results,candidate.source)||candidate.source_result_sha256!==digest((result.results as Record<string,unknown>)[candidate.source]))||new Set(result.candidates.map((candidate:any)=>candidate.candidate_id)).size!==result.candidates.length)fail();
+ const {result_sha256:adapterResultHash,...adapterResultBody}=result;
+ if(adapterResultHash!==digest(adapterResultBody))fail();
  // All source, scope, selection and original input digest checks above already
  // passed. Only read-only Basis replay may try the pinned previous Nmin evaluator.
- if(mode==="REPLAY"&&onHistoricalNmin&&typeof retained?.result_sha256==="string"&&digest(result)!==retained.result_sha256){
-  const historical=reconstructManagerHistoricalNminReferenceV1(p,e,exactAgronomyInputs,tablePin);
+ if(mode==="REPLAY"&&onHistoricalNmin&&effectiveAdapter.reconstructHistorical&&typeof retained?.result_sha256==="string"&&digest(result)!==retained.result_sha256){
+  const historical=effectiveAdapter.reconstructHistorical(p,e,exactAgronomyInputs,tablePin);
   if(digest(historical)===retained.result_sha256&&digest(historical.results.nitrogen)!==digest(result.results.nitrogen)){
    result=historical;onHistoricalNmin();
   }
@@ -213,5 +268,9 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  const saved={selection,input_sha256,result,result_sha256:digest(result),
   ...(regionalSoilContext?{regional_soil_context:regionalSoilContext,regional_soil_context_sha256:digest(regionalSoilContext)}:{})};
  resolved?.assertCurrent();
+ // Private current service callback only. Never append raw source inputs to
+ // the returned/persisted Basis or ordinary manager preview.
+ if(mode==='CURRENT'&&onCurrentNitrogenInputs&&resolved)onCurrentNitrogenInputs(structuredClone(inputs.nitrogen));
+ if(mode==='CURRENT'&&onCurrentWorkInputs&&resolved)onCurrentWorkInputs(structuredClone({nitrogen:inputs.nitrogen,sowing:inputs.sowing,phosphorus_potassium:inputs.phosphorus_potassium}));
  return saved;
 }

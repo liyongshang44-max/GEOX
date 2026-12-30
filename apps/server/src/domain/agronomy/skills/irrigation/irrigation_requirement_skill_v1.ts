@@ -1,3 +1,4 @@
+import { grossDepthFromNetV1 } from "../../irrigation-depth-conversion-v1.mjs";
 /* apps/server/src/domain/agronomy/skills/irrigation/irrigation_requirement_skill_v1.ts */
 /* PR18K-C defines a deterministic irrigation requirement calculator that does not write facts or create tasks. */
 
@@ -118,7 +119,7 @@ export function runIrrigationRequirementSkillV1(input: IrrigationRequirementSkil
   const netRequirementMm = soilMoisture == null
     ? 0
     : roundMillimeters(Math.max(0, soilWaterDeficitMm + et0AdjustmentMm - rainCreditMm));
-  const grossRequirementMm = roundMillimeters(netRequirementMm / applicationEfficiency);
+  const grossRequirementMm = grossDepthFromNetV1(netRequirementMm, applicationEfficiency);
 
   const confidenceReasons = [
     soilMoisture == null ? "soil_moisture_missing_or_invalid" : "soil_moisture_available",

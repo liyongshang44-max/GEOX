@@ -19,3 +19,22 @@ export function calculateDeclaredWaterSupplyV1(input:DeclaredWaterSupplyInputV1)
   water_demand_mm_per_day:null,water_deficit_mm_per_day:null,actual_supply_m3_per_day:null,actual_et_mm_per_day:null,
   water_rights:'UNKNOWN' as const,execution_authority:false,scientific_qualification:'NOT_ESTABLISHED' as const,test_only:true as const};
 }
+
+// Existing shared-resource declaration: the reported quota is the entire
+// period's stated ceiling, never its remaining or allocated balance.
+export function compareDeclaredWaterQuotaV1(input:{
+ reported_quota_m3:number|null;
+ quota_period_start:string|null;
+ quota_period_end:string|null;
+ validity?:{from:string;until:string}|null;
+},window:{start_date:string;end_date:string}|undefined,requiredGrossM3:number|null){
+ const validityStatus=!window||!input.validity?"UNKNOWN":input.validity.from<=window.start_date&&input.validity.until>=window.end_date?"COVERS_WINDOW":"NOT_COVERED";
+ const covers=!!window&&!!input.quota_period_start&&!!input.quota_period_end&&input.quota_period_start<=window.start_date&&input.quota_period_end>=window.end_date;
+ const quota=input.reported_quota_m3;
+ const status=validityStatus!=="COVERS_WINDOW"?"VALIDITY_UNCONFIRMED":quota===null?"QUOTA_UNKNOWN":!covers?"QUOTA_WINDOW_NOT_COVERED":requiredGrossM3===null?"DEMAND_UNKNOWN":requiredGrossM3>quota?"EXCEEDS_DECLARED_TOTAL_QUOTA":"WITHIN_DECLARED_TOTAL_QUOTA_ONLY";
+ const comparable=validityStatus==="COVERS_WINDOW"&&covers&&quota!==null&&requiredGrossM3!==null;
+ return {validity_status:validityStatus,quota_status:status,required_gross_m3:requiredGrossM3,reported_quota_m3:quota,
+   quota_period_start:input.quota_period_start,quota_period_end:input.quota_period_end,
+   quota_excess_m3:comparable?Math.max(0,requiredGrossM3!-quota!):null,
+   actual_available_m3:null,allocation:"NOT_ESTABLISHED",action_authority:false} as const;
+}

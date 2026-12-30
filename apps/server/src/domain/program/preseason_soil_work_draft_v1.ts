@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {z} from "zod";
+import {digest} from "../field/soil_csv_p2_v1.js";
 
 // Internal, side-effect-free adapter. Inputs are resolved by existing scoped
 // Program/Basis readers, never deserialized directly from a customer request.
@@ -28,6 +29,27 @@ export const productionMeasureIntentV1=z.discriminatedUnion("kind",[
 ]);
 export type ProductionMeasureIntentV1=z.infer<typeof productionMeasureIntentV1>;
 export type ManagerWorkLaneV1="SOIL"|"PRODUCTION";
+// Internal source provenance for a delegated autonomous reference WORK DRAFT.
+// Not accepted from any manager HTTP request. The isolated writer verifies
+// the independent service and owner permit before the store sees this value.
+const originId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/);
+const originHash=z.string().regex(/^[a-f0-9]{64}$/);
+const originRef=z.object({issuer:z.string().min(1).max(512),id:z.string().min(1).max(512),version:z.string().min(1).max(512)}).strict();
+export const manualWorkRequestOriginV1=z.object({
+ semantics:z.literal('SYSTEM_REQUEST_FOR_HUMAN_EXECUTION_TEST_ONLY'),qualification_ref:originId,qualification_sha256:originHash,human_capability_ref:originId,source_ref:originId,
+ release:z.object({semantics:z.literal('CURRENT_OBSERVED_TEST_ONLY'),released_at_ms:z.number().int().positive(),reference_sha256:originHash,current_source_ref:originId,current_source_sha256:originHash,current_science_result_sha256:originHash,seed_quality_source_ref:originId,seed_quality_source_sha256:originHash}).strict().optional(),
+ requested_quantity:z.number().finite().positive(),quantity_unit:z.enum(['SEEDS','KG_PRODUCT','M3_GROSS']),valid_until_ms:z.number().int().positive(),
+ test_only:z.literal(true),physical_execution:z.literal(false),action_authority:z.literal(false),real_method_qualification:z.literal(false)
+}).strict();
+export type ManualWorkRequestOriginV1=z.infer<typeof manualWorkRequestOriginV1>;
+export const autonomousWorkOriginV1=z.object({
+ principal_kind:z.literal("SERVICE_ACCOUNT"),service_subject:originId,service_issuer:z.string().min(1).max(512),delegation_ref:originRef,approval_ref:originId,
+ program_fact_id:originId,basis_fact_id:originId,candidate_id:originId,plan_revision:z.number().int().positive().max(100000),plan_semantic_sha256:originHash,source_science_sha256:originHash,
+ resource_source_ref:originId.nullable(),reference_status:z.enum(["NO_WORK_NEEDED","AWAIT_QUANTITY","AWAIT_RESOURCE","HOLD_SHORTFALL","HOLD_SHARED_RESOURCE_CONFLICT","AWAIT_SCIENCE_WINDOW","HOLD_RESOURCE_WINDOW","CONDITIONAL_SCHEDULE_REFERENCE"]),
+ conditional_window:z.object({start_ms:z.number().int().positive(),end_ms:z.number().int().positive()}).strict().refine(w=>w.start_ms<w.end_ms).nullable(),
+ supersedes_work_id:originId.nullable(),manual_request:manualWorkRequestOriginV1.optional(),test_only:z.literal(true),production_hold:z.literal(true),action_authority:z.literal(false),physical_execution:z.literal(false)
+}).strict().superRefine((o,c)=>{if((o.conditional_window!==null)!==(o.reference_status==="CONDITIONAL_SCHEDULE_REFERENCE"))c.addIssue({code:z.ZodIssueCode.custom,message:"AUTONOMOUS_WORK_WINDOW_MISMATCH"});if(o.manual_request&&(!o.resource_source_ref||!o.conditional_window||o.reference_status!=='CONDITIONAL_SCHEDULE_REFERENCE'||o.conditional_window.end_ms>o.manual_request.valid_until_ms||o.supersedes_work_id!==null||o.manual_request.release&&(o.manual_request.release.released_at_ms<o.conditional_window.start_ms||o.manual_request.release.released_at_ms>=o.conditional_window.end_ms)))c.addIssue({code:z.ZodIssueCode.custom,message:'MANUAL_REQUEST_ORIGIN_INVALID'});});
+export type AutonomousWorkOriginV1=z.infer<typeof autonomousWorkOriginV1>;
 const templateKind=z.enum(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"]);
 type TemplateKind=z.infer<typeof templateKind>;
 // Consume the exact server-verified ADR #240 projection. No browser facts,
@@ -46,7 +68,9 @@ export function prepareSourceBoundMeasureV1(p:Program,b:Basis,kind:TemplateKind,
  if(science&&(science.result?.production_evidence_sha256!==r.input_sha256||science.result?.program_fact_id!==p.fact_id||science.result?.action_authority!==false))throw Error("WORK_SCIENCE_BASIS_INVALID");
  const selected=scienceCandidateId?candidates.find((x:any)=>x.candidate_id===scienceCandidateId):candidates.length===1?candidates[0]:undefined;
  if(scienceCandidateId&&!selected)throw Error("WORK_SCIENCE_CANDIDATE_MISMATCH");
- if(planningOnly&&(!science?.selection?.length||scienceCandidateId||science.result?.candidates?.length!==0))throw Error("WORK_PLANNING_ONLY_INVALID");
+ // Evaluate absence by measure, not by the entire season bundle. A sowing
+ // candidate is not evidence of irrigation readiness or a reason to hide planning.
+ if(planningOnly&&(!science?.selection?.length||scienceCandidateId||!Array.isArray(science.result?.candidates)||candidates.length!==0))throw Error("WORK_PLANNING_ONLY_INVALID");
  if(!planningOnly&&science?.selection&&!selected)throw Error(candidates.length>1?"WORK_SCIENCE_CANDIDATE_SELECTION_REQUIRED":"WORK_NO_APPLICABLE_SCIENCE_CANDIDATE");
  const m=selected?productionMeasureIntentV1.parse(selected.measure):defaultMeasure;
  const seed=r.seed?{crop_code:r.seed.crop_code,variety_name:r.seed.variety_name,lot_code:r.seed.lot_code,maturity_system:r.seed.maturity_system,maturity_value:r.seed.maturity_value,original_sha256:r.seed.original_sha256}:null;
@@ -56,18 +80,47 @@ export function prepareSourceBoundMeasureV1(p:Program,b:Basis,kind:TemplateKind,
  mcft_trace:trace?.mcft?{scope:trace.mcft.scope,state_record:trace.mcft.state_record,forecast_record:trace.mcft.forecast_record,semantics:trace.mcft.semantics}:null,
  adr_trace:trace?.adr?{review_id:trace.adr.review_id,assessment_refs:trace.adr.assessment_refs,semantics:trace.adr.semantics}:null,
  ...(selected?{science_candidate_id:selected.candidate_id,science_result_sha256:selected.source_result_sha256,science_bundle_sha256:science.result_sha256,science_details:selected.details,scientific_reference:{basis_fact_id:b.fact_id,result_sha256:science.result_sha256,result:science.result.results[selected.source],source_selection:science.selection,semantics:science.result.semantics}}:{}),missing_scientific_inputs:selected?(selected.details?.missing_inputs??[]):missing,scientific_qualification:"NOT_ESTABLISHED",action_authority:false};
- const seedRequirement=reviewedSowingSeedDemandV1(m,selected?.details,selected?science.result.results[selected.source]:null);
+ const seedRequirement=reviewedSowingSeedDemandV1(m,selected?.details,selected?science.result.results[selected.source]:null,selected?{program:p,evidence:r,aggregate:science.result,candidate:selected}:undefined);
  return {measure:m,binding,...(seedRequirement!==undefined?{seed_requirement_seeds:seedRequirement}:{})};
 }
-export function reviewedSowingSeedDemandV1(m:ProductionMeasureIntentV1,details:unknown,result:unknown):number|undefined{
- const science=result as {source?:{definition?:string;use_ceiling?:string};seed_requirements?:{seeds?:unknown}}|null|undefined;
- if(science?.source?.definition!=="GEOX_REVIEWED_CUSTOMER_SOWING_V1")return undefined;
- const count=(details as {seed_requirements?:{seeds?:unknown}}|null|undefined)?.seed_requirements?.seeds;
- if(science.source.use_ceiling!=="CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE"||m.kind!=="SOWING"||
-   m.area_ha===null||m.seed_rate_seeds_per_ha===null||typeof count!=="number"||!Number.isSafeInteger(count)||count<1||
-   count!==science.seed_requirements?.seeds||count!==Math.ceil(m.area_ha*m.seed_rate_seeds_per_ha))
-   throw Error("WORK_REVIEWED_SEED_REQUIREMENT_INVALID");
- return count;
+type WholeSeedReferenceContextV1={program:Program;evidence:unknown;aggregate:unknown;candidate:unknown};
+const sha=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function boundWholeSeedReference(m:ProductionMeasureIntentV1,details:unknown,result:any,context:WholeSeedReferenceContextV1|undefined):number{
+ const marker=result.whole_seed_requirement_reference;
+ const p=context?.program,e=context?.evidence as any,a=context?.aggregate as any,c=context?.candidate as any;
+ const {result_sha256:resultHash,...resultBody}=result,{result_sha256:aggregateHash,...aggregateBody}=a??{},{input_sha256:evidenceHash,...evidenceBody}=e??{};
+ const q=(details as any)?.seed_requirements?.seeds;
+ // Candidate is the original server-verified aggregate member, not an
+ // arbitrary manager amount. Preserve original agronomy rate and use the
+ // original authoritative whole-count output only when exact evidence holds.
+ if(!p||!e||!a||!c||marker?.semantics!=='WHOLE_SEED_REQUIREMENT_CEIL_ONCE_REFERENCE_NOT_ACTUAL'||marker.quantity_unit!=='SEEDS'||
+  !sha(resultHash)||resultHash!==digest(resultBody)||!sha(aggregateHash)||aggregateHash!==digest(aggregateBody)||!sha(evidenceHash)||evidenceHash!==digest(evidenceBody)||
+  !result.source||!sha(result.source_parameters_sha256)||result.source_parameters_sha256!==digest(result.source)||
+  result.kind!=='SOWING'||result.status!=='REFERENCE_CANDIDATE'||result.test_only!==true||result.production_eligible!==false||result.action_authority!==false||result.scientific_qualification!=='NOT_ESTABLISHED'||
+  result.program_fact_id!==p.fact_id||result.season_id!==p.payload.season_id||!keys.every(k=>result.scope?.[k]===p.payload[k])||
+  e.program_fact_id!==p.fact_id||e.program_id!==p.payload.program_id||e.season_id!==p.payload.season_id||!keys.every(k=>e.scope?.[k]===p.payload[k])||e.test_only!==true||e.action_authority!==false||
+  e.seed?.source_kind!=='RETAINED_ORIGINAL'||!label(e.seed?.lot_code,256)||!sha(e.seed?.original_sha256)||!id(e.seasonal_ref?.fact_id)||e.seasonal_ref.original_sha256!==e.seed.original_sha256||
+  marker.seed_fact_id!==e.seasonal_ref.fact_id||marker.seed_fact_id!==result.seed_fact_id||marker.seed_label_sha256!==e.seed.original_sha256||marker.lot_code!==e.seed.lot_code||
+  !id(marker.seed_quality_ref?.fact_id)||!sha(marker.seed_quality_ref?.content_sha256)||digest(marker.seed_quality_ref)!==digest(result.seed_quality_ref)||result.variety_name!==e.seed.variety_name||
+  a.program_fact_id!==p.fact_id||a.season_id!==p.payload.season_id||a.production_evidence_sha256!==evidenceHash||a.test_only!==true||a.production_eligible!==false||a.action_authority!==false||a.scientific_qualification!=='NOT_ESTABLISHED'||
+  digest(a.results?.sowing)!==digest(result)||!Array.isArray(a.candidates)||a.candidates.filter((x:any)=>x.candidate_id==='SOWING_REFERENCE').length!==1||!a.candidates.some((x:any)=>digest(x)===digest(c))||c.candidate_id!=='SOWING_REFERENCE'||c.source!=='sowing'||c.action_authority!==false||c.source_result_sha256!==digest(result)||
+  digest(c.details)!==digest(details)||digest(c.measure)!==digest(m)||!Array.isArray(result.candidate_windows)||digest({...result.measure,condition:result.candidate_windows.length?'REFERENCE_WINDOW_REVIEW_REQUIRED':'REFERENCE_RATE_ONLY_WAIT_OR_CHECK_CONDITIONS'})!==digest(m)||
+  m.kind!=='SOWING'||m.area_ha===null||m.area_ha!==p.payload.targets?.planned_area_ha||m.seed_rate_seeds_per_ha===null||typeof q!=='number'||!Number.isSafeInteger(q)||q<1||q!==result.seed_requirements?.seeds||q!==Math.ceil(m.area_ha*m.seed_rate_seeds_per_ha))throw Error('WORK_REVIEWED_SEED_REQUIREMENT_INVALID');
+ return q;
+}
+export function reviewedSowingSeedDemandV1(m:ProductionMeasureIntentV1,details:unknown,result:unknown,context?:WholeSeedReferenceContextV1):number|undefined{
+ const science=result as any;
+ // Keep the original independently admitted reviewed NL result semantics.
+ if(science?.source?.definition==="GEOX_REVIEWED_CUSTOMER_SOWING_V1"){
+  const count=(details as {seed_requirements?:{seeds?:unknown}}|null|undefined)?.seed_requirements?.seeds;
+  if(science.source.use_ceiling!=="CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE"||m.kind!=="SOWING"||
+    m.area_ha===null||m.seed_rate_seeds_per_ha===null||typeof count!=="number"||!Number.isSafeInteger(count)||count<1||
+    count!==science.seed_requirements?.seeds||count!==Math.ceil(m.area_ha*m.seed_rate_seeds_per_ha))
+    throw Error("WORK_REVIEWED_SEED_REQUIREMENT_INVALID");
+  return count;
+ }
+ if(science?.whole_seed_requirement_reference===undefined)return undefined;
+ return boundWholeSeedReference(m,details,science,context);
 }
 export function summarizeProductionMeasureV1(m:ProductionMeasureIntentV1,reviewedWholeSeeds?:number){
  const rate=m.kind==="SOWING"?m.seed_rate_seeds_per_ha:m.kind==="IRRIGATION"?m.gross_depth_mm:m.product_rate_kg_per_ha;
@@ -135,7 +188,7 @@ function bindReferenceCandidate(b:Basis,selection:ReferenceCandidateSelectionV1)
 }
 
 export function preparePreseasonSoilWorkDraftV1(input:{
-  scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;lane?:ManagerWorkLaneV1;
+  scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;lane?:ManagerWorkLaneV1;autonomous_origin?:AutonomousWorkOriginV1;
 }){
   const {scope,currentProgram:p,basis:b}=input;
   if(!keys.every(k=>id(scope[k])&&p.payload[k]===scope[k]&&b.snapshot.scope[k]===scope[k])||!id(scope.actor_id))
@@ -160,17 +213,28 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   const provenance={program_id:p.payload.program_id,program_fact_id:p.fact_id,basis_fact_id:b.fact_id,season_id:p.payload.season_id};
   const details=parseDeclaredSoilWorkDetailsV1(i);
   const template=details.production_measure_template?prepareSourceBoundMeasureV1(p,b,details.production_measure_template,details.science_candidate_id,details.planning_only):null;
+  const autonomous=input.autonomous_origin===undefined?undefined:autonomousWorkOriginV1.parse(input.autonomous_origin);
+  if(autonomous&&(input.lane!=="PRODUCTION"||!template?.binding.science_candidate_id||template.binding.science_candidate_id!==autonomous.candidate_id||
+    autonomous.program_fact_id!==p.fact_id||autonomous.basis_fact_id!==b.fact_id||i.responsible_party!==null||details.declared_work_window||details.declared_resource_need||
+    details.resource_anchor_field_id||details.resource_source_fact_id||details.planning_only||details.production_measure||autonomous.supersedes_work_id===work_id||
+    autonomous.reference_status==="NO_WORK_NEEDED"))throw Error("AUTONOMOUS_REFERENCE_DRAFT_SCOPE_INVALID");
   const m=template?.measure??details.production_measure;
+  if(autonomous?.manual_request){
+   if(!m)throw Error('MANUAL_REQUEST_MEASURE_MISSING');
+   const summary=summarizeProductionMeasureV1(m,template?.seed_requirement_seeds);
+   if(summary.declared_quantity!==autonomous.manual_request.requested_quantity||summary.quantity_unit!==autonomous.manual_request.quantity_unit)throw Error('MANUAL_REQUEST_MEASURE_QUANTITY_CHANGED');
+  }
   if(Boolean(m)!==(input.lane==="PRODUCTION")||(m&&details.reference_candidate))throw Error("WORK_INTENT_INVALID");
   if(m&&m.area_ha!==null&&p.payload.targets?.planned_area_ha!=null&&m.area_ha>p.payload.targets.planned_area_ha)throw Error("WORK_MEASURE_AREA_EXCEEDS_PLAN");
   const intent={reason:i.reason,responsible_party:i.responsible_party,...details};
   const referenceBinding=details.reference_candidate?bindReferenceCandidate(b,details.reference_candidate):undefined;
-  return {work_id,intent_sha256:hash([exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
+  return {work_id,intent_sha256:hash(autonomous?[exactScope,scope.actor_id,provenance,intent,autonomous]:[exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
     kind:m?.kind??"SOIL_SURVEY",status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
-    need_source:template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
+    need_source:autonomous?(autonomous.manual_request?"SYSTEM_MANUAL_WORK_REQUEST_TEST_ONLY" as const:"SCIENTIFIC_REFERENCE_CANDIDATE_AUTONOMOUS_DELEGATED" as const):template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
     ...(m?{production_measure_summary:summarizeProductionMeasureV1(m,template?.seed_requirement_seeds)}:{}),
     ...(template?{production_measure:template.measure,production_source_binding:template.binding}:{}),
     ...(referenceBinding?{reference_candidate_binding:referenceBinding}:{}),
+    ...(autonomous?{autonomous_creation:autonomous}:{}),
     ...(details.declared_work_window?{work_window_semantics:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW" as const}:{}),
     ...(details.declared_resource_need?{resource_need_semantics:"DECLARED_NOT_RESERVED_OR_CONFIRMED" as const}:{}),
     responsible_party_semantics:"DECLARED_NOT_ASSIGNED" as const,

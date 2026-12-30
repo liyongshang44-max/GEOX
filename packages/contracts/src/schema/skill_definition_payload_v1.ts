@@ -25,7 +25,7 @@ export const SkillDefinitionPayloadV1Schema = z.object({
   version: z.string().min(1),
   skill_version: z.string().min(1),
   display_name: z.string().min(1),
-  category: z.enum(["AGRONOMY", "OPS", "CONTROL", "OBSERVABILITY", "DEVICE", "ACCEPTANCE"]),
+  category: z.enum(["SENSING", "AGRONOMY", "OPS", "CONTROL", "OBSERVABILITY", "DEVICE", "ACCEPTANCE"]),
   status: z.enum(["DRAFT", "ACTIVE", "DISABLED", "DEPRECATED"]),
   trigger_stage: z.enum(["before_recommendation", "after_recommendation", "before_dispatch", "before_acceptance", "after_acceptance"]),
   scope_type: z.enum(["GLOBAL", "TENANT", "FIELD", "DEVICE", "PROGRAM"]),
@@ -34,6 +34,8 @@ export const SkillDefinitionPayloadV1Schema = z.object({
   output_schema_digest: z.string().min(1),
   input_schema: SkillDefinitionIoSchemaSchema.optional(),
   output_schema: SkillDefinitionIoSchemaSchema.optional(),
+  input_schema_ref: z.string().min(1).optional(),
+  output_schema_ref: z.string().min(1).optional(),
   capabilities: SkillDefinitionCapabilitiesSchema.optional(),
   risk_level: SkillDefinitionRiskLevelSchema.optional(),
   required_evidence: SkillDefinitionRequiredEvidenceSchema.optional(),
@@ -44,7 +46,8 @@ export const SkillDefinitionPayloadV1Schema = z.object({
   enabled: z.boolean().default(true),
   fallback_policy: SkillDefinitionFallbackPolicySchema.optional(),
   audit_policy: SkillDefinitionAuditPolicySchema.optional(),
-  device_type: z.enum(["PUMP", "DRONE", "SENSOR", "HUMAN", "UNKNOWN"]).optional(),
+  binding_conditions: z.record(z.unknown()).optional(),
+  device_type: z.enum(["PUMP", "DRONE", "SENSOR", "HUMAN", "IRRIGATION_CONTROLLER", "UNKNOWN"]).optional(),
   crop_code: z.string().trim().min(1).optional(),
 });
 

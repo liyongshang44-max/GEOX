@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import { appendSkillBindingFact } from "../../domain/skill_registry/facts.js";
 import { projectSkillRegistryReadV1, querySkillBindingProjectionV1 } from "../../projections/skill_registry_read_v1.js";
@@ -18,7 +18,7 @@ export function validateSkillBindingInput(body: Record<string, unknown>): { skil
   return { skill_id, version, category, bind_target };
 }
 
-export async function appendSkillBinding(pool: Pool, input: SkillBindingInput) {
+export async function appendSkillBinding(pool: Pool | PoolClient, input: SkillBindingInput) {
   const checked = validateSkillBindingInput(input);
   const scope_type = String(input.scope_type ?? "TENANT").trim().toUpperCase();
   const trigger_stage = String(input.trigger_stage ?? "before_dispatch").trim();

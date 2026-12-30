@@ -53,7 +53,7 @@ export async function readAuthorizedManagerNativeTwinV1(authority:ManagerAuthori
    if(!current())throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_DENIED');
    if(!g||!g.scope||!keys.every(k=>id(g.scope[k]))||!(['tenant_id','project_id','group_id','field_id'] as const).every(k=>g.scope[k]===a[k])||!/^test:[A-Za-z0-9_.:-]{8,160}$/.test(g.runtime_chain_id))throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_SCOPE_DENIED');
    const native=await config.readApi.readCustomerNative({scope:g.scope,runtime_chain_id:g.runtime_chain_id});
-   if(!current()||(config.isCurrent&&!await config.isCurrent(g)))throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');
+   if(!current()||(config.isCurrent&&!await config.isCurrent(g))||!current())throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');
    const responseScope=native.request_scope as Scope|undefined;
    if(native.schema_version!=='mcft_customer_native_runtime_read_v1'||native.test_only!==true||native.formal_eligible!==false||native.production_eligible!==false||native.runtime_chain_id!==g.runtime_chain_id||!keys.every(k=>responseScope?.[k]===g.scope[k]))throw Error('CUSTOMER_NATIVE_MANAGER_RESPONSE_MISMATCH');
 

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 export type SecurityAuditResultV1 = "ALLOW" | "DENY" | "ERROR";
 export type SecurityAuditEventInputV1 = { tenant_id: string; project_id: string; group_id: string; actor_id?: string | null; token_id?: string | null; role?: string | null; action: string; target_type: string; target_id?: string | null; field_id?: string | null; request_id?: string | null; route?: string | null; method?: string | null; result: SecurityAuditResultV1; reason?: string | null; error_code?: string | null; source: string; metadata?: Record<string, unknown>; occurred_at?: number; };
 
-export async function recordSecurityAuditEventV1(pool: Pool, input: SecurityAuditEventInputV1): Promise<{ audit_event_id: string }> {
+export async function recordSecurityAuditEventV1(pool: Pool | PoolClient, input: SecurityAuditEventInputV1): Promise<{ audit_event_id: string }> {
   if (!input.tenant_id || !input.project_id || !input.group_id || !input.action || !input.target_type) throw new Error("SECURITY_AUDIT_INVALID_INPUT");
   if (!["ALLOW", "DENY", "ERROR"].includes(input.result)) throw new Error("SECURITY_AUDIT_INVALID_RESULT");
   const metadata = input.metadata && typeof input.metadata === "object" && !Array.isArray(input.metadata) ? input.metadata : {};

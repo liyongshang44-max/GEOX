@@ -93,3 +93,39 @@ export function compareDeclaredCropEconomicsV1(input:CropEconomicsInputV1,crops:
   return {currency:x.currency,candidates,status:candidates.every(c=>c.estimated_contribution_margin_per_ha!==null)?"DECLARED_ESTIMATES_ONLY":"INCOMPLETE",
     objective:"IMPROVE_PROFIT",source_authority:"MANAGER_DECLARATION_ONLY",scientific_qualification:"NOT_ESTABLISHED",profit_ranking:null,action_authority:false} as const;
 }
+
+// Existing public historical demonstration, explicitly bound by the isolated
+// test composition. This is not field evidence, an estimate, a default input
+// or a scientific qualifier. Do not activate it based on a crop/field name.
+export const HISTORICAL_CROP_EXAMPLE_V1="FR_OISE_2010_2014_NL_HISTORICAL_CROP_COMPARISON_V1" as const;
+export function historicalCropComparisonExampleV1(exampleId:string){
+ if(exampleId!==HISTORICAL_CROP_EXAMPLE_V1)return null;
+ const rows=[
+  {crop_code:"CORN",product:"籽粒玉米",low:140,high:190,cost:452,
+   yield_reference:{text:"荷兰2024–2025年历史收获量参考：青贮玉米40.3–47.3 t/ha（含水率65%）；籽粒玉米11.2–11.4 t/ha（含水率35%）。",source_url:"https://www.cbs.nl/en-gb/figures/detail/85636ENG",source_label:"CBS 85636ENG，CC BY 4.0",source_version:"2026-10-30",limitation:"全国历史统计，非本田可达产量。"}},
+  {crop_code:"SOYBEAN",product:"大豆籽粒",low:350,high:450,cost:522,
+   yield_reference:{text:"荷兰南北两地2018–2020年露地大豆品种试验历史籽粒产量：Obelix 2.51–5.22 t/ha、Viola 2.01–5.01 t/ha（按含水率15%换算）。",source_url:"https://doi.org/10.1002/jsfa.13458",source_label:"Righini 等（2024），表5",source_version:"2024",limitation:"GEOX 中文摘录，g/m² × 0.01 换算为 t/ha。仅为特定品种历史试验年度范围，不是荷兰农场平均值或本田可达产量；目标含水率不同时不可直接比较，不自动填入目标。"}}
+ ];
+ return {example_id:exampleId,source_url:"https://doi.org/10.3390/agronomy10030330",source_label:"Agronomy 10(3), 330，表4",source_version:"2020",
+  license_url:"https://creativecommons.org/licenses/by/4.0/",currency:"EUR",region:"法国瓦兹省",period:"2010–2014",
+  candidates:rows.map(row=>({...row,partial_cost_coverage_t_ha:[row.cost/row.high,row.cost/row.low]})),
+  field_estimate:false as const,scientific_qualification:"NOT_ESTABLISHED" as const,test_only:true as const,action_authority:false as const};
+}
+
+// Derive the read-only business comparison from the already validated saved
+// declaration. Keep immutable economics/result hashes and historical facts
+// unchanged; avoid reimplementing the comparison in manager pages.
+export function projectDeclaredEconomicsReviewV1(value:ReturnType<typeof compareDeclaredCropEconomicsV1>){
+ const nonnegative=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
+ const divide=(num:unknown,den:unknown)=>nonnegative(num)&&nonnegative(den)&&den>0&&Number.isFinite(num/den)?num/den:null;
+ const candidates=value.candidates.map(c=>({crop_code:c.crop_code,
+   variable_cost_coverage_yield_t_ha:divide(c.variable_cost_per_ha?.value,c.sale_price_per_t?.value),
+   variable_cost_coverage_price_per_t:divide(c.variable_cost_per_ha?.value,c.marketable_yield_t_per_ha?.value)}));
+ const [a,b]=value.candidates;
+ const contribution_margin_difference_per_ha=value.status==="DECLARED_ESTIMATES_ONLY"&&value.candidates.length===2&&
+  typeof a.estimated_contribution_margin_per_ha==="number"&&Number.isFinite(a.estimated_contribution_margin_per_ha)&&
+  typeof b.estimated_contribution_margin_per_ha==="number"&&Number.isFinite(b.estimated_contribution_margin_per_ha)
+  ?{first_crop_code:a.crop_code,second_crop_code:b.crop_code,value:a.estimated_contribution_margin_per_ha-b.estimated_contribution_margin_per_ha}:null;
+ return {currency:value.currency,candidates,contribution_margin_difference_per_ha,
+  semantics:"MANAGER_DECLARED_VARIABLE_COST_AND_CONTRIBUTION_ONLY" as const,action_authority:false as const};
+}

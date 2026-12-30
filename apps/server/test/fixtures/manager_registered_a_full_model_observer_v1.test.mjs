@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';import {digest} from '../../src/domain/field/soil_csv_p2_v1.ts';
+import {expiredUnclaimedMandatoryCoupledV1 as expired,expiredPendingMandatoryCoupledObservationV1 as pendingExpired,sanitizedFullSeasonDiagnosticsV1 as sanitized,observedFullSeasonProgressSummaryV1 as summary,observedCoupledReprepareProgressV1 as coupledProgress,observedCoupledPreclaimProgressV1 as preclaimProgress,observedCheckpointReferenceSummaryV1 as checkpointReference,assertObservedFullAModeledOperatingV1 as assertOperating,observedCoupledReceiptHoldDiagnosticsV1 as receiptHolds,observedPendingSowingRunCountsV1 as pendingRunCounts,observedSowingVerifyRejectDiagnosticsV1 as verifyRejects} from './manager_registered_a_full_model_observer_v1.mjs';
+test('immutable paired source window expiry only stops incompletely settled original scope, never updates the work authority',()=>{
+ const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:200,synchronized_model:{window:{start_ms:100,end_ms:180}},current_field:{window:{start_ms:90,end_ms:190}}};
+ const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},c={WORK_CLAIM:1,WORK_RECEIPT:1,CHECKPOINT:10};
+ assert(expired(source,owner,c,180));assert(!expired(source,owner,c,179));assert(!expired(source,owner,{...c,WORK_CLAIM:2},180));assert(!expired(source,owner,{...c,WORK_RECEIPT:0},180));assert(!expired({...source,action_authority:true},owner,c,180));assert(!expired({...source,workspace_approval_ref:'foreign'},owner,c,180));assert(!expired({...source,valid_until_ms:100},owner,c,180));
+});
+
+test('coupled release diagnostic retains exact reason budget and window but never arbitrary source bytes',()=>{
+ const result=sanitized('LOCAL_COUPLED_SOWING_RELEASE_HOLD '+JSON.stringify({reason:'COUPLED_CURRENT_COMMON_WINDOW_OR_SOURCE_NOT_CURRENT',category:'MANITOBA_CURRENT_NUTRIENT_PROOF_REQUIRED',checked_at_ms:100,minimum_execution_budget_ms:80,reference_window:{start_ms:20,end_ms:160},private:'not permitted'}));
+ assert.equal(result.observed_entries,1);assert.deepEqual(result.entries[0],{marker:'LOCAL_COUPLED_SOWING_RELEASE_HOLD',reason:'COUPLED_CURRENT_COMMON_WINDOW_OR_SOURCE_NOT_CURRENT',category:'MANITOBA_CURRENT_NUTRIENT_PROOF_REQUIRED',checked_at_ms:100,minimum_execution_budget_ms:80,reference_window:{start_ms:20,end_ms:160}});
+});
+
+test('coupled reprepare logs only typed exact comparison or actual reason and effective prepared deadline',()=>{const r=sanitized('LOCAL_COUPLED_WORK_REPREPARE '+JSON.stringify({reason:'MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT',category:'PREPARATION_HOLD',checkpoint_revision:94,checked_at_ms:100,elapsed_ms:45,remaining_ms:80,minimum_execution_budget_ms:100,private:'private'}));assert.deepEqual(r.entries,[{marker:'LOCAL_COUPLED_WORK_REPREPARE',reason:'MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT',category:'PREPARATION_HOLD',checkpoint_revision:94,checked_at_ms:100,elapsed_ms:45,remaining_ms:80,minimum_execution_budget_ms:100}]);});
+
+test('live independent progress is count-only, omits identities and does not invent authorization',()=>{
+ const p={at_ms:100,checkpoint_revision:94,counts:{CHECKPOINT:94,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,HARVEST_MODEL_CLAIM:-1,PRIVATE_KEY:123},source_event_ref:'private-source',reason:'PRIVATE_RAW_REASON',plan_lines:[{candidate_id:'SECRET'}],terminal_reason:null};
+ assert.deepEqual(summary(p,null),{test_only:true,production_hold:true,physical_execution:false,observed_at_ms:100,checkpoint_revision:94,counts:{CHECKPOINT:94,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,RECEIPT:0,HARVEST_MODEL_CLAIM:null,HARVEST_MODEL_EFFECT:0,HARVEST_OBSERVATION:0},durable_authorization_count:null,terminal_observed:false,checkpoint_reference:{reference_only:true,independent_qualification_or_work_outcome_proof:false,state:null,reason:null,plan_lines_observed:true,all_line_names_supported:false,independent_joint_p_qualification_observed:null,candidates:[]}});
+ const end=summary({...p,terminal_reason:'MODEL_SEASON_COMPLETION_REFERENCE'},{durable_authorization_count:1,consent_fact_refs:['private']});
+ assert.equal(end.durable_authorization_count,1);assert.equal(end.terminal_observed,true);assert(!JSON.stringify(end).includes('private'));
+ assert.equal(summary({},null).counts.WORK_CLAIM,null);
+});
+
+
+test('new coupled typed diagnostics report current durable counts only, never prove claims or outcome',()=>{
+ const seen=new Set(),base={reason:'MODELED_SOWING_EXECUTION_BUDGET_NOT_CURRENT',category:'PREPARATION_HOLD',checkpoint_revision:74,checked_at_ms:100,remaining_ms:668555,minimum_execution_budget_ms:677769,elapsed_ms:123,test_only:true,action_authority:false,private_scope:'private-scope',receipt_id:'private-id'};
+ const progress={at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:2,WORK_RECEIPT:1},source_event_ref:'private-source'};
+ const log=x=>sanitized('LOCAL_COUPLED_WORK_REPREPARE '+JSON.stringify(x));
+ const [observed]=coupledProgress(log(base),progress,seen);
+ assert.deepEqual(observed,{test_only:true,production_hold:true,physical_execution:false,diagnostic_only:true,independent_claim_or_outcome_proof:false,reason:base.reason,category:base.category,checkpoint_revision:74,checked_at_ms:100,remaining_ms:668555,minimum_execution_budget_ms:677769,elapsed_ms:123,durable_counts_observed_at_ms:101,durable_counts:{CHECKPOINT:74,WORK_CLAIM:2,WORK_RECEIPT:1,CLAIM:0,RECEIPT:0,HARVEST_MODEL_CLAIM:0,HARVEST_MODEL_EFFECT:0,HARVEST_OBSERVATION:0}});
+ assert(!JSON.stringify(observed).includes('private'));
+ assert.deepEqual(coupledProgress(log(base),progress,seen),[]);
+ assert.equal(coupledProgress(log({...base,reason:'EXACT_PREPARED_CURRENT',category:'CURRENT'}),progress,seen).length,1);
+ assert.equal(coupledProgress(log({...base,reason:'EXACT_PREPARED_FIELD_CHANGED',category:'RESOURCE_SOURCE'}),progress,seen).length,1);
+ for(const changed of [{reason:'PRIVATE_ID'},{category:'PRIVATE_ID'},{elapsed_ms:undefined},{remaining_ms:-1},{minimum_execution_budget_ms:0},{checkpoint_revision:'74'},{checked_at_ms:102},{action_authority:true},{test_only:false}]){
+  assert.deepEqual(coupledProgress(log({...base,...changed}),progress,new Set()),[]);
+ }
+ assert.deepEqual(coupledProgress(log(base),{at_ms:101,counts:{CHECKPOINT:74,WORK_CLAIM:-1}},new Set()),[]);
+ assert.deepEqual(coupledProgress(log(base),{at_ms:101},new Set()),[]);
+});
+
+test('opted-in full-A observer requires independent exact storage sales, original price/hash and no actual operating authority',()=>{
+ const flags={test_only:true,physical_execution:false,action_authority:false},scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'pf'},consent={scope,actor_id:'manager',approval_ref:'consent'},signed=x=>({...x,content_sha256:digest(x)}),day='2027-09-25',source_hash='a'.repeat(64),completion_hash='b'.repeat(64);
+ const c={buyer_source_ref:'buyer-doc',price_minor_per_kg:125,currency:'USD',sale_start_day:day,sale_end_day:'2027-10-01',costs:[{kind:'COST',source_ref:'dryer-doc',line_ref:'1',item:'flat model service',occurred_on:day,amount_minor:2500,currency:'USD'}]},originalOperating={approval_ref:'independent-buyer',contract:c};
+ const batches=[{batch_ref:'b1',dry_mass_kg:30,stored_at_ms:100,route_source_refs:['t1','d1','s1']},{batch_ref:'b2',dry_mass_kg:15,stored_at_ms:200,route_source_refs:['t2','d2','s2']}],completion={content_sha256:completion_hash,world_ref:'model-world',observed_at_ms:250,valid_until_ms:1000,batches},closureFact={record_json:{payload:completion}};
+ const rows=batches.map(b=>({fact_id:b.route_source_refs[2],source:'test-only/independent-harvest-route-observation/v1',occurred_at:new Date(b.stored_at_ms).toISOString(),record_json:{type:'modeled_harvest_route_observation_v1',payload:signed({...flags,scope,consent_ref:consent.approval_ref,world_ref:completion.world_ref,source_original_sha256:source_hash,kind:'STORAGE_RECEIVED',batch_ref:b.batch_ref,mass_kg:b.dry_mass_kg,after_state:{stored_dry_kg:b.dry_mass_kg}})}}));
+ const sales=batches.map((b,i)=>({kind:'SALE',source_ref:c.buyer_source_ref,line_ref:String(i+1),item:'model dry grain',occurred_on:day,quantity:b.dry_mass_kg,unit:'kg',amount_minor:b.dry_mass_kg*c.price_minor_per_kg,currency:c.currency})),voucher=signed({...flags,scope,actor_id:consent.actor_id,consent_ref:consent.approval_ref,world_ref:completion.world_ref,approval_ref:originalOperating.approval_ref,model_completion_sha256:completion_hash,buyer_source_document_sha256:'c'.repeat(64),source_original_sha256:source_hash,source_admission_sha256:'d'.repeat(64),observed_at_ms:300,valid_until_ms:1000,semantics:'INDEPENDENT_MODELED_OPERATING_VOUCHER_NOT_ACTUAL',records:{program_id:scope.program_id,program_fact_id:scope.program_fact_id,lines:[...c.costs,...sales]},sale_allocations:sales.map((s,i)=>({source_ref:s.source_ref,line_ref:s.line_ref,batch_ref:batches[i].batch_ref,quantity_kg:s.quantity}))});
+ const voucherRow={fact_id:'voucher',source:'test-only/independent-season-operating-voucher/v1',occurred_at:new Date(voucher.observed_at_ms).toISOString(),record_json:{type:'modeled_season_operating_voucher_v1',payload:voucher}},op={...flags,scope,status:'MODEL_OPERATING_REFERENCE',semantics:'MODELED_RECORDED_LINES_ONLY_NOT_ACTUAL_NOT_NET_PROFIT',completion_sha256:completion_hash,voucher_fact_id:voucherRow.fact_id,voucher_sha256:voucher.content_sha256,modeled_stored_dry_kg:45,modeled_sold_dry_kg:45,modeled_remaining_unsold_kg:0,years:[{year:'2027',totals:[{currency:'USD',modeled_cost_minor:2500,modeled_sales_minor:5625,modeled_difference_minor:3125}]}],actual_cost:null,actual_revenue:null,current_season_close_authority:false};
+ const args={originalOperating,closure:{modeled_operating_reference:op},closureFact,independentRows:[...rows,voucherRow],consent,stored:45};assert.equal(assertOperating(args).actual_business_complete,false);
+ assert.throws(()=>assertOperating({...args,independentRows:[...args.independentRows,{...voucherRow,fact_id:'duplicate'}]}));
+ assert.throws(()=>assertOperating({...args,independentRows:args.independentRows.filter(r=>r.fact_id!=='s1')}));
+ assert.throws(()=>assertOperating({...args,originalOperating:{...originalOperating,contract:{...c,price_minor_per_kg:1}}}));
+ assert.throws(()=>assertOperating({...args,closure:{modeled_operating_reference:{...op,current_season_close_authority:true}}}));
+ const {content_sha256,...vb}=structuredClone(voucher);vb.records.lines.find(x=>x.kind==='SALE').quantity++;const replaced=signed(vb);
+ assert.throws(()=>assertOperating({...args,closure:{modeled_operating_reference:{...op,voucher_sha256:replaced.content_sha256}},independentRows:[...rows,{...voucherRow,record_json:{...voucherRow.record_json,payload:replaced}}]}));
+});
+
+test('heartbeat reports only original checkpoint reference fields, including the coupled release marker, never P qualification or outcome',()=>{
+ const progress={at_ms:200,checkpoint_revision:79,state:'REVIEW_REQUIRED',reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',source_event_ref:'PRIVATE_SOURCE',counts:{CHECKPOINT:79,WORK_CLAIM:1,WORK_RECEIPT:1},plan_lines:[
+  {candidate_id:'N_BASE_REFERENCE',status:'NO_WORK_NEEDED',reason:'ZERO_REFERENCE_QUANTITY_NO_WORK',modeled_spring_band_n_present:false,private_id:'PRIVATE_N'},
+  {candidate_id:'P_BASE_REFERENCE',status:'AWAIT_SCIENCE_WINDOW',reason:'COUPLED_OPERATION_CAPABILITY_NOT_ESTABLISHED',modeled_spring_band_n_present:true,qualification:{private:'PRIVATE_P'}},
+  {candidate_id:'SOWING_REFERENCE',status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION',current_coupled_sowing_release_present:true,future_sowing_forecast_only_present:false,scope:{private:'PRIVATE_SCOPE'}}
+ ]};
+ const out=summary(progress,null).checkpoint_reference;
+ assert.deepEqual(out,{reference_only:true,independent_qualification_or_work_outcome_proof:false,state:progress.state,reason:progress.reason,plan_lines_observed:true,all_line_names_supported:true,independent_joint_p_qualification_observed:null,candidates:[
+  {candidate_id:'N_BASE_REFERENCE',status:'NO_WORK_NEEDED',reason:'ZERO_REFERENCE_QUANTITY_NO_WORK',modeled_spring_band_n_present:false,current_coupled_sowing_release_present:null,future_sowing_forecast_only_present:null},
+  {candidate_id:'P_BASE_REFERENCE',status:'AWAIT_SCIENCE_WINDOW',reason:'COUPLED_OPERATION_CAPABILITY_NOT_ESTABLISHED',modeled_spring_band_n_present:null,current_coupled_sowing_release_present:null,future_sowing_forecast_only_present:null},
+  {candidate_id:'SOWING_REFERENCE',status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'CURRENT_OBSERVED_COUPLED_SOWING_REFERENCE_NOT_EXECUTION',modeled_spring_band_n_present:null,current_coupled_sowing_release_present:true,future_sowing_forecast_only_present:false}
+ ]});
+ assert(!JSON.stringify(out).includes('PRIVATE'));
+ const bad=checkpointReference({...progress,state:'PRIVATE_STATE',reason:'PRIVATE_REASON',plan_lines:[
+  {candidate_id:'PRIVATE_CANDIDATE',status:'NO_WORK_NEEDED',reason:'PRIVATE_REASON'},
+  {candidate_id:'SOWING_REFERENCE',status:'PRIVATE_STATUS',reason:'PRIVATE_REASON',current_coupled_sowing_release_present:{private:'PRIVATE'},future_sowing_forecast_only_present:'false'}
+ ]});
+ assert.equal(bad.state,null);assert.equal(bad.reason,null);assert.equal(bad.all_line_names_supported,false);
+ assert.deepEqual(bad.candidates,[{candidate_id:'SOWING_REFERENCE',status:null,reason:null,modeled_spring_band_n_present:null,current_coupled_sowing_release_present:null,future_sowing_forecast_only_present:null}]);
+ assert(!JSON.stringify(bad).includes('PRIVATE'));assert.equal(checkpointReference({...progress,plan_lines:[progress.plan_lines[0],progress.plan_lines[0]]}).candidates.length,0);
+ assert.equal(checkpointReference({...progress,checkpoint_revision:null}),null);assert.equal(checkpointReference({...progress,plan_lines:null}).plan_lines_observed,false);
+});
+
+test('preclaim diagnostic preserves nullable measurements and unknown native state, never inferred outcome or secret fields',()=>{
+ const raw={phase:'NATIVE_CLAIM',reason:'NATIVE_CLAIM_UNKNOWN',checkpoint_revision:79,checked_at_ms:100,elapsed_ms:null,remaining_ms:null,minimum_execution_budget_ms:null,claim_state:'UNKNOWN',test_only:true,action_authority:false,secret:'PRIVATE_VALUE'};
+ const line=o=>'LOCAL_COUPLED_WORK_PRECLAIM '+JSON.stringify(o);
+ const dx=sanitized([line(raw),line({...raw,claim_state:'NO_NEW_CLAIM'}),line({...raw,reason:'PRIVATE_UPPERCASE'}),line({...raw,test_only:false})].join('\n'));
+ assert.equal(dx.entries.length,1);assert.equal(dx.entries[0].claim_state,'UNKNOWN');assert.equal(dx.entries[0].elapsed_ms,null);assert(!JSON.stringify(dx).includes('PRIVATE'));
+ const p={at_ms:101,checkpoint_revision:79,counts:{CHECKPOINT:79,WORK_CLAIM:1,WORK_RECEIPT:1}},seen=new Set();
+ const live=preclaimProgress(dx,p,seen);assert.equal(live.length,1);assert.equal(live[0].claim_state,'UNKNOWN');assert.equal(live[0].independent_claim_or_outcome_proof,false);assert.equal(live[0].durable_counts.WORK_CLAIM,1);assert.deepEqual(preclaimProgress(dx,p,seen),[]);assert.deepEqual(preclaimProgress(dx,{...p,at_ms:99},new Set()),[]);
+});
+
+test('original coupled receipt stderr preserves only typed failures and actual elapsed timings',()=>{
+ const hold='LOCAL_MODELED_WORK_RECEIPT_HOLD SOWING_REFERENCE PREPARED_INPUT_OR_CONSENT_CHANGED {\n  emit_elapsed_ms: 1882,\n  verify_elapsed_ms: 79,\n  remaining_ms: 0,\n  claim_pending: true\n}';
+ const journal='LOCAL_MODELED_WORK_RECEIPT_JOURNAL_HOLD SOWING_REFERENCE PRODUCT_GENERIC_SOWING_WINDOW_EXPIRED { finish_elapsed_ms: 40, remaining_ms: 2, claim_pending: true }';
+ const result=receiptHolds([hold,journal].join('\n'));
+ assert.equal(result.length,2);assert.deepEqual(result[0],{marker:'LOCAL_MODELED_WORK_RECEIPT_HOLD',candidate_id:'SOWING_REFERENCE',reason:'PREPARED_INPUT_OR_CONSENT_CHANGED',emit_elapsed_ms:1882,verify_elapsed_ms:79,remaining_ms:0,claim_pending:true,diagnostic_only:true,independent_claim_or_outcome_proof:false});
+ assert.equal(result[1].finish_elapsed_ms,40);
+ for(const invalid of [hold.replace('SOWING_REFERENCE','PRIVATE_CANDIDATE'),hold.replace('PREPARED_INPUT_OR_CONSENT_CHANGED','PRIVATE_SECRET'),hold.replace('1882','-2'),hold.replace('claim_pending: true','claim_pending: false'),hold.replace('remaining_ms: 0','private: 123, remaining_ms: 0')])assert.deepEqual(receiptHolds(invalid),[]);
+});
+test('pending source presence observation uses exact plan and counts only; read faults or malformed rows remain unknown',async()=>{
+ const program={fact_id:'plan',payload:{tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr'}},progress={counts:{WORK_CLAIM:2,WORK_RECEIPT:1}};
+ let calls=0;const db={query:async(sql,args)=>{calls++;assert(sql.includes("COALESCE(record_json#>>'{payload,scope,program_fact_id}',record_json#>>'{payload,program_fact_id}')=$9"));assert.deepEqual(args.slice(2),['t','p','g','f','s','pr','plan']);return {rows:[{type:'modeled_sowing_run_started_v1',n:1}]}}};
+ const v=await pendingRunCounts(db,program,progress);assert.equal(v.start_fence_count,1);assert.equal(v.run_proof_count,0);assert.equal(v.independent_work_outcome_proof,false);assert.equal(v.source_presence_only,true);assert(!JSON.stringify(v).includes('plan'));
+ assert.equal(await pendingRunCounts(db,program,{counts:{WORK_CLAIM:2,WORK_RECEIPT:2}}),null);assert.equal(calls,1);
+ assert.equal(await pendingRunCounts({query:async()=>{throw Error('UNAVAILABLE')}},program,progress),null);
+ for(const rows of [[{type:'private',n:1}],[{type:'modeled_sowing_run_started_v1',n:-1}],[{type:'modeled_sowing_run_started_v1',n:1},{type:'modeled_sowing_run_started_v1',n:1}]])assert.equal(await pendingRunCounts({query:async()=>({rows})},program,progress),null);
+ const no=await pendingRunCounts({query:async()=>({rows:[]})},program,progress);assert.equal(no.start_fence_count,0);assert.equal(no.run_proof_count,0);
+});
+
+
+test('expired exact pending coupled work ends only the disposable acceptance observation; never interprets or resends unknown work',()=>{
+ const source={schema:'geox.local-owner-manitoba-coupled-sowing-model-sources.v1',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,workspace_approval_ref:'owner',model_work_approval_ref:'joint',valid_until_ms:300000,synchronized_model:{window:{start_ms:100000,end_ms:270000}},current_field:{window:{start_ms:90000,end_ms:280000}}};
+ const owner={approval_ref:'owner',modeled_work:{generic_joint_side_band_p_approval_ref:'joint'}},scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'pf'},program={fact_id:'pf',payload:scope},counts={WORK_CLAIM:2,WORK_RECEIPT:1,CHECKPOINT:102};
+ const sign=(candidate_id,extra={})=>{const body={candidate_id,scope,program_fact_id:'pf',approval_ref:'a',prepared_at_ms:110000,valid_until_ms:170000,test_only:true,production_hold:true,physical_execution:false,action_authority:false,...extra};return {...body,receipt_id:'receipt-'+candidate_id,input_sha256:digest(body)}};
+ const n=sign('N_BASE_REFERENCE'),s=sign('SOWING_REFERENCE',{model_sowing_proof:{},joint_side_band_p:{qualification:{model_joint_side_band_p_approval_ref:'joint'}}});
+ const row=(kind,w,time)=>{const event=kind==='WORK_CLAIM'?{kind,prepared:w}:{kind,receipt:{prepared:w,receipt_id:w.receipt_id,input_sha256:w.input_sha256}};const body={scope,approval_ref:'a',event,test_only:true,physical_execution:false,action_authority:false};return {source:'fop/autonomous/product-model/test-only/v1',occurred_at:new Date(time).toISOString(),fact_id:'fop_product_model_'+digest([Object.values(scope),'a',kind,w.receipt_id]),record_json:{type:'fop_autonomous_product_model_test_only_v1',payload:{...scope,approval_ref:'a',kind,body,body_sha256:digest(body)}}}};
+ const rows=[row('WORK_CLAIM',n,120000),row('WORK_RECEIPT',n,130000),row('WORK_CLAIM',s,140000)];
+ assert.equal(pendingExpired(source,owner,program,counts,rows,169999),null);
+ const first=pendingExpired(source,owner,program,counts,rows,170000);
+ assert(first);assert.equal(first.test_incomplete,false);assert.equal(first.independent_pending_work_outcome_unknown,true);assert.equal(first.prepared_valid_until_ms,170000);
+ assert.equal(pendingExpired(source,owner,program,counts,rows,229999,first).test_incomplete,false);
+ const second=pendingExpired(source,owner,program,counts,rows,230000,first);assert(second.test_incomplete);assert(second.independent_pending_work_outcome_unknown);assert(second.observed_at_ms<second.window_end_ms);
+ assert.equal(pendingExpired(source,owner,program,{...counts,WORK_RECEIPT:2},[...rows,row('WORK_RECEIPT',s,175000)],240000,first),null);
+ assert.equal(pendingExpired(source,owner,{...program,fact_id:'foreign'},counts,rows,240000,first),null);
+ assert.equal(pendingExpired(source,{...owner,approval_ref:'wrong'},program,counts,rows,240000,first),null);
+ assert.equal(pendingExpired(source,owner,program,counts,[...rows,rows[2]],240000,first),null);
+ assert.equal(pendingExpired(source,owner,program,counts,null,240000,first),null);
+ const tamper=structuredClone(rows);tamper[2].record_json.payload.body.event.prepared.valid_until_ms=100000;assert.equal(pendingExpired(source,owner,program,counts,tamper,240000,first),null);
+ for(const bounds of [{prepared_at_ms:99999},{prepared_at_ms:141000},{valid_until_ms:270001}]){const w=sign('SOWING_REFERENCE',{model_sowing_proof:{},joint_side_band_p:{qualification:{model_joint_side_band_p_approval_ref:'joint'}},...bounds});assert.equal(pendingExpired(source,owner,program,counts,[...rows.slice(0,2),row('WORK_CLAIM',w,140000)],300000,first),null);}
+ const changed=[...rows.slice(0,2),row('WORK_CLAIM',sign('SOWING_REFERENCE',{model_sowing_proof:{},joint_side_band_p:{qualification:{model_joint_side_band_p_approval_ref:'joint'}},other:'different'}),140000)];
+ assert.equal(pendingExpired(source,owner,program,counts,changed,240000,first).test_incomplete,false);
+});
+
+
+test('sowing verify rejection exports only bounded typed diagnostics, never scope or retry proof',()=>{
+ const base={stage:'RUN_PROVIDER',run_read_elapsed_ms:42,remaining_ms:0,claim_pending:true,test_only:true,private:'secret'};
+ const line=q=>'LOCAL_MODELED_SOWING_VERIFY_REJECTED '+JSON.stringify(q);
+ assert.deepEqual(verifyRejects(line(base)),[{stage:'RUN_PROVIDER',run_read_elapsed_ms:42,remaining_ms:0,claim_pending:true,test_only:true,diagnostic_only:true,independent_claim_or_outcome_proof:false}]);
+ for(const changes of [{stage:'UNKNOWN_PRIVATE'},{test_only:false},{claim_pending:false},{remaining_ms:-1},{run_read_elapsed_ms:NaN}])assert.deepEqual(verifyRejects(line({...base,...changes})),[]);
+ assert.deepEqual(verifyRejects('LOCAL_MODELED_SOWING_VERIFY_REJECTED malformed'),[]);
+});

@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 
-import { resolveDeviceTemplateV1, type DeviceTemplateSkillBindingV1 } from "../domain/device_templates/device_templates_v1.js";
+import { resolveDeviceTemplateV1, type DeviceTemplateSkillBindingV1, type ResolvedDeviceTemplateV1 } from "../domain/device_templates/device_templates_v1.js";
+import {resolveRegisteredDeviceTemplateV1,DeviceTemplatePackageErrorV1} from "../domain/device_templates/registered_device_template_v1.js";
 import { appendSkillBindingFact } from "../domain/skill_registry/facts.js";
 
 type TenantTriple = {
@@ -78,11 +79,11 @@ export async function ensureDeviceSkillBindingStatusRuntimeV1(db: Pool | PoolCli
 
 export async function validateDeviceRequiredObservationSkillBindingsV1(
   db: Pool | PoolClient,
-  input: TenantTriple & { device_id: string; template_code?: string | null }
+  input: TenantTriple & { device_id: string; template_code?: string | null; resolved_template?: ResolvedDeviceTemplateV1 }
 ): Promise<{ binding_status: "binding_valid" | "binding_invalid"; missing_required_observation_skills: string[] }> {
   await ensureDeviceSkillBindingStatusRuntimeV1(db);
 
-  const template = resolveDeviceTemplateV1(input.template_code);
+  const template = input.resolved_template??resolveDeviceTemplateV1(input.template_code);
   const existingRows = await listLatestDeviceSkillBindingRows(db, input, input.device_id);
   const activeSkillKeys = new Set(existingRows.filter((x) => x.status === "ACTIVE").map((x) => `${x.skill_id}::${x.version}`));
 
@@ -123,10 +124,25 @@ export async function reconcileDeviceTemplateSkillBindingsV1(
   input: TenantTriple & {
     device_id: string;
     template_code?: string | null;
+    resolved_template?: ResolvedDeviceTemplateV1;
     missing_required_mode?: "fail" | "autofill";
   }
 ): Promise<{ auto_bound_required_observation_skills: string[]; auto_bound_default_inference_skills: string[]; binding_status: "binding_valid" | "binding_invalid" }> {
-  const template = resolveDeviceTemplateV1(input.template_code);
+  // Field binding is not template installation. Existing registered devices
+  // retain their own package version and cannot be implicitly reactivated.
+  if(!input.resolved_template&&!input.template_code){
+    const q=await db.query(`SELECT record_json#>'{payload,device_template_registry_ref}' AS pin,record_json#>>'{payload,device_template}' AS code
+      FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[input.tenant_id,input.device_id]);
+    const reg=q.rows[0];
+    if(reg?.pin){
+      const no={auto_bound_required_observation_skills:[],auto_bound_default_inference_skills:[],binding_status:'binding_invalid' as const};
+      if(q.rows.length!==1)return no;
+      let current:ResolvedDeviceTemplateV1|null=null;try{current=await resolveRegisteredDeviceTemplateV1(db,input,reg.code);}catch(e){if(!(e instanceof DeviceTemplatePackageErrorV1))throw e;return no;}
+      if(!current?.registry_ref||current.registry_ref.definition_fact_id!==reg.pin.definition_fact_id||current.registry_ref.version!==reg.pin.version)return no;
+      const check=await validateDeviceRequiredObservationSkillBindingsV1(db,{...input,resolved_template:current,template_code:reg.code});return {...no,binding_status:check.binding_status};
+    }
+  }
+  const template = input.resolved_template??resolveDeviceTemplateV1(input.template_code);
   const mode = input.missing_required_mode ?? "autofill";
 
   const existingRows = await listLatestDeviceSkillBindingRows(db, input, input.device_id);
@@ -185,7 +201,7 @@ export async function reconcileDeviceTemplateSkillBindingsV1(
     project_id: input.project_id,
     group_id: input.group_id,
     device_id: input.device_id,
-    template_code: template.template_code,
+    template_code: template.template_code,resolved_template:template,
   });
 
   return {

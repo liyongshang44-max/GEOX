@@ -24,6 +24,11 @@ export function registerManagerObservationHistoryV1(app:FastifyInstance,pool:Poo
    authority.assertCurrent(a,field_id,'READ_FIELD_GEOMETRY');
    // Grant may expire during query; do not return a result beyond that window.
    if(p.items.some(i=>!grants.some(g=>g.dataset_id===i.dataset_id&&g.approval_ref===i.data_use.approval_ref&&Date.parse(g.expires_at)>Date.now())))throw Error('DISPLAY_GRANT_EXPIRED');
+   // Source authority is independent of geometry and may be withdrawn
+   // during this read. Re-resolve it; never return a stale grant's rows.
+   const live=config?await config.resolveDisplayGrants(a):[];
+   authority.assertCurrent(a,field_id,'READ_FIELD_GEOMETRY');
+   if(!Array.isArray(live)||live.length>100||p.items.some(i=>!live.some(g=>g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&g.field_id===field_id&&g.customer_visible===true&&g.permission==='CANONICAL_OBSERVATION_DISPLAY'&&g.dataset_id===i.dataset_id&&g.source_use_policy_ref===i.source_reference.use_policy_ref&&g.approval_ref===i.data_use.approval_ref&&(g.season_id===undefined&&g.zone_id===undefined||g.season_id===i.scope.season_id&&g.zone_id===i.scope.zone_id)&&Date.parse(g.expires_at)>Date.now())))throw Error('DISPLAY_GRANT_EXPIRED');
    // Return the original projection metadata as well as existing Manager fields.
    // No browser-generated scope, pagination time or scientific authority.
    return reply.send({ok:true,...p});

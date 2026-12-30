@@ -17,10 +17,27 @@ const denied=():never=>{throw new ManagerAuthorityErrorV1(403,"PRIVATE_REVIEWED_
 type ScienceMode="CAPTURE"|"CURRENT"|"REPLAY";
 type NativeAuthorityRef={kind:string;logicalId:string;version:string;semanticHash:string};
 const authority=(r:any,expected:string):r is NativeAuthorityRef=>r?.kind===expected&&typeof r.logicalId==="string"&&!!r.logicalId&&typeof r.version==="string"&&!!r.version&&typeof r.semanticHash==="string"&&/^sha256:[a-f0-9]{64}$/.test(r.semanticHash);
+type PdfFieldProofV2={qualifiedKnowledgeRef:NativeAuthorityRef;reviewRef:NativeAuthorityRef;claimRef:NativeAuthorityRef;locator_sha256:string};
+type NativeReviewedChainV1={originalRef:NativeAuthorityRef;qualifiedKnowledgeRef:NativeAuthorityRef;reviewRef:NativeAuthorityRef};
+type NativeReviewedPdfChainV2={schema:'GEOX_REVIEWED_PDF_SOWING_CHAIN_V2';originalRef:NativeAuthorityRef;fields:{density:PdfFieldProofV2;depth_cm:PdfFieldProofV2}};
+const exact=(v:any,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const validPdfFieldProof=(x:any)=>exact(x,['qualifiedKnowledgeRef','reviewRef','claimRef','locator_sha256'])&&authority(x.qualifiedKnowledgeRef,'QualifiedKnowledge')&&authority(x.reviewRef,'SourceFaithfulReviewDecision')&&authority(x.claimRef,'Claim')&&sha(x.locator_sha256);
+function reviewedChainMatches(c:any,r:Record<string,any>){
+ if(!c||!authority(c.originalRef,'SourceArtifact'))return false;
+ if(c.schema==='GEOX_REVIEWED_PDF_SOWING_CHAIN_V2'){
+  if(!exact(c,['schema','originalRef','fields'])||!exact(c.fields,['density','depth_cm'])||!validPdfFieldProof(c.fields.density)||!validPdfFieldProof(c.fields.depth_cm))return false;
+  const {density,depth_cm}=c.fields;
+  if(['qualifiedKnowledgeRef','reviewRef','claimRef'].some(k=>digest(density[k])===digest(depth_cm[k])))return false;
+  const locator=typeof r.source_locator==='string'?/^pdf-page:([1-9]\d?):([1-9]\d?)$/.exec(r.source_locator):null;
+  return !!locator&&Number(locator[1])<=80&&Number(locator[2])<=80&&r.review_ref==='adr-k03-pdf-pair:'+digest(c.fields);
+ }
+ // Legacy canonical byte-range authority unchanged; unknown discriminants cannot fall back.
+ return c.schema===undefined&&authority(c.qualifiedKnowledgeRef,'QualifiedKnowledge')&&authority(c.reviewRef,'SourceFaithfulReviewDecision')&&r.review_ref==='adr-k03:'+digest(c.reviewRef);
+}
 type NativeReviewedProjectionV1={
  reviewed_reference:Record<string,any>;
  reviewed_reference_pin:ScienceSourceSelectionV1[number];
- common:{originalRef:NativeAuthorityRef;qualifiedKnowledgeRef:NativeAuthorityRef;reviewRef:NativeAuthorityRef};
+ common:NativeReviewedChainV1|NativeReviewedPdfChainV2;
  field_grant_ref:string;
  boundary_sha256:string;
 };
@@ -31,6 +48,10 @@ type VerifiedSelection={
  actor_id:string; credential_ref:string; field_grant_ref:string; boundary_sha256:string;
  projection:NativeReviewedProjectionV1;
 };
+// A native authority may positively report that this plan has no selected
+// reviewed PDF. Denial, expiry, missing proof or an unavailable authority is
+// not that state; null still denies. No marker can satisfy a retained pin.
+type NoReviewedSourceSelected={status:'NO_REVIEWED_SOURCE_SELECTED';organization_id:string;tenant_id:string;actor_id:string;credential_ref:string;field_grant_ref:string;program_fact_id:string};
 type SelectionKey={authority:ManagerAuthorityV1; program:ProgramFactV1; mode:ScienceMode; retainedProjectionSha256:string|null};
 
 // Explicit server-only TEST_ONLY composition. The synchronous selector must
@@ -39,7 +60,7 @@ type SelectionKey={authority:ManagerAuthorityV1; program:ProgramFactV1; mode:Sci
 // retained selection by pin for REPLAY, never by "latest". No consumer fallback.
 export function createManagerReviewedSowingReaderV1(config:{
  testOnly:true;
- resolveVerified:(key:SelectionKey)=>VerifiedSelection|null;
+ resolveVerified:(key:SelectionKey)=>VerifiedSelection|NoReviewedSourceSelected|null;
  assertFieldAuthority:(authority:ManagerAuthorityV1, fieldId:string)=>void;
 }):ProductionScienceReaderV1 {
  if(config?.testOnly!==true||typeof config.resolveVerified!=="function"||typeof config.assertFieldAuthority!=="function")throw Error("REVIEWED_SOWING_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED");
@@ -53,13 +74,16 @@ export function createManagerReviewedSowingReaderV1(config:{
   const resolve=()=>{
    config.assertFieldAuthority(a,field);
    const row=config.resolveVerified({authority:a,program:p,mode,retainedProjectionSha256:retainedPin?.sha256??null});
+   if(row&&'status' in row){
+    if(mode==='REPLAY'||!exact(row,['status','organization_id','tenant_id','actor_id','credential_ref','field_grant_ref','program_fact_id'])||row.status!=='NO_REVIEWED_SOURCE_SELECTED'||!row.organization_id||row.tenant_id!==a.tenant_id||row.actor_id!==a.actor_id||row.credential_ref!==a.credential_ref||row.field_grant_ref!==a.grant_source_ref.id||row.program_fact_id!==p.fact_id)return denied();
+    return null;
+   }
    const v=row?.projection,r=v?.reviewed_reference,k=v?.reviewed_reference_pin,c=v?.common;
    if(!row||row.usage!==use||typeof row.organization_id!=="string"||!row.organization_id||row.tenant_id!==a.tenant_id||row.actor_id!==a.actor_id||row.credential_ref!==a.credential_ref||
       row.field_grant_ref!==a.grant_source_ref.id||!sha(row.boundary_sha256)||row.boundary_sha256!==v?.boundary_sha256||row.field_grant_ref!==v?.field_grant_ref||
       !r||!sameScope(r.scope,s)||r.season_id!==s.season_id||r.schema!=="GEOX_REVIEWED_CUSTOMER_SOWING_V1"||
       !k||k.role!==pinRole||k.ref!==r.fact_id||!sha(k.sha256)||k.sha256!==r.content_sha256||
-      !c||!authority(c.originalRef,"SourceArtifact")||!authority(c.qualifiedKnowledgeRef,"QualifiedKnowledge")||!authority(c.reviewRef,"SourceFaithfulReviewDecision")||
-      r.review_ref!=="adr-k03:"+digest(c.reviewRef)||typeof r.issued_at!=="string"||typeof e.decision_cutoff!=="string"||r.issued_at>e.decision_cutoff)return denied();
+      !reviewedChainMatches(c,r)||typeof r.issued_at!=="string"||typeof e.decision_cutoff!=="string"||r.issued_at>e.decision_cutoff)return denied();
    const {content_sha256,...body}=r;
    if(digest(body)!==content_sha256)return denied();
    const projectionSha=digest({organization_id:row.organization_id,tenant_id:row.tenant_id,field_grant_ref:row.field_grant_ref,
@@ -67,7 +91,9 @@ export function createManagerReviewedSowingReaderV1(config:{
    if(retainedPin&&retainedPin.sha256!==projectionSha)return denied();
    return {r,k,projectionSha};
   };
-  const first=resolve(),r=structuredClone(first.r);
+  const first=resolve();
+  if(!first){config.assertFieldAuthority(a,field);if(resolve()!==null)return denied();return null;}
+  const r=structuredClone(first.r);
   issuedReferences.set(r,first.projectionSha);
   const siteBody={scope:r.scope,season_id:r.season_id,fact_id:"reviewed-site:"+first.projectionSha,issued_at:r.issued_at,
    region:r.region,reference_applicability:"REFERENCE_DOMAIN_MATCHED",season_start_date:r.season_start_date,season_end_date:r.season_end_date,
@@ -75,6 +101,6 @@ export function createManagerReviewedSowingReaderV1(config:{
   const site={...siteBody,content_sha256:digest(siteBody)};
   const selection:ScienceSourceSelectionV1=[{role:reviewedSowingProjectionRole,ref:"sha256:"+first.projectionSha,sha256:first.projectionSha},{role:"sowing.site",ref:site.fact_id,sha256:site.content_sha256},first.k];
   if(mode==="REPLAY"&&digest(selection)!==digest(retained))return denied();
-  return {inputs:{sowing:{site,reviewed_reference:r}},selection,assertCurrent:()=>{if(resolve().projectionSha!==first.projectionSha)denied();}};
+  return {inputs:{sowing:{site,reviewed_reference:r}},selection,assertCurrent:()=>{if(resolve()?.projectionSha!==first.projectionSha)denied();}};
  };
 }
