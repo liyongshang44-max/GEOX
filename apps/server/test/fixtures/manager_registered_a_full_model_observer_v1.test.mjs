@@ -7,6 +7,11 @@ test('immutable paired source window expiry only stops incompletely settled orig
  assert(expired(source,owner,c,180));assert(!expired(source,owner,c,179));assert(!expired(source,owner,{...c,WORK_CLAIM:2},180));assert(!expired(source,owner,{...c,WORK_RECEIPT:0},180));assert(!expired({...source,action_authority:true},owner,c,180));assert(!expired({...source,workspace_approval_ref:'foreign'},owner,c,180));assert(!expired({...source,valid_until_ms:100},owner,c,180));
 });
 
+test('native plan timing substages are typed diagnostics; no arbitrary fields or cross-marker timing',()=>{
+ const marker='LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING',x={engineering_ms:1,exhaustion_ms:1,resource_ms:19099,remaining_ms:47512,candidate_count:2,test_only:true,post_resource_grant_settled_ms:10,n_qualification_gate_ms:5,n_qualification_attempted:false,coupled_release_ms:47000,coupled_release_attempted:true,retained_checkpoint_ms:400,retained_checkpoint_attempted:true,final_projection_ms:30,work_observer_ms:67};
+ const line=(m,v)=>m+' '+JSON.stringify(v),r=sanitized([line(marker,{...x,private:'secret'}),line(marker,{...x,retained_checkpoint_ms:-1,n_qualification_gate_ms:'wrong',n_qualification_attempted:'no'}),line('LOCAL_AUTONOMOUS_SCHEDULER_READ_TIMING',x)].join('\n'));
+ assert.deepEqual(r.entries[0],{marker,...x});assert(!('retained_checkpoint_ms' in r.entries[1]));assert(!('n_qualification_gate_ms' in r.entries[1]));assert(!('n_qualification_attempted' in r.entries[1]));assert(!('coupled_release_ms' in r.entries[2]));assert(!('work_observer_ms' in r.entries[2]));
+ });
 test('coupled release diagnostic retains exact reason budget and window but never arbitrary source bytes',()=>{
  const result=sanitized('LOCAL_COUPLED_SOWING_RELEASE_HOLD '+JSON.stringify({reason:'COUPLED_CURRENT_COMMON_WINDOW_OR_SOURCE_NOT_CURRENT',category:'MANITOBA_CURRENT_NUTRIENT_PROOF_REQUIRED',checked_at_ms:100,minimum_execution_budget_ms:80,reference_window:{start_ms:20,end_ms:160},private:'not permitted'}));
  assert.equal(result.observed_entries,1);assert.deepEqual(result.entries[0],{marker:'LOCAL_COUPLED_SOWING_RELEASE_HOLD',reason:'COUPLED_CURRENT_COMMON_WINDOW_OR_SOURCE_NOT_CURRENT',category:'MANITOBA_CURRENT_NUTRIENT_PROOF_REQUIRED',checked_at_ms:100,minimum_execution_budget_ms:80,reference_window:{start_ms:20,end_ms:160}});
@@ -146,4 +151,13 @@ test('adjacent target uses original exact independently approved schedule, not w
  const args={template:seal(t),environment:seal(e),owner,program};assert.equal(originalAdjacentHour(args),h);
  assert.equal(originalAdjacentHour({...args,template:{...args.template,actual_start:start+3600000}}),null);assert.equal(originalAdjacentHour({...args,environment:seal({...e,scope:{...scope,field_id:'foreign'}})}),null);assert.equal(originalAdjacentHour({...args,environment:seal({...e,owner_ref:'foreign'})}),null);
  const shifted={...model,publication_schedule:{...model.publication_schedule,resume_at_ms:h+3600000+600000}};assert.equal(originalAdjacentHour({...args,template:seal({...t,environment_model:shifted}),environment:seal({...e,model:shifted})}),null);
+});
+
+test('source and notification timing are typed observations only and strip all identities',()=>{
+ const source={index:1,actual_observed_at_ms:1000,actual_retained_at:new Date(1001).toISOString(),program_fact_id:'PRIVATE',source_event_ref:'PRIVATE',test_only:true,action_authority:false};
+ const notification={checked_at_ms:1002,elapsed_ms:500,seed_ms:100,band_ms:200,p_ms:200,source_event_present:true,current:true,source_changed:true,eligible_notification:false,seed_resource_present:true,band_resource_present:false,p_resource_present:false,test_only:true,action_authority:false,diagnostic_only:true,independent_claim_or_outcome_proof:false,private:'PRIVATE'};
+ const l=(marker,x)=>marker+' '+JSON.stringify(x);
+ const r=sanitized([l('REGIONAL_COUPLED_CURRENT_SOURCE_RETAINED',source),l('LOCAL_SOWING_NOTIFICATION_TIMING',notification),l('REGIONAL_COUPLED_CURRENT_SOURCE_RETAINED',{...source,index:2}),l('LOCAL_SOWING_NOTIFICATION_TIMING',{...notification,action_authority:true})].join('\n'));
+ assert.equal(r.observed_entries,0);assert(!JSON.stringify(r).includes('PRIVATE'));assert.equal(r.retained_source_timing.observed_entries,1);assert.equal(r.retained_source_timing.entries[0].actual_retained_at_ms,1001);assert.equal(r.notification_timing.observed_entries,1);assert.equal(r.notification_timing.entries[0].source_changed,true);assert.equal(r.notification_timing.entries[0].independent_claim_or_outcome_proof,false);
+ const many=sanitized([...Array(700).fill(l('LOCAL_SOWING_NOTIFICATION_TIMING',notification)),l('LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING',{test_only:true,remaining_ms:7,n_qualification_gate_ms:0}),l('REGIONAL_COUPLED_CURRENT_SOURCE_RETAINED',source)].join('\n'));assert.equal(many.observed_entries,1);assert.equal(many.entries[0].n_qualification_gate_ms,0);assert.equal(many.notification_timing.observed_entries,700);assert.equal(many.notification_timing.entries.length,300);assert.equal(many.retained_source_timing.entries.length,1);
 });

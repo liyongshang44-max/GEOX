@@ -43,22 +43,26 @@ export function createManagerLocalRegisteredSowingProviderV1({referenceProvider,
 // Each native N/P refresh already returns its independently reread current
 // resource evidence (or null). Use that exact result for notification only;
 // the planning, preflight, claim and device still perform their own reads.
-export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP}){
+export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing}){
  let bandStock=null,pStock=null;
- if(band){await refreshBandAdmission();bandStock=await band.refreshResourceState();}
- if(pAsset){await refreshP();pStock=await pAsset.refreshResourceState();}
+ if(band){const t=performance.now();await refreshBandAdmission();bandStock=await band.refreshResourceState();if(timing)timing.band_ms=Math.ceil(performance.now()-t);}
+ if(pAsset){const t=performance.now();await refreshP();pStock=await pAsset.refreshResourceState();if(timing)timing.p_ms=Math.ceil(performance.now()-t);}
  return {bandStock,pStock};
 }
 // A source event is only a notification. Every planning and work consumer
 // still independently checks the exact retained source and authority.
 export async function refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission,refreshP,current,announce}){
- const ref=source.latestObservationRef(),stock=ref?await asset.refreshResourceState():null;
- const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP});
+ const started=performance.now(),ref=source.latestObservationRef(),seedStart=performance.now(),stock=ref?await asset.refreshResourceState():null;
+ const timing={seed_ms:Math.ceil(performance.now()-seedStart),band_ms:0,p_ms:0};
+ const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing});
  // Lane refreshes await independent source/asset reads. Their result must
  // not be announced as an event that changed while those reads were pending.
  // The unchanged periodic subscription retries the new source with its own
  // fresh lane resources, not a reassigned old proof.
- if(!current()||!ref||source.latestObservationRef()!==ref||!(stock||bandStock||pStock))return null;
+ const live=current(),sameRef=!!live&&!!ref&&source.latestObservationRef()===ref,eligible=sameRef&&!!(stock||bandStock||pStock),elapsed_ms=Math.ceil(performance.now()-started);
+ // Diagnostic only: no extra source/read/authority calls; no raw identities.
+ if(elapsed_ms>=1000||live&&ref&&!sameRef)console.log('LOCAL_SOWING_NOTIFICATION_TIMING',JSON.stringify({checked_at_ms:Date.now(),elapsed_ms,...timing,source_event_present:!!ref,current:!!live,source_changed:!!live&&!!ref&&!sameRef,eligible_notification:eligible,seed_resource_present:!!stock,band_resource_present:!!bandStock,p_resource_present:!!pStock,test_only:true,action_authority:false,diagnostic_only:true,independent_claim_or_outcome_proof:false}));
+ if(!eligible)return null;
  const next={ref,pin:ref+':'+digest([stock,bandStock?.capability?.fact_id??null,pStock?.capability?.fact_id??null])};
  announce(next);return next;
 }
