@@ -284,6 +284,14 @@ async function runJointNativeFixture(t,duplicateOnly){
  assert(separate.value.every(Boolean));assert.deepEqual(pairedBindings.value,separate.value);assert.equal(separate.grant_reads,4);assert.equal(pairedBindings.grant_reads,2);assert(pairedBindings.queries<separate.queries);
  console.log('TEST_ONLY_SHARED_STOCK_BINDING_PAIR_PROFILE',{separate:{queries:separate.queries,grant_reads:separate.grant_reads,elapsed_ms:separate.elapsed_ms},paired:{queries:pairedBindings.queries,grant_reads:pairedBindings.grant_reads,elapsed_ms:pairedBindings.elapsed_ms}});
  assert.equal(await sharedReader.readDeviceBindings([seed,'foreign-device']),null);assert.equal(await sharedReader.readDeviceBindings([seed,seed]),null);
+ // Same shared stock native path for one role, including exact original
+ // post-transaction mutation and unauthorized conflicting credential row.
+ assert.deepEqual(await sharedReader.readDeviceBinding(seed),(await sharedReader.readDeviceBindings([seed]))[0]);
+ mutateAfterCommit=true;assert.equal(await sharedReader.readDeviceBinding(seed),null);assert.equal(mutateAfterCommit,false);await db.query('UPDATE public.device_binding_index_v1 SET field_id=$2 WHERE device_id=$1',[seed,'A']);
+ const credential=(await db.query("SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE record_json->>'type'='device_credential_issued_v1' AND record_json#>>'{entity,device_id}'=$1",[seed])).rows[0];assert(credential);
+ const foreignCredential=credential.fact_id+'-foreign-source';await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[foreignCredential,credential.occurred_at,'TEST_ONLY-conflicting-source',JSON.stringify(credential.record_json)]);
+ assert.equal(await sharedReader.readDeviceBinding(seed),null);assert.equal(await sharedReader.readDeviceBindings([seed,device]),null);await db.query('DELETE FROM public.facts WHERE fact_id=$1',[foreignCredential]);assert.deepEqual(await sharedReader.readDeviceBinding(seed),separate.value[0]);
+
  sharedGrantLive=false;assert.equal(await sharedReader.readDeviceBindings([seed,device]),null);sharedGrantLive=true;
  mutateAfterCommit=true;assert.equal(await sharedReader.readDeviceBindings([seed,device]),null);assert.equal(mutateAfterCommit,false);await db.query('UPDATE public.device_binding_index_v1 SET field_id=$2 WHERE device_id=$1',[seed,'A']);assert.deepEqual(await sharedReader.readDeviceBindings([seed,device]),separate.value);
  console.log('JOINT_NATIVE_MODEL_PASS',{seed:1000,p_quantity:pQuantity,p_stock_before:150,p_stock_after:150-pQuantity,actual_wall_ms:r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms,original_receipts:1,actual_consumption:false});

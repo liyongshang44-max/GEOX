@@ -509,7 +509,7 @@ async function readCurrentNativeBindingRowsV1(client,scope,ids,skills){
      AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=d.device_id ORDER BY occurred_at DESC LIMIT 2) z) AS history,
    r.registrations,
    (SELECT COALESCE(jsonb_agg(to_jsonb(z) ORDER BY z.occurred_at DESC),'[]'::jsonb) FROM
-    (SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE source='control' AND record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')
+    (SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')
      AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=d.device_id AND record_json#>>'{payload,credential_id}'=r.registrations->0->>'credential_id'
      ORDER BY occurred_at DESC LIMIT 2) z) AS credentials,
    (SELECT COALESCE(jsonb_agg(to_jsonb(z)),'[]'::jsonb) FROM
@@ -597,6 +597,14 @@ export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,
  const readDeviceBinding=async(device=d.soil_probe_id,tx)=>{
   if(shared){
    if(!deviceIds.includes(device))return null;
+   // Shared stock reads already have an exact bounded native batch resolver.
+   // Route one stock ID through that same two-snapshot validation, instead
+   // of repeating six independent SQL round trips per stock snapshot. Do
+   // not use a review capability or fall back on any failed native fact.
+   const spec=specs.find(x=>x.device_id===device);
+   if(spec&&['SEED_STOCK','N_STOCK','P_STOCK'].includes(spec.role)&&spec.role===spec.assigned_role&&validId(installedResources.get(device)?.skill)){
+    const one=await readDeviceBindings([device],tx);return one?.length===1?one[0]:null;
+   }
    const grant=currentSharedGrant();if(!grant||!grant.device_ids.includes(device))return null;
    let client;
    try{
