@@ -187,18 +187,32 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
    const after=await context();mark('after');if(!after||after.context_sha256!==ctx.context_sha256)return null;
    const body={anchor:ctx.anchor,source_context_sha256:ctx.context_sha256,sowing_receipt:ctx.receipt,sowing_effect_proof:ctx.proof,identity:ctx.identity,
     modeled_sowing_day:w.model_start_day,logical_as_of:iso(Date.parse(w.model_start_day)+records.length*day+12*3600000),days:records,valid_until_ms:Math.min(until,records.at(-1).actual_retained_at_ms+w.max_age_ms),source_semantics:semantics,...flags};
+   if(!noDue(body))return null;
    cached=sealed(body);result='CURRENT';return structuredClone(cached);
   }catch{return null;}finally{try{console.log('LOCAL_MCFT_THERMAL_SOURCE_END '+JSON.stringify({program_fact_id:s.program_fact_id,seq,started_at_ms:wall,observed_at_ms:Date.now(),publish,initial,final,elapsed_ms:Math.ceil(performance.now()-start),phases,day_phases:dayPhases,result,test_only:true}));}catch{}}
  }
+ function noDue(r){
+  if(!r?.days?.length)return false;
+  if(r.days.length===w.daily_extrema.length)return true;
+  const due=settledModeledThermalDueAtV1({world:w,settled_at_ms:r.sowing_effect_proof?.sowing_effect_retained_at_ms,ordinal:r.days.length+1});
+  return due!==null&&Date.now()<due;
+ }
  function start(publish){
   activePublish=publish;
-  active=run(publish).finally(()=>{
+  const finish=result=>{
    active=null;activePublish=false;
-   // Handoff only an explicitly requested writer, once per active reader.
-   // No new reader may overtake the pending request; run() still establishes
-   // fresh owner/context/time/role checks and the original per-day guards.
-   if(queuedWriter){const waiting=queuedWriter;queuedWriter=null;waiting.resolve(start(true));}
-  });
+   if(queuedWriter){const waiting=queuedWriter;queuedWriter=null;
+    // An explicitly requested refresh which overlapped this independent
+    // reader has no writer work if the just-verified exact history is still
+    // current and the next source day is not due. Share this invocation's
+    // result, not a prior cache. Otherwise perform the original fresh
+    // writer run; its invalidation and publication guards remain unchanged.
+    let unchanged=false;try{unchanged=!!result&&assertCurrentSettledThermalHistory(result);}catch{}
+    waiting.resolve(unchanged?structuredClone(result):start(true));
+   }
+   return result;
+  };
+  active=run(publish).then(finish,error=>{finish(null);throw error;});
   return active;
  }
  function launch(publish){
@@ -207,7 +221,7 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
   if(!queuedWriter){let resolve;const promise=new Promise(ok=>{resolve=ok;});queuedWriter={promise,resolve};}
   return queuedWriter.promise;
  }
- const assertCurrentSettledThermalHistory=record=>live()&&!!cached&&Date.now()<cached.valid_until_ms&&exactHash(record)&&digest(record)===digest(cached);
+ const assertCurrentSettledThermalHistory=record=>live()&&!!cached&&Date.now()<cached.valid_until_ms&&noDue(cached)&&exactHash(record)&&digest(record)===digest(cached);
  async function readInTransaction(tx,request){
   try{
    const prior=cached;

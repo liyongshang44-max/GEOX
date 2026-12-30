@@ -124,7 +124,7 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    // Existing real MCFT writer/read-only reader, original retained work
    // receipt and independent seed effect. Only the model world's raw
    // temperatures are inputs; no stage, Kc, dose, receipt or effect is seeded.
-   const world={scope:full,approval_ref:'TEST_ONLY-independent-post-settlement-ambient',approved_at_ms:now,valid_until_ms:until,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false,source_semantics:'INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER',weather_device_id:weather,model_start_day:'2027-05-10',model_end_day:'2027-10-01',day_interval_ms:10000,max_age_ms:90000,daily_extrema:[{min_temp_f:58,max_temp_f:80},{min_temp_f:59,max_temp_f:81}]};
+   const world={scope:full,approval_ref:'TEST_ONLY-independent-post-settlement-ambient',approved_at_ms:now,valid_until_ms:until,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false,source_semantics:'INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER',weather_device_id:weather,model_start_day:'2027-05-10',model_end_day:'2027-10-01',day_interval_ms:10000,max_age_ms:90000,publication_schedule:{semantics:'INDEPENDENT_PREDECLARED_MODELED_DAY_PUBLICATION_NOT_WORK_TRIGGERED',pause_after_count:2,resume_at_ms:until-1000},daily_extrema:[{min_temp_f:58,max_temp_f:80},{min_temp_f:59,max_temp_f:81},{min_temp_f:60,max_temp_f:82}]};
    let weatherCurrent=true;
    const currentReceipt=async()=>{const j=await journal.readWorkReceiptState();return !j.work_pending&&j.work_receipts.length===1?j.work_receipts[0]:null;};
    let proofReads=0, dateReads=0, dateCurrent=true,revokeWithinDate=false,proofGate=null;
@@ -144,11 +144,11 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    const settle=proof.sowing_effect_retained_at_ms;
    // Real active read, not a mocked source result. Explicit writer is
    // requested while the original proof read is deliberately waiting.
-   const overlap=async({revoke=false,close=false,source=thermal}={})=>{
+   const overlap=async({revoke=false,close=false,source=thermal,beforeRelease}={})=>{
     let entered,release;const arrived=new Promise(ok=>entered=ok),wait=new Promise(ok=>release=ok);
     proofGate={entered,wait};const reader=source.readCurrentSettledThermalHistory();await arrived;
     const a=source.refresh(),b=source.refresh();await new Promise(ok=>setImmediate(ok));
-    if(revoke)weatherCurrent=false;if(close)source.close();release();
+    if(revoke)weatherCurrent=false;if(close)source.close();if(beforeRelease)await beforeRelease();release();
     return Promise.all([reader,a,b]);
    };
    assert(Date.now()<settle+10000);assert.deepEqual(await overlap(),[null,null,null]);assert.equal(await rawCounts(),0);
@@ -170,6 +170,26 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    assert.equal(await rawCounts(),2);
    weatherCurrent=true;
    const restored=await thermal.refresh();assert.deepEqual(restored,snapshot);assert.equal(await rawCounts(),2);
+   // Two retained days are current; the third independent source day is
+   // predeclared beyond this local run. An overlapping no-work refresh must
+   // not invalidate the same reader's exact snapshot at promise handoff.
+   assert(Date.now()<world.publication_schedule.resume_at_ms);
+   let handoffEntered,handoffRelease;
+   const handoffArrived=new Promise(ok=>handoffEntered=ok),handoffWait=new Promise(ok=>handoffRelease=ok);
+   proofGate={entered:handoffEntered,wait:handoffWait};
+   const finalReader=thermal.readCurrentSettledThermalHistory();await handoffArrived;
+   const finalWriter=thermal.refresh(),finalWriterJoined=thermal.refresh();
+   handoffRelease();const finalRead=await finalReader;
+   const exactCurrentAtReaderReturn=thermal.assertCurrentSettledThermalHistory(finalRead);
+   const [finalWrite,finalJoined]=await Promise.all([finalWriter,finalWriterJoined]);
+   console.log('TEST_ONLY_SETTLED_READ_QUEUED_WRITER_IMMEDIATE_CURRENT',{exact_current_at_reader_return:exactCurrentAtReaderReturn,reader_days:finalRead?.days.length,writer_days:finalWrite?.days.length,retained_days:await rawCounts(),scheduled_days:world.daily_extrema.length,next_due_ms:world.publication_schedule.resume_at_ms});
+   assert.deepEqual(finalRead,restored);assert.deepEqual(finalWrite,restored);assert.deepEqual(finalJoined,restored);
+   assert.equal(exactCurrentAtReaderReturn,true,'unchanged queued writer must not invalidate fresh reader at handoff');
+   weatherCurrent=false;assert.equal(thermal.assertCurrentSettledThermalHistory(finalRead),false);weatherCurrent=true;
+   world.daily_extrema[0].min_temp_f++;assert.equal(thermal.assertCurrentSettledThermalHistory(finalRead),false);world.daily_extrema[0].min_temp_f--;
+   assert.deepEqual(await overlap({beforeRelease:()=>query("UPDATE facts SET record_json='{}'::jsonb WHERE fact_id=$1",[original.fact_id])}),[null,null,null]);assert.equal(thermal.assertCurrentSettledThermalHistory(finalRead),false);assert.equal(await rawCounts(),2);
+   await query('UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1',[original.fact_id,JSON.stringify(original.record_json)]);
+   assert.deepEqual(await thermal.readCurrentSettledThermalHistory(),restored);
    console.log('POST_SETTLEMENT_NATIVE_MCFT_THERMAL_PASS',{retained_days:restored.days.length,matched_sowing_receipt:true,missing_effect_blocked:true,source_interrupted:true,source_restored:true,duplicate_days:0,test_only:true,physical_execution:false});
   }
  }else {assert.equal(asset.fieldWork.readModeledSowingEffectProof,undefined);assert.equal(Number((await query("SELECT count(*) n FROM facts WHERE source='test-only/independent-modeled-sowing-effect/v1'")).rows[0].n),0);}
