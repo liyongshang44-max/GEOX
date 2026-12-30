@@ -173,7 +173,10 @@ export function prepareManagerLocalGenericSowingAssetV1({pool,writerPool,install
   await ingest('receipt_token','sha256',work.input_sha256,completed_at_ms);
   if(!await authorized()||!assertModeledSowingProofCurrent(work.model_sowing_proof)||Date.now()>=work.valid_until_ms)return null;
   await ingest('receipt_quantity','seed',observed_quantity,completed_at_ms);
-  const q=await raw('receipt_quantity',true,completed_at_ms),token=await raw('receipt_token',true,completed_at_ms);
+  // Both original raw receipt writes have already completed. Read the
+  // exact two metrics at the same original wall time in a fresh snapshot.
+  // The original per-metric unique/raw integrity checks still apply.
+  const [q,token]=await readManagerLocalSimulatedRawBatchV1(pool,field,device,['receipt_quantity','receipt_token'],true,completed_at_ms)??[];
   return q?.unit==='seed'&&q.value===observed_quantity&&token?.unit==='sha256'&&token.value===work.input_sha256&&await authorized()?normalizedRef('receipt_quantity','seed',observed_quantity,completed_at_ms,q.ref):null;
  }
  async function effectCurrent(receipt,allowPublish=false){

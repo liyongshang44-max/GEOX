@@ -18,6 +18,14 @@ test('fresh native batch preserves exact raw validation and reduces SQL calls', 
   n=0;const start=performance.now();let next;for(let i=0;i<10;i++)next=await batch(pool,scope,device,metrics);const batchMs=performance.now()-start;assert.equal(n,10);assert.deepEqual(next,old);
   assert.deepEqual(await batch(pool,scope,device,[metrics[1],'missing'],false,t),[await single(pool,scope,device,metrics[1],false,t),{absent:true,max:0}]);
   assert.deepEqual(await batch(pool,scope,device,[metrics[1]],true),[null]); // two rows, unique rejects
+  // Exact emitter pair at its actual completion time. Earlier/later
+  // observations are not interchangeable. Preserve both unique modes.
+  const pair=['receipt_token','receipt_quantity'];for(const m of pair){await write(m,t-1000);await write(m,t);await write(m,t+1);}
+  for(const unique of [true,false]){n=0;const old=await Promise.all(pair.map(m=>single(pool,scope,device,m,unique,t)));assert.equal(n,2);n=0;const batched=await batch(pool,scope,device,pair,unique,t);assert.equal(n,1);assert.deepEqual(batched,old);assert(batched.every(x=>x.max===t));}
+  await write(pair[0],t,{},'-duplicate');for(const unique of [true,false])assert.equal((await batch(pool,scope,device,pair,unique,t))[0],null);
+  await db.query("DELETE FROM public.facts WHERE record_json#>>'{payload,metric}'=$1 AND occurred_at=$2::timestamptz",[pair[1],new Date(t).toISOString()]);for(const unique of [true,false])assert.deepEqual((await batch(pool,scope,device,pair,unique,t))[1],{absent:true,max:0});
+  await write(pair[1],t,{formal_eligible:true});assert.equal((await batch(pool,scope,device,pair,true,t))[1],null);
+
   // New after prior batch: duplicate-timestamp corruption, latest malformed
   // evidence, changed stock and future row must all be reread, not cached.
   await write(metrics[0],t,{},'-duplicate');await write(metrics[1],t+1,{formal_eligible:true});await write(metrics[2],t+1,{value:149});await write(metrics[3],Date.now()+100000);

@@ -188,6 +188,17 @@ test('normal coupled installed P pin refresh rereads independent source exactly 
  const result={source_reads:sourceReads-before.sourceReads,source_fixture_sql_reads:sourceSqlReads-before.sourceSqlReads,retained_pin_sql_reads:sqlReads-before.sqlReads,sql_writes:sqlWrites-before.sqlWrites,elapsed_ms:performance.now()-start};
  console.log('D115_COUPLED_INSTALLED_P_REFRESH_PROFILE',JSON.stringify(result));assert.equal(result.source_reads,8,'one complete source read per idle valid installed P pin refresh');assert.equal(result.source_fixture_sql_reads,8);assert.equal(result.retained_pin_sql_reads,8);assert.equal(result.sql_writes,0);
  console.log('PASS_D115_COUPLED_INSTALLED_P_REFRESH_PROFILE',JSON.stringify(result));
+ // Original actual host comparator versus the combined final comparator.
+ // Source is a synthetic retained SQL fixture, not a same-18-device run.
+ const profile=async(fn)=>{const before={sourceReads,sourceSqlReads,sqlReads,sqlWrites};const t=performance.now();assert(await fn());return {source_reads:sourceReads-before.sourceReads,source_sql:sourceSqlReads-before.sourceSqlReads,pin_sql:sqlReads-before.sqlReads,writes:sqlWrites-before.sqlWrites,elapsed_ms:performance.now()-t};};
+ const oldCompare=await profile(async()=>await host.assertSeedPathCurrent(first.path.record_json.payload)&&await host.compareP(first.admission));
+ const combinedCompare=await profile(()=>host.assertPBandAndSeedPathCurrent(first.admission,first.path.record_json.payload));
+ assert.equal(oldCompare.source_reads,2);assert.equal(oldCompare.source_sql,2);assert.equal(oldCompare.pin_sql,2);assert.equal(combinedCompare.source_reads,1);assert.equal(combinedCompare.source_sql,1);assert.equal(combinedCompare.pin_sql,1);assert.equal(oldCompare.writes,0);assert.equal(combinedCompare.writes,0);
+ console.log('D118_ACTUAL_HOST_COMPARATOR_PROFILE',JSON.stringify({old:oldCompare,combined:combinedCompare,source_fixture_only:true}));
+ assert.equal(await host.assertPBandAndSeedPathCurrent(first.admission,{...first.path.record_json.payload,seed_depth_cm:999}),false);
+ await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id=$2",[JSON.stringify({type:'corrupt'}),first.path.fact_id]);assert.equal(await host.assertPBandAndSeedPathCurrent(first.admission,first.path.record_json.payload),false);await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id=$2",[JSON.stringify(first.path.record_json),first.path.fact_id]);
+ serviceLive=false;assert.equal(await host.assertPBandAndSeedPathCurrent(first.admission,first.path.record_json.payload),false);serviceLive=true;
+
  for(const mutation of [{...rawSource,scope:{...scope,field_id:'foreign'}},{...rawSource,revision:2},{...rawSource,original:'changed'}]){
   await db.query("UPDATE facts SET record_json=$1::jsonb WHERE fact_id='source-fixture'",[JSON.stringify(mutation)]);assert.equal(await host.refreshP(),null);
  }

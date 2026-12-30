@@ -78,14 +78,23 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
   const pathPin=async v=>fieldSource.assertSeedPathPinCurrent(v)===true&&await readPin(a)&&fieldSource.assertSeedPathPinCurrent(v)===true;
   const [proof,lot,s]=await Promise.all([readCurrentModeledBandApplicationResourceProofV1({db:pool,readAdmission:admission,assertSourceCurrent:scopedPins?readPin:assertAdmission,readConnectionGrant:installation.readConnectionGrant,assertSeedPathCurrent:scopedPins?pathPin:fieldSource.assertSeedPathCurrent}),fact(pool,a.product_lot_ref),start?.stock??load(a)]),cap=proof?.capability;
   if(cap?.status!=='READ_ONLY_MODELED_BAND_RESOURCE_CURRENT'||!lot||digest(lot.record_json)!==a.product_lot_sha256||!s||s.absent||s.stock!==cap.available_modeled_product_kg)return hold('P_INDEPENDENT_CAPABILITY_LOT_OR_STOCK_NOT_CURRENT');
-  const path=await fact(pool,a.seed_path_ref);if(!path||path.source!=='test-only/independent-modeled-seed-path/v1'||digest(path.record_json)!==a.seed_path_sha256||!await fieldSource.assertSeedPathCurrent(path.record_json.payload))return hold('P_EXACT_SEED_PATH_NOT_CURRENT');
-  // A previously retained immutable capability is independently read
-  // and must match exactly. Never rewrite a conflict or duplicate INSERT.
-  const ref='model-band-resource-'+digest(cap),stored=await fact(pool,ref),snapshot=stored?(stored.source===capSource&&at(stored.occurred_at)===cap.observed_at_ms&&eq(stored.record_json,{type:'modeled_band_resource_snapshot_v1',payload:cap})?envelope(stored):null):await retain(ref,capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
+  // Existing immutable capability: only the host with the explicit joint
+  // admission/path checker can fold the two final independent source reads
+  // into one. No new retention happens on this path; exact path bytes and
+  // pins still checked now, and the full native/source recheck follows.
+  const ref='model-band-resource-'+digest(cap),path=await fact(pool,a.seed_path_ref);
+  const combinedSupported=scopedPins&&typeof fieldSource.assertPBandAndSeedPathCurrent==='function';
+  const alreadyRetained=combinedSupported?await fact(pool,ref):null,combinedFinal=!!alreadyRetained;
+  if(!path||path.source!=='test-only/independent-modeled-seed-path/v1'||digest(path.record_json)!==a.seed_path_sha256||!(combinedFinal?await pathPin(path.record_json.payload):await fieldSource.assertSeedPathCurrent(path.record_json.payload)))return hold('P_EXACT_SEED_PATH_NOT_CURRENT');
+  // Never rewrite a conflict or duplicate INSERT. A new capability always
+  // retains the original full independent path check before writing.
+  const stored=await fact(pool,ref);
+  if(combinedFinal&&!eq(stored,alreadyRetained))return hold('P_INDEPENDENT_CAPABILITY_LOT_OR_STOCK_NOT_CURRENT');
+  const snapshot=stored?(stored.source===capSource&&at(stored.occurred_at)===cap.observed_at_ms&&eq(stored.record_json,{type:'modeled_band_resource_snapshot_v1',payload:cap})?envelope(stored):null):await retain(ref,capSource,'modeled_band_resource_snapshot_v1',cap,cap.observed_at_ms);
   // Final post-retention recheck from the original native binding and raw ledger.
   const [finalBinding,finalStock]=await Promise.all([readBinding(),load(a)]);
   if(!snapshot||!proof.snapshot||!eq(finalBinding,b)||!eq(finalStock,s))return hold('P_POST_RETENTION_NATIVE_PROOF_NOT_CURRENT');
-  return snapshot&&proof.snapshot&&eq(finalBinding,b)&&eq(finalStock,s)&&await assertAdmission(a)&&Date.now()<Math.min(cap.valid_until_ms,proof.snapshot.valid_until_ms)?{resource_snapshot:proof.snapshot,capability:snapshot,admission:structuredClone(a),lot:envelope(lot),seed_path:envelope(path),product_lot_sha256:a.product_lot_sha256,product_label:a.product_label,windows:structuredClone(a.windows),device_bound_at_ms:b.field_bound_ts_ms}:null;
+  return snapshot&&proof.snapshot&&eq(finalBinding,b)&&eq(finalStock,s)&&(combinedFinal?eq(admission(),a)&&await fieldSource.assertPBandAndSeedPathCurrent(a,path.record_json.payload)===true&&await authorized():await assertAdmission(a))&&Date.now()<Math.min(cap.valid_until_ms,proof.snapshot.valid_until_ms)?{resource_snapshot:proof.snapshot,capability:snapshot,admission:structuredClone(a),lot:envelope(lot),seed_path:envelope(path),product_lot_sha256:a.product_lot_sha256,product_label:a.product_label,windows:structuredClone(a.windows),device_bound_at_ms:b.field_bound_ts_ms}:null;
  }catch{return null;}}
  async function refresh(){const a=admission(),b=await readBinding();if(!a||!b||!await assertAdmission(a))return hold('P_ADMISSION_OR_NATIVE_BINDING_NOT_CURRENT');const old=await load(a);if(!old)return hold('P_INDEPENDENT_RAW_STOCK_CONFLICT');if(!old.absent)return readBandSourceEvidence({admission:a,binding:b,stock:old});
   if(!await canInitializeJointPAfterPriorWorkV1({pool,journal,scope:p,actor_id:c.actor_id,approval_ref:c.approval_ref,required_n_approval_ref:w.generic_spring_band_n_approval_ref}))return hold('PRIOR_WORK_NOT_EXACTLY_SETTLED_OR_P_HISTORY_PRESENT');
@@ -128,7 +137,9 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
   const geometry=[['modeled_placement_mode','id','SIDE_BANDED_MODEL'],['modeled_band_depth','cm',x.band_depth_cm],['modeled_band_width','cm',x.band_width_cm],['modeled_band_spacing','cm',x.band_spacing_cm],['modeled_band_side_offset','cm',x.band_side_offset_cm]],placement_raw_refs=[];
   for(const [m,u,v] of geometry){await ingest(m,u,v,completed_at_ms);const z=await raw(m,completed_at_ms);if(!z||z.absent||z.unit!==u||z.value!==v)return null;placement_raw_refs.push(z.ref+':'+digest([v,u,completed_at_ms]));}
   await ingest('receipt_token','sha256',work.input_sha256,completed_at_ms);await ingest('receipt_quantity','kg',observed_p_quantity,completed_at_ms);
-  const token=await raw('receipt_token',completed_at_ms),qty=await raw('receipt_quantity',completed_at_ms);
+  // Same exact original timestamp, independently read only after both
+  // original raw writes, with per-metric duplicate refusal unchanged.
+  const [token,qty]=await readManagerLocalSimulatedRawBatchV1(pool,field,device,['receipt_token','receipt_quantity'],false,completed_at_ms)??[];
   if(token?.value!==work.input_sha256||token.unit!=='sha256'||qty?.value!==observed_p_quantity||qty.unit!=='kg'||!await qualificationCurrent(q)||Date.now()>=work.valid_until_ms)return null;
   return {qualification_sha256:q.content_sha256,p_device_id:device,p_device_bound_at_ms:q.p_device_bound_at_ms,p_product_lot_ref:q.p_product_lot_ref,observed_p_quantity,quantity_unit:'KG_PRODUCT',observed_placement:'SIDE_BANDED_MODEL',observed_band_depth_cm:x.band_depth_cm,observed_band_width_cm:x.band_width_cm,observed_band_spacing_cm:x.band_spacing_cm,observed_side_offset_cm:x.band_side_offset_cm,placement_raw_refs,synchronized_operation:true};
  }

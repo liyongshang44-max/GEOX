@@ -138,6 +138,7 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   return pPins;
  }
  async function assertSeedPathCurrent(v){const a=readPAdmission();return !!a&&eq(v,pPins.path.record_json.payload)&&await compareP(a);}
+ const assertPBandAndSeedPathCurrent=async(a,v)=>pinCurrent()&&eq(a,pPins.admission)&&eq(v,pPins.path.record_json.payload)&&await compareP(a)&&pinCurrent()&&eq(a,pPins.admission)&&eq(v,pPins.path.record_json.payload);
  const assertJointSourceCurrent=row=>pinCurrent()&&!!issuedRelease&&eq(row,issuedRelease.jointRow)&&issuedRelease.context.assertCurrent()&&issuedRelease.context.nutrition.assertCurrent()&&Date.now()<issuedRelease.jointRow.record_json.payload.valid_until_ms;
  async function readCurrentCoupledRelease(sc,p,preview,resources,exact){
   if(!live()||!source||!pAsset||!seedAsset||p!==program_fact_id||!eq(sc,scope)||exact.source_input_sha256!==preview.input_sha256||exact.plan.source_science_sha256!==preview.input_sha256||!await serviceCurrent())return null;
@@ -191,5 +192,5 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   issuedProof={proof,jointRow:z.jointRow,plan_sha256:input.plan.semantic_sha256};return assertSowingProofCurrent(proof)?proof:null;
  }
  const assertSowingProofCurrent=q=>pinCurrent()&&!!issuedProof&&eq(q,issuedProof.proof)&&assertJointSourceCurrent(issuedProof.jointRow)&&Date.now()<q.valid_until_ms;
- return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
+ return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
 }
