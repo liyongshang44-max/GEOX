@@ -1,6 +1,6 @@
 name: full-season-test-only
 
-# Explicit dedicated ref only. Never PR, main, release, schedule or replay.
+# Temporary adjacent-chain diagnostic on the existing dedicated ref only; no production or complete-season claim. Revert harness after this one run.
 on:
   push:
     branches:
@@ -26,6 +26,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.4
@@ -38,6 +39,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 718720c5012d44825ec5923667d15fa88ffe35ec
+          test "$(git rev-parse 'HEAD^^{tree}')" = 6eff1f4e19fcfa80095eeb71ae9b14ec4ca50eae
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n%s' .github/workflows/full-season-test-only.yml scripts/product/e2e01/run-full-season-ci-test-only.sh)"
+          printf 'product_source_sha=%s\nproduct_tree=%s\nscenario=JOINT_SOWING_SIDE_BAND_P\n' "$(git rev-parse HEAD^)" "$(git rev-parse 'HEAD^^{tree}')" >> "$RUNNER_TEMP/geox-full-season-evidence/run-identity.txt"
           test -z "$(git status --porcelain --untracked-files=no)"
           pnpm install --frozen-lockfile
           pnpm --filter @geox/contracts build
@@ -78,16 +83,14 @@ jobs:
           echo "GEOX_TEST_MANAGER_CHROMIUM_EXECUTABLE=$chromium" >> "$GITHUB_ENV"
           node --version
           tesseract --version
-      - name: Execute exactly one existing ordinary manager full-season model
+      - name: Execute existing normal-manager adjacent N to joint seed-P model TEST_ONLY
         shell: bash
-        env:
-          GEOX_TEST_A_OPERATING_CONTRACT_MODE: INDEPENDENT_MODEL_BUYER_TEST_ONLY
         run: bash scripts/product/e2e01/run-full-season-ci-test-only.sh
       - name: Preserve isolated evidence even if source, test or completion fails
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: one-normal-full-season-test-only-${{ github.sha }}
+          name: one-normal-adjacent-short-test-only-${{ github.sha }}
           path: |
             ${{ runner.temp }}/geox-full-season-evidence/run-identity.txt
             ${{ runner.temp }}/geox-full-season-evidence/source-tree.txt

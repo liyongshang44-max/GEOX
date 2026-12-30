@@ -27,8 +27,8 @@ mkdir -m 700 "$originals"
 # explicitly pinned public source originals BEFORE any manager host starts.
 unset DATABASE_URL MCFT_I1_READ_DATABASE_URL PGPASSWORD PGHOST PGPORT PGUSER PGDATABASE PGSSLMODE PGSERVICE PGSERVICEFILE
 unset GEOX_TOKENS_JSON GEOX_TOKENS_FILE GEOX_TOKEN_SSOT_PATH GH_TOKEN GITHUB_TOKEN GEOX_CUSTOMER_WEATHER_API_KEY WEATHER_API_KEY OPEN_METEO_API_KEY OPENMETEO_API_KEY
-unset GEOX_TEST_A_REGISTRATION_PREFLIGHT_ONLY GEOX_TEST_A_LABEL_EDITION
-export NODE_ENV=test MCFT_I1_TEST_ONLY=1 GEOX_TEST_A_REGIONAL_MODE=FULL_SETTLED_SEASON
+unset GEOX_TEST_A_REGISTRATION_PREFLIGHT_ONLY GEOX_TEST_A_LABEL_EDITION GEOX_TEST_A_OPERATING_CONTRACT_MODE
+export NODE_ENV=test MCFT_I1_TEST_ONLY=1 GEOX_TEST_A_REGIONAL_MODE=JOINT_SOWING_SIDE_BAND_P
 fetch_exact() {
   local name="$1" url="$2" expected="$3" actual
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 180 --max-filesize 33554432 "$url" -o "$originals/$name"
@@ -107,15 +107,19 @@ grep -q '^D23_ISOLATED_PG_BOOTSTRAP_OK ' "$output/bootstrap-status.txt"
 unset GEOX_CI_ADMIN_PASSWORD_FILE
 cd "$root"
 # No time acceleration, shortened step, observer bypass or fallback. The
-# original driver owns the 4-hour lease, real H and actual work duration.
+# original adjacent driver owns its existing 25-minute lease and actual work duration.
 node --import tsx --test apps/server/test/manager_local_registered_a_sowing_startup_v1.test.mjs 2>&1 \
  | sed -uE 's/ticket=[a-f0-9]{64}/ticket=REDACTED/g' | tee "$output/run.log"
 # A skipped node:test must never look like completion.
 node --input-type=module <<'NODE'
 import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
 const e=JSON.parse(await readFile(process.env.GEOX_TEST_A_REGIONAL_EVIDENCE,'utf8'));
-assert.equal(e.status,'PASS_ONE_NORMAL_A_SAME_PLAN_COMPLETE_MODELED_SCOPE_TEST_ONLY_NOT_REAL_PRODUCTION');
-for(const key of ['one_farm','one_field','one_season','one_plan','one_consent','production_hold'])assert.equal(e[key],true);
-assert.equal(e.physical_execution,false);assert.equal(e.actual_business_complete,false);
+assert.equal(e.status,'PASS_NORMAL_A_INDEPENDENT_N_AND_SYNCHRONIZED_SEED_P_TEST_ONLY');
+assert.equal(e.production_hold,true);assert.equal(e.physical_execution,false);
+assert.equal(e.work_receipts,2);assert.equal(e.actual_operating_result,null);assert.equal(e.actual_consumption,null);
 assert.equal(e.background_isolated_server_api_mutations,0);
+assert.equal(e.ledger.summary.full_business_required_human_interventions,null);
+assert.equal(e.joint_journal_counts.find(x=>x.kind==='WORK_CLAIM')?.n,2);assert.equal(e.joint_journal_counts.find(x=>x.kind==='WORK_RECEIPT')?.n,2);
+assert.equal(e.joint_effects.length,2);
+assert.equal(e.terminal_state,'STOPPED');
 NODE
