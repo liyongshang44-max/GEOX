@@ -12,6 +12,8 @@ import {TEST_ONLY_MB_SEED_LABEL_PNG} from '../../../scripts/product/e2e01/manage
 import {TEST_ONLY_MB_DATED_SEED_LABEL_PNG} from '../../../scripts/product/e2e01/manager-local-manitoba-sowing-dated-label.fixture.mjs';
 const datedLabel=process.env.GEOX_TEST_A_LABEL_EDITION==='DATED',seedOriginal=datedLabel?TEST_ONLY_MB_DATED_SEED_LABEL_PNG:TEST_ONLY_MB_SEED_LABEL_PNG;
 const mode=process.env.GEOX_TEST_A_REGIONAL_MODE,fullMode=mode==='FULL_SETTLED_SEASON',jointMode=mode==='JOINT_SOWING_SIDE_BAND_P'||fullMode,bandMode=mode==='SPRING_BAND_N'||jointMode,modeled=mode==='SOWING_HOLD'||bandMode,withNutrients=mode==='NUTRIENT_REFERENCE'||modeled,pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,originals=process.env.GEOX_MB_SOWING_ORIGINAL_DIR,output=process.env.GEOX_TEST_A_REGIONAL_EVIDENCE;
+const adjacent=process.env.GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY==='1';
+assert(process.env.GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY===undefined||adjacent&&fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','A_IRRIGATION_ADJACENT_REQUIRES_EXPLICIT_FULL_TEST_ONLY');
 const operatingContractMode=process.env.GEOX_TEST_A_OPERATING_CONTRACT_MODE,operatingMode=operatingContractMode==='INDEPENDENT_MODEL_BUYER_TEST_ONLY';
 assert(operatingContractMode===undefined||operatingMode&&fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','A_BUYER_OPT_IN_REQUIRES_EXPLICIT_FULL_TEST_ONLY_SCENARIO');
 const iso=x=>new Date(x).toISOString(),delay=ms=>new Promise(ok=>setTimeout(ok,ms)),hash=b=>createHash('sha256').update(b).digest('hex');
@@ -214,7 +216,22 @@ if(process.argv.includes('--A-registered-provider-host')){
   phase='ONE_PLAN_AUTONOMOUS_FULL_MODEL';const observe=await import('./fixtures/manager_registered_a_full_model_observer_v1.mjs');
   const originalBand=privateJson(join(dir,'band-source.json'));const originalCoupled=privateJson(join(dir,'coupled-source.json'));
   const originalOperating=operatingMode?(()=>{const x=JSON.parse(privateBytes(join(dir,'full-model-owner-template.json'),2*1024*1024)).harvest_model;return {approval_ref:x.operating_approval_ref,contract:x.world_model.operating_contract};})():null;
-  await observe.observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,originalCoupled,originalOperating,log:()=>redact(log),mutations,before,open,uri,readSession:async(p,path)=>p.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),path),expect,delay});
+  let irrigationAdjacent=null;
+  if(adjacent){
+   // Original independently approved immutable schedule, not work timing.
+   const template=JSON.parse(privateBytes(join(dir,'full-model-owner-template.json'),2*1024*1024)),environment=JSON.parse(privateBytes(join(dir,'a-environment-independent-owner-source.json'),2*1024*1024));
+   const targetHour=observe.originalAdjacentIrrigationHourV1({template,environment,owner,program:p});assert(targetHour!==null,'A_ORIGINAL_ADJACENT_HOUR_NOT_ESTABLISHED');
+   irrigationAdjacent={targetHour,sourceApprovalRef:environment.source_refs.rootzone,zoneId:environment.zone_id,async stop(){
+    const after=await open();try{const ap=after.p,readback=()=>ap.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),uri);const initialRead=await readback();assert.equal(initialRead.status,200);assert.equal(initialRead.item.program_fact_id,p.fact_id);
+     if(initialRead.item.state!=='STOPPED'){
+      const n=()=>ap.getByRole('navigation',{name:'田块工作区导航'});if(!(await n().count()))await ap.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();await n().getByRole('button',{name:'生产季计划',exact:true}).click();
+      const stop=ap.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST'&&r.request().postDataJSON()?.action==='STOP');await ap.getByRole('region',{name:'自主试运行授权与状态',exact:true}).getByRole('button',{name:'撤回自主运行授权',exact:true}).click();assert.equal((await stop).status(),200);input('STOP_AUTHORIZATION');
+      const deadline=Date.now()+15000;while(Date.now()<deadline){const r=await readback();if(r.status===200&&r.item?.state==='STOPPED'){assert.equal(r.item.program_fact_id,p.fact_id);return {state:r.item.state,stop_requested:true};}await delay(500);}throw Error('A_ADJACENT_STOP_NOT_ESTABLISHED');
+     }return {state:'STOPPED',stop_requested:false};
+    }finally{await after.c.close();}
+   }};
+  }
+  await observe.observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,originalCoupled,originalOperating,irrigationAdjacent,log:()=>redact(log),mutations,before,open,uri,readSession:async(p,path)=>p.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),path),expect,delay});
   complete=true;return;
  }
  const markers=()=>log.split('\n').filter(l=>l.startsWith('REGIONAL_SOWING_INDEPENDENT_REFERENCE_RETAINED ')).map(l=>JSON.parse(l.slice('REGIONAL_SOWING_INDEPENDENT_REFERENCE_RETAINED '.length))).filter(x=>x.program_fact_id===p.fact_id);

@@ -114,7 +114,11 @@ node --import tsx --test apps/server/test/manager_local_registered_a_sowing_star
 node --input-type=module <<'NODE'
 import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
 const e=JSON.parse(await readFile(process.env.GEOX_TEST_A_REGIONAL_EVIDENCE,'utf8'));
-assert.equal(e.status,'PASS_ONE_NORMAL_A_SAME_PLAN_COMPLETE_MODELED_SCOPE_TEST_ONLY_NOT_REAL_PRODUCTION');
+if(process.env.GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY==='1'){
+ assert.equal(e.status,'PASS_ONE_NORMAL_A_SAME_PLAN_IRRIGATION_ADJACENT_TEST_ONLY_NOT_COMPLETE_SEASON');
+ assert.equal(e.connected.device_count,18);assert.equal(e.original_counts.WORK_CLAIM,2);assert.equal(e.original_counts.WORK_RECEIPT,2);assert.equal(e.work_model.effect_refs.length,3);
+ assert.equal(e.original_counts.CLAIM,1);assert.equal(e.original_counts.RECEIPT,1);assert.equal(e.model_water.receipts.length,1);assert(e.adjacent_native_root_pair&&e.adjacent_native_root_pair.receipt_id===e.model_water.receipts[0]);assert.equal(e.adjacent_stop.state,'STOPPED');assert.equal(e.adjacent_stop.stop_requested,true);assert.equal(e.adjacent_stop_terminal.reason,'AUTHORITY_REVOKED');
+}else assert.equal(e.status,'PASS_ONE_NORMAL_A_SAME_PLAN_COMPLETE_MODELED_SCOPE_TEST_ONLY_NOT_REAL_PRODUCTION');
 for(const key of ['one_farm','one_field','one_season','one_plan','one_consent','production_hold'])assert.equal(e[key],true);
 assert.equal(e.physical_execution,false);assert.equal(e.actual_business_complete,false);
 assert.equal(e.background_isolated_server_api_mutations,0);

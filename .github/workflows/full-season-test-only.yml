@@ -78,16 +78,17 @@ jobs:
           echo "GEOX_TEST_MANAGER_CHROMIUM_EXECUTABLE=$chromium" >> "$GITHUB_ENV"
           node --version
           tesseract --version
-      - name: Execute exactly one existing ordinary manager full-season model
+      - name: Execute exactly one same-18-device ordinary manager irrigation-adjacent diagnostic
         shell: bash
         env:
           GEOX_TEST_A_OPERATING_CONTRACT_MODE: INDEPENDENT_MODEL_BUYER_TEST_ONLY
+          GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY: "1"
         run: bash scripts/product/e2e01/run-full-season-ci-test-only.sh
       - name: Preserve isolated evidence even if source, test or completion fails
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: one-normal-full-season-test-only-${{ github.sha }}
+          name: one-normal-irrigation-adjacent-test-only-${{ github.sha }}
           path: |
             ${{ runner.temp }}/geox-full-season-evidence/run-identity.txt
             ${{ runner.temp }}/geox-full-season-evidence/source-tree.txt
