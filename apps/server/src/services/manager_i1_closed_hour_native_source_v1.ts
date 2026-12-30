@@ -82,6 +82,19 @@ export function validGenericSettledI1SourceProofV1({proof,scope,approval_ref,sou
   return /^[0-9a-f]{64}$/.test(content_sha256)&&content_sha256===digest(body);
  }catch{return false;}
 }
+// The independently settled source uses a modeled date, not the actual
+// UTC closed hour. This only checks its existing exact calendar envelope
+// against the saved PLANNED period after current proof verification.
+export function validGenericSettledI1ModeledSeasonPeriodV1(snapshot:any,season:{start_date:string;end_date:string}):boolean{
+ try{
+  const day=(x:unknown)=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?at(x+'T00:00:00.000Z'):NaN;
+  const start=day(season.start_date),end=day(season.end_date),sow=day(snapshot.modeled_sowing_day),asOf=at(snapshot.logical_as_of),count=snapshot.days?.length;
+  if(![start,end,sow,asOf].every(Number.isFinite)||!Number.isSafeInteger(count)||count<=0||count>732||start>end||sow<start||sow>end)return false;
+  // The original retained source sets model_as_of to noon of the date
+  // following its last complete modeled day; no wall-clock substitution.
+  return asOf===sow+count*24*hourMs+12*hourMs&&asOf>=start&&asOf<end+24*hourMs&&day(snapshot.days.at(-1)?.logical_day)===sow+(count-1)*24*hourMs;
+ }catch{return false;}
+}
 export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
  const scope=structuredClone(c.scope),{writerPool:pool,approval_ref:approval,started_at_ms:started,valid_until_ms:until,current,readCurrentClosedHour}=c;
  const {readCurrentSupport,...supportGrant}=c.sourceAdmission,s=structuredClone(supportGrant);
@@ -109,7 +122,7 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
   const b=(await pool.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
    WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,args)).rows;
   const season=(await pool.query('SELECT crop,status,start_date::text,end_date::text FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 LIMIT 2',[scope.tenant_id,scope.field_id,scope.season_id])).rows;
-  if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||season.length!==1||!['ACTIVE','PLANNED'].includes(season[0].status)||season[0].crop!==pp.crop_code||H.slice(0,10)<season[0].start_date||H.slice(0,10)>season[0].end_date)return null;
+  if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||season.length!==1||!['ACTIVE','PLANNED'].includes(season[0].status)||season[0].crop!==pp.crop_code||!settled&&(H.slice(0,10)<season[0].start_date||H.slice(0,10)>season[0].end_date))return null;
   const receipt=structuredClone(await readCurrentClosedHour(structuredClone(scope),H)),sourceId=receipt?.fact_id;
   if(!receipt||!id(sourceId)||!Number.isFinite(at(receipt.actual_commit_ack_at))||at(receipt.actual_commit_ack_at)>h)return null;
   const records=(await pool.query('SELECT occurred_at,source,record_json FROM facts WHERE fact_id=$1',[sourceId])).rows;
@@ -129,7 +142,7 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
    const proof=data.generic_settled_season_proof,stage=data.stageKc,actual=await c.readCurrentGenericSettledSource!(structuredClone(scope),H);
    if(season[0].status!=='PLANNED'||pp.manager_reported_sowing||data.modeled_season_proof!==undefined||!proof||!validGenericSettledI1SourceProofV1({proof,scope,approval_ref:approval,source_approval_ref:c.generic_settled_source_approval_ref!,source_retained_at_ms:at(data.actual_retained_at),stage,current:actual,now:Date.now()})||
     stage.logical_time!==H||stage.stage_ref?.ref!==config.crop_context_ref||stage.crop_stage_code!==config.crop_stage_code||stage.kc_decimal!==config.kc_decimal||data.stage_projection_sha256!==semanticHashV1(stage)||proof.source_snapshot.identity.crop_code!==pp.crop_code||
-    proof.source_snapshot.identity.season_start!==season[0].start_date||proof.source_snapshot.identity.season_end!==season[0].end_date)return null;
+    proof.source_snapshot.identity.season_start!==season[0].start_date||proof.source_snapshot.identity.season_end!==season[0].end_date||!validGenericSettledI1ModeledSeasonPeriodV1(proof.source_snapshot,season[0]))return null;
    // The source provider already independently re-reads stock and placement.
    // The native writer also checks the exact committed original receipt and
    // settlement fact; an arbitrary hash/reference cannot replace them.
