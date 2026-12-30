@@ -49,6 +49,19 @@ export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refre
  if(pAsset){await refreshP();pStock=await pAsset.refreshResourceState();}
  return {bandStock,pStock};
 }
+// A source event is only a notification. Every planning and work consumer
+// still independently checks the exact retained source and authority.
+export async function refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission,refreshP,current,announce}){
+ const ref=source.latestObservationRef(),stock=ref?await asset.refreshResourceState():null;
+ const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP});
+ // Lane refreshes await independent source/asset reads. Their result must
+ // not be announced as an event that changed while those reads were pending.
+ // The unchanged periodic subscription retries the new source with its own
+ // fresh lane resources, not a reassigned old proof.
+ if(!current()||!ref||source.latestObservationRef()!==ref||!(stock||bandStock||pStock))return null;
+ const next={ref,pin:ref+':'+digest([stock,bandStock?.capability?.fact_id??null,pStock?.capability?.fact_id??null])};
+ announce(next);return next;
+}
 // The preliminary read-only journal has no active host epoch. The settled-N
 // proof must come from the actual product-bound current coupled reader, never
 // from an unbound journal or a previously cached effect.
@@ -178,7 +191,7 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    if(post)fieldWork.bindCurrentSeasonJournalReader=r=>{activeSeasonJournal=r;};
    return {reader:service.reader,fieldWork,close,...(post?.harvestModel?{harvestModel:post.harvestModel}:{}),...(post?.capabilityCombination?{capabilityCombination:post.capabilityCombination}:{}),ports:{clock:Date.now,...(post?.irrigationPorts??{virtual:{clock:Date.now,grantCurrent:async()=>false},resolveVirtualInputs:async()=>null,applyModeledReceipt:async()=>{throw Error('LOCAL_GENERIC_SOWING_IRRIGATION_DENIED');}}),
     latestObservationRef:()=>post?.settled()?post.latestObservationRef():source.latestObservationRef(),subscribe(notify){
-     const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{if(post){const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}const ref=source.latestObservationRef(),stock=ref?await asset.refreshResourceState():null;const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP()});if(current()&&ref&&(stock||bandStock||pStock)){const pin=ref+':'+digest([stock,bandStock?.capability?.fact_id??null,pStock?.capability?.fact_id??null]);if(pin!==lastAnnounced){lastAnnounced=pin;notify(ref);}}}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};
+     const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{if(post){const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}await refreshCurrentSowingObservationNotificationV1({source,asset,band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP(),current:()=>!ended&&current()&&!post?.settled(),announce:next=>{if(next.pin!==lastAnnounced){lastAnnounced=next.pin;notify(next.ref);}}});}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};
      timer=setInterval(()=>void tick(),Math.max(1000,Math.min(consent.interval_ms,5000)));void tick();return()=>{clearInterval(timer);timer=null;};
     },onOutcome(){},onError(){console.error('LOCAL_GENERIC_SOWING_HOLD','INDEPENDENT_CURRENT_SOURCE_OR_RESOURCE_UNAVAILABLE');}}};
   }catch(error){await close();throw error;}

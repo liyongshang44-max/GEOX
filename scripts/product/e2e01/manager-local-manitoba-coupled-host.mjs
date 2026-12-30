@@ -97,7 +97,18 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   const currentPins=pPins,d=devices();
   // Independent read-only checks share no write/claim; compare all exact
   // originals and recheck the same live pin after all reads complete.
-  const [v,s,p,retained]=await Promise.all([source.readCurrentCoupledSources(),installation.readDeviceBinding(d?.seed_drill_id),installation.readDeviceBinding(d?.side_band_p?.device_id),readExactCoupledRetainedPinsV1(pool,[currentPins.lot,currentPins.path,currentPins.support])]);
+  const stockIds=[d?.seed_drill_id,d?.side_band_p?.device_id];
+  const readPair=async()=>{
+   // Full common installation can bracket both original stock bindings
+   // in the same native read. A denial is never retried via another path.
+   // A legacy single-role-only installation retains its two original reads.
+   if(typeof installation.readDeviceBindings==='function'){
+    const pair=await installation.readDeviceBindings(stockIds);
+    return Array.isArray(pair)&&pair.length===2&&pair.every((x,i)=>x?.device_id===stockIds[i])?pair:[null,null];
+   }
+   return Promise.all(stockIds.map(id=>installation.readDeviceBinding(id)));
+  };
+  const [v,[s,p],retained]=await Promise.all([source.readCurrentCoupledSources(),readPair(),readExactCoupledRetainedPinsV1(pool,[currentPins.lot,currentPins.path,currentPins.support])]);
   return !!v&&eq(v.condition,currentPins.context.condition)&&eq(v.syncRaw,currentPins.context.syncRaw)&&eq(v.lotRaw,currentPins.context.lotRaw)&&eq(s,currentPins.seedBinding)&&eq(p,currentPins.pBinding)&&retained&&pPins===currentPins&&pinCurrent()&&(!currentRefreshInputs||currentRefreshInputs(v,d))&&await serviceCurrent();
  };
  const refreshInputs=(v,d)=>{

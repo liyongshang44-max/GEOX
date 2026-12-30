@@ -39,10 +39,14 @@ test('explicit joint-only native installation policy rejects duplicate/foreign r
  const now=Date.now(),a=owner(now+60000);assert(validManagerLocalGenericSowingDeviceAdmissionV1(a,now));
  for(const mutate of [x=>x.sowing_devices.side_band_p.device_id=x.sowing_devices.seed_drill_id,x=>x.sowing_devices.side_band_p.joint_source_approval_ref=x.modeled_work.generic_joint_side_band_p_approval_ref,x=>x.sowing_devices.side_band_p.band_side_offset_cm=0,x=>x.sowing_devices.side_band_p.band_side_offset_cm=74,x=>delete x.modeled_work.generic_joint_side_band_p_approval_ref,x=>x.modeled_work.max_model_operations=1,x=>x.sowing_devices.side_band_p.scientific_dose=12,x=>x.modeled_work.work_limits[1].quantity_unit='SEEDS']){const z=structuredClone(a);mutate(z);assert.equal(validManagerLocalGenericSowingDeviceAdmissionV1(z,now),false);}
 });
-test('one original joint SOW claim; native P and seed stock, one actual shared timer and both original verified effects', {skip:!pg,timeout:120000},async t=>{
+// Independent fixtures keep the original real mechanical run and negative raw
+// duplicate admission on separate disposable scopes and original wall clocks.
+test('one original joint SOW claim; native P and seed stock, one actual shared timer and both original verified effects', {skip:!pg,timeout:120000},t=>runJointNativeFixture(t,false));
+test('joint triplet rejects a real duplicate latest timestamp without adding work to the original pending claim', {skip:!pg,timeout:120000},t=>runJointNativeFixture(t,true));
+async function runJointNativeFixture(t,duplicateOnly){
  const {PGlite}=await import(pg),db=new PGlite(),app=Fastify();t.after(async()=>{await app.close();await db.close();});
- let afterClaimInsert=null,journalClockOverride=null,nativeQueries=0,nativeCapabilityInsertAttempts=0,mutateOnRetainedCapability=false,mutatedStock=null;
- const query=async(sql,args)=>{nativeQueries++;if(sql.startsWith('INSERT INTO public.facts')&&args?.[2]==='test-only/independent-modeled-band-resource-proof/v1')nativeCapabilityInsertAttempts++;const r=await db.query(sql,args);
+ let afterClaimInsert=null,journalClockOverride=null,nativeQueries=0,rawTripletQueries=0,nativeCapabilityInsertAttempts=0,mutateOnRetainedCapability=false,mutatedStock=null;
+ const query=async(sql,args)=>{nativeQueries++;if(sql.includes("row_number() OVER(PARTITION BY record_json#>>'{payload,metric}'"))rawTripletQueries++;if(sql.startsWith('INSERT INTO public.facts')&&args?.[2]==='test-only/independent-modeled-band-resource-proof/v1')nativeCapabilityInsertAttempts++;const r=await db.query(sql,args);
   if(mutateOnRetainedCapability&&sql.startsWith('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1')&&args?.[0]?.startsWith('model-band-resource-')){mutateOnRetainedCapability=false;mutatedStock=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[device])).rows[0];assert(mutatedStock);await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{payload,value}',to_jsonb(149::int)) WHERE fact_id=$1",[mutatedStock.fact_id]);}
   if(afterClaimInsert&&sql.startsWith('INSERT INTO public.facts(fact_id,occurred_at,source,record_json)')&&args?.[1]==='fop/autonomous/product-model/test-only/v1'&&JSON.parse(args[2]).payload.kind==='WORK_CLAIM'&&r.rows.length===1){const hook=afterClaimInsert;afterClaimInsert=null;assert.equal((await db.query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='WORK_CLAIM'")).rows[0].n,1);hook();}return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={query,connect:async()=>({query,release(){}})},writerPool={query,connect:pool.connect};
  await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE field_index_v1(tenant_id text,project_id text,group_id text,field_id text,PRIMARY KEY(tenant_id,field_id)); INSERT INTO field_index_v1 VALUES('test-tenant','test-project','test-group','A');");
@@ -122,13 +126,14 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  accessLive=false;assert.equal((await prepareManagerSimulatedMeasureV1({plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc},ports)).status,'HOLD');accessLive=true;
  assert.equal((await prepareManagerSimulatedMeasureV1({plan,candidate_id:'P_BASE_REFERENCE',source_event_ref,consent:nc},ports)).status,'HOLD');
  const prepareInput={plan,candidate_id:'SOWING_REFERENCE',source_event_ref,consent:nc};
- const selectionStart=Date.now(),selectionMono=performance.now(),beforeSelectQueries=nativeQueries;
+ const selectionStart=Date.now(),selectionMono=performance.now(),beforeSelectQueries=nativeQueries,beforeRawTriplet=rawTripletQueries;
  const prepared=await prepareManagerSimulatedMeasureV1(prepareInput,ports);assert.equal(prepared.status,'PREPARED',JSON.stringify(prepared));const work=prepared.prepared;
  const selectedAt=Date.now(),selectedElapsed=Math.ceil(Math.max(selectedAt-selectionStart,performance.now()-selectionMono)),selectedQueries=nativeQueries-beforeSelectQueries;
  const preclaimBudget=jointPreparedSelectionBudgetV1(work,selectedElapsed,selectedAt);assert(preclaimBudget);assert(modeledMeasurePreclaimBudgetCurrentV1(work,preclaimBudget,Date.now()));
  assert(!modeledMeasurePreclaimBudgetCurrentV1(work,{...preclaimBudget,joint_selection:{...preclaimBudget.joint_selection,resource_source_ref:'wrong-resource'}},Date.now()));
  assert(!modeledMeasurePreclaimBudgetCurrentV1(work,{...preclaimBudget,joint_selection:{...preclaimBudget.joint_selection,model_qualification_sha256:'a'.repeat(64)}},Date.now()));
  const d110Remaining=712169,d110Budget=677769,d110Observed=49027;assert(d110Remaining>d110Budget&&d110Remaining<d110Budget+d110Observed);
+ assert.equal(rawTripletQueries-beforeRawTriplet,4);console.log('JOINT_PREPARE_RAW_TRIPLET_PROFILE',{queries:rawTripletQueries-beforeRawTriplet,metrics:12,initial_and_final_independent:true});
  console.log('PASS_JOINT_SELECTION_NATIVE_OVERHEAD',{selected_elapsed_ms:selectedElapsed,selected_queries:selectedQueries,d110_observed_preclaim_gap_ms:d110Remaining-d110Budget,d110_observed_recheck_ms:d110Observed});
  // This native adapter regression explicitly covers the original scheduler's
  // second preparation before and after the durable claim. The product's
@@ -175,6 +180,11 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  // before original exact claimed input's one real mechanical run.
  let changed=null;const changedPrepare=await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,readCurrentModeledSowingProof:async input=>{const q=await ports.readCurrentModeledSowingProof(input);assert(q);changed=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[seed])).rows[0];assert(changed);await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{payload,value}',to_jsonb(1::int)) WHERE fact_id=$1",[changed.fact_id]);return q;}});
  assert.equal(changedPrepare.status,'HOLD');assert.equal(changedPrepare.reason,'MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');await db.query('UPDATE public.facts SET record_json=$2::jsonb WHERE fact_id=$1',[changed.fact_id,JSON.stringify(changed.record_json)]);assert.deepEqual(await scopedState(),pending);
+ // A real duplicate latest timestamp after source preparation must not
+ // disappear when the three per-device raw metrics share a statement.
+ if(duplicateOnly){const duplicatePrepare=await prepareWithDuplicateLatestRaw();assert.equal(duplicatePrepare.status,'HOLD');assert.equal(duplicatePrepare.reason,'MODELED_JOINT_SIDE_BAND_P_RESOURCE_NOT_CURRENT');assert.deepEqual(await scopedState(),pending);live=false;return;}
+ async function prepareWithDuplicateLatestRaw(){
+  let added=null;try{return await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,readCurrentModeledSowingProof:async input=>{const q=await ports.readCurrentModeledSowingProof(input);assert(q);const row=(await db.query("SELECT * FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[seed])).rows[0];assert(row);added=row.fact_id+'-duplicate';await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[added,row.occurred_at,row.source,JSON.stringify(row.record_json)]);return q;}});}finally{if(added)await db.query('DELETE FROM public.facts WHERE fact_id=$1',[added]);}}
  assert.equal(reprepareBefore.receipt_id,reprepareAfter.receipt_id);
  console.log('PASS_JOINT_NATIVE_REPREPARE_AND_PENDING_GUARDS',{same_receipt_identity:reprepareAfter.receipt_id===work.receipt_id,preclaim_work_rows:beforeClaim.rows.length,postclaim_work_rows:pending.rows.length,work_pending:pending.pending,budget_hold:budgetHold.reason,grant_hold:revoked.reason,physical_execution:false});
  const emitBefore=Date.now(),emitted=await sAsset.fieldWork.emitModeledDeviceReceipt(work),emitAfter=Date.now();
@@ -232,6 +242,22 @@ test('one original joint SOW claim; native P and seed stock, one actual shared t
  // Current operation eligibility and completed historical custody are
  // different: retain exact paired history after the old P source closes.
  pSourceLive=false;assert.equal(await pAsset.planning.readSimulatedResources(req),null);assert(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt));assert.deepEqual(await readOrigin(),origin);pSourceLive=true;
+ // Independent native shared stock binding reads, after original operation
+ // evidence has been achieved. Both stock roles were registered/bound by
+ // the original fixture. Compare the actual two separate bracketed reads
+ // with one bracketed same-scope pair; no review capability substitution.
+ let sharedGrantReads=0,sharedGrantLive=true,mutateAfterCommit=false;
+ const sharedGrant=()=>{sharedGrantReads++;return sharedGrantLive?grant():null;};
+ const sharedQuery=async(sql,args)=>{const result=await query(sql,args);if(mutateAfterCommit&&sql==='COMMIT'){mutateAfterCommit=false;await db.query('UPDATE public.device_binding_index_v1 SET field_id=$2 WHERE device_id=$1',[seed,'foreign-field']);}return result;};
+ const sharedPool={query:sharedQuery,connect:async()=>({query:sharedQuery,release(){}})};
+ const sharedReader=createNativeSimulatedDeviceBindingReaderV1({pool:sharedPool,scope:{...trip,field_id:'A'},actor_id,d,installerActor:'TEST_ONLY-synthetic-device-admin',specs:specs.map(v=>({...v,role:roles[v.device_id],assigned_role:roles[v.device_id]})),installedResources,deviceIds:[seed,device],qualityDef:null,shared:true,active:()=>live,readConnectionGrant:sharedGrant,readCurrentBindingGrant:sharedGrant});
+ const profileBinding=async fn=>{sharedGrantReads=0;const q0=nativeQueries,t=performance.now(),value=await fn();return {value,queries:nativeQueries-q0,grant_reads:sharedGrantReads,elapsed_ms:Math.round(performance.now()-t)};};
+ const separate=await profileBinding(async()=>[await sharedReader.readDeviceBinding(seed),await sharedReader.readDeviceBinding(device)]),pairedBindings=await profileBinding(()=>sharedReader.readDeviceBindings([seed,device]));
+ assert(separate.value.every(Boolean));assert.deepEqual(pairedBindings.value,separate.value);assert.equal(separate.grant_reads,4);assert.equal(pairedBindings.grant_reads,2);assert(pairedBindings.queries<separate.queries);
+ console.log('TEST_ONLY_SHARED_STOCK_BINDING_PAIR_PROFILE',{separate:{queries:separate.queries,grant_reads:separate.grant_reads,elapsed_ms:separate.elapsed_ms},paired:{queries:pairedBindings.queries,grant_reads:pairedBindings.grant_reads,elapsed_ms:pairedBindings.elapsed_ms}});
+ assert.equal(await sharedReader.readDeviceBindings([seed,'foreign-device']),null);assert.equal(await sharedReader.readDeviceBindings([seed,seed]),null);
+ sharedGrantLive=false;assert.equal(await sharedReader.readDeviceBindings([seed,device]),null);sharedGrantLive=true;
+ mutateAfterCommit=true;assert.equal(await sharedReader.readDeviceBindings([seed,device]),null);assert.equal(mutateAfterCommit,false);await db.query('UPDATE public.device_binding_index_v1 SET field_id=$2 WHERE device_id=$1',[seed,'A']);assert.deepEqual(await sharedReader.readDeviceBindings([seed,device]),separate.value);
  console.log('JOINT_NATIVE_MODEL_PASS',{seed:1000,p_quantity:pQuantity,p_stock_before:150,p_stock_after:150-pQuantity,actual_wall_ms:r.receipt.model_sowing_run.completed_at_ms-r.receipt.model_sowing_run.started_at_ms,original_receipts:1,actual_consumption:false});
  console.log('A_ORIGINAL_PAIRED_HARVEST_ORIGIN_PASS',{source:'SAME_ORIGINAL_JOINT_SOWING_AND_P',claim_count:retainedClaims.length,receipt_count:state.work_receipts.length,receipt_id:origin.receipt_id,seed_effect_ref:origin.seed_effect_ref,p_effect_ref:origin.p_effect_ref,actual_sowing_established:false,harvest_decision_established:false,missing_regional_date:'HOLD',foreign_scope:'HOLD',missing_p_effect:'HOLD'});live=false;assert.equal(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt),false);assert.equal(await readOrigin(),null);
-});
+}

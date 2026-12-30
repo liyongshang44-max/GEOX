@@ -499,7 +499,7 @@ async function verifyDeviceDb(pool){
 // Current scoped SQL snapshot only; callers must verify every native row
 // against independent installation/binding identity and current owner grant.
 // No credential secrets, write operations, authorities or durable cache.
-export async function readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills){
+async function readCurrentNativeBindingRowsV1(client,scope,ids,skills){
  if(!scopeMatches(scope,scope)||!Array.isArray(ids)||!ids.length||ids.length>32||!ids.every(validId)||new Set(ids).size!==ids.length||!Array.isArray(skills)||skills.length!==ids.length||!skills.every(validId)||typeof client?.query!=='function')return null;
   const rows=(await client.query(`SELECT d.device_id,
    (SELECT COALESCE(jsonb_agg(to_jsonb(z)),'[]'::jsonb) FROM
@@ -526,6 +526,10 @@ export async function readCurrentNativeHarvestReviewBindingRowsV1(client,scope,i
      WHERE f.source='control' AND f.record_json->>'type'='device_registered_v1' AND f.record_json#>>'{entity,tenant_id}'=$1 AND f.record_json#>>'{entity,device_id}'=d.device_id
      AND i.device_mode='simulator' AND i.last_credential_status='ACTIVE' AND c.status='ACTIVE' AND c.revoked_ts_ms IS NULL ORDER BY f.occurred_at DESC LIMIT 2) z) r`,[scope.tenant_id,scope.project_id,scope.group_id,ids,skills])).rows;
   if(rows.length!==ids.length||new Set(rows.map(r=>r.device_id)).size!==ids.length||rows.some(r=>!ids.includes(r.device_id)))return null;
+  return rows;
+}
+export async function readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills){
+  const rows=await readCurrentNativeBindingRowsV1(client,scope,ids,skills);if(!rows)return null;
   const capabilities=await readCurrentSimulatedReviewCapabilitiesV1(client,scope,ids);
   if(!capabilities||capabilities.length!==ids.length)return null;
  return {rows,capabilities};
@@ -623,13 +627,18 @@ export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,
   if(!(harvestReview||shared)||!pinnedGrant&&!active()||!Array.isArray(ids)||!ids.length||ids.length>deviceIds.length||new Set(ids).size!==ids.length||!ids.every(id=>deviceIds.includes(id)))return null;
   const skills=ids.map(id=>installedResources.get(id)?.skill);
   if(!skills.every(validId))return null;
-  const snapshot=await readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills);
+  // The same exact common grant brackets an all-stock shared read. The
+  // native row envelopes share a bounded statement, but each stock role
+  // still passes the original independent stock capability/Skill resolver.
+  // No stock is represented by the review-only capability batch.
+  const stockOnly=shared&&ids.every(id=>{const spec=specs.find(x=>x.device_id===id);return !!spec&&['SEED_STOCK','N_STOCK','P_STOCK'].includes(spec.role)&&spec.role===spec.assigned_role;});
+  const snapshot=stockOnly?await readCurrentNativeBindingRowsV1(client,scope,ids,skills).then(rows=>rows?{rows,capabilities:[]}:null):await readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills);
   if(!snapshot||!pinnedGrant&&!active())return null;
   const {rows,capabilities}=snapshot;
   const result=[];
   for(const device of ids){
    const retained=rows.find(r=>r.device_id===device),capability=capabilities.find(r=>r.device_id===device);
-   if(!retained||!capability||!['bounds','history','registrations','credentials','definitions','bindings'].every(k=>Array.isArray(retained[k])))return null;
+   if(!retained||!stockOnly&&!capability||!['bounds','history','registrations','credentials','definitions','bindings'].every(k=>Array.isArray(retained[k])))return null;
    const proof=await resolveBinding(client,device,{...retained,capability},pinnedGrant);
    if(!proof)return null;result.push(proof);
   }

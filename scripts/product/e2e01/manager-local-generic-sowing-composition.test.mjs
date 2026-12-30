@@ -4,7 +4,7 @@ import {customerWorkspaceProfile} from './contract.mjs';
 import {composeLocalCustomerAutonomousTrialV1,validLocalGenericSowingPolicyV1,currentLocalComposedModelGrantV1} from './manager-local-customer-host.mjs';
 import {readIsolatedManagerAdmissionV1} from './manager-local-isolated-infrastructure.mjs';
 import {createHash} from 'node:crypto';
-import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1,refreshCurrentSowingLaneNotificationsV1,createLocalSowingWorkJournalReadV1} from './manager-local-isolated-sowing-work.mjs';
+import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1,refreshCurrentSowingLaneNotificationsV1,refreshCurrentSowingObservationNotificationV1,createLocalSowingWorkJournalReadV1} from './manager-local-isolated-sowing-work.mjs';
 const now=Date.now(),expiry=new Date(now+1800000).toISOString(),subject='33333333-3333-3333-3333-333333333333';
 const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY generic sowing',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-owner',expires_at:expiry,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_RESOURCES','WRITE_FIELD_PROGRAM']};
 const profile=customerWorkspaceProfile(owner,subject),field={...profile.scope,field_id:profile.field_id},scope={...field,season_id:'saved-season',program_id:'saved-plan',program_fact_id:'saved-actual-plan-fact'};
@@ -84,6 +84,26 @@ test('notification uses the existing refresh proof without a second read or inve
  const r=await refreshCurrentSowingLaneNotificationsV1({band:asset('n',n),pAsset:asset('p',p),refreshBandAdmission:async()=>actions.push('n-admission'),refreshP:async()=>actions.push('p-admission')});
  assert.deepEqual(actions,['n-admission','n-actual-proof','p-admission','p-actual-proof']);assert.equal(r.bandStock,n);assert.equal(r.pStock,p);
  assert.deepEqual(await refreshCurrentSowingLaneNotificationsV1({band:asset('empty',null),refreshBandAdmission:async()=>{}}),{bandStock:null,pStock:null});
+});
+
+test('normal source notification rejects a superseded observation and wakes the latest exact current source on the next pass',async()=>{
+ let ref='original-n-observation',live=true,stock=true,change=null,notified=[],last=null,passes=0,pProof='p-proof';
+ const source={latestObservationRef:()=>ref};
+ const asset={async refreshResourceState(){return stock?{capability:{fact_id:'seed-proof'}}:null;}};
+ const band={async refreshResourceState(){return stock?{capability:{fact_id:'n-proof'}}:null;}};
+ const pAsset={async refreshResourceState(){return stock?{capability:{fact_id:pProof}}:null;}};
+ const run=async()=>{passes++;const next=await refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission:async()=>{},refreshP:async()=>{if(change){const f=change;change=null;await f();}},current:()=>live,announce:next=>{if(next.pin!==last){last=next.pin;notified.push(next.ref);}}});return next;};
+ assert.equal((await run()).ref,'original-n-observation');assert.deepEqual(notified,['original-n-observation']);
+ change=async()=>{await Promise.resolve();ref='current-joint-observation';pProof='new-current-p-proof';};
+ assert.equal(await run(),null,'an old event must not publish after new source installation even when all lane resources are present');
+ assert.equal((await run()).ref,'current-joint-observation');await run();
+ assert.deepEqual(notified,['original-n-observation','current-joint-observation']);
+ change=async()=>{ref=null;};assert.equal(await run(),null);assert.equal(await run(),null);
+ ref='next-retained-source';change=async()=>{live=false;};assert.equal(await run(),null);
+ live=true;stock=false;assert.equal(await run(),null);
+ stock=true;assert.equal((await run()).ref,'next-retained-source');await run();
+ assert.deepEqual(notified,['original-n-observation','current-joint-observation','next-retained-source']);
+ console.log('TEST_ONLY_SOWING_SOURCE_NOTIFICATION_TRANSITION',JSON.stringify({passes,notified,stale_notifications:0,actual_work_claims:0}));
 });
 
 test('one native composed check retains a fresh final exact grant after live source policy; no duplicate third full read',async t=>{
