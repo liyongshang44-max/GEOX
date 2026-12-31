@@ -734,6 +734,33 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  const needsQuality=shared?specs.some(x=>['soil_probe','ambient_node','flow_meter'].includes(x.device_template)):!harvestReview&&!sowingOnly;
  const deviceIds=specs.map(x=>x.device_id),resourceSpecs=specs.filter(x=>x.role),installedResources=new Map();
  const installed=await installationPool.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
+ let qualityDef;
+ const resumable=sowingOnly||shared;
+ const pinId='isolated-device-installation-'+sha(scope.tenant_id);
+ const readInstallation=async()=> (await installationPool.query('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[pinId])).rows[0];
+ const pin=resumable?await readInstallation():null;
+ const identity=sha(JSON.stringify([scope,actor_id,d,specs]));
+ if(pin){
+  const proof=pin.record_json?.payload;
+  must(active()&&pin.source===pinId&&pin.record_json.type==='isolated_device_installation_v1'&&proof?.identity===identity&&
+   installed.rows.length===specs.length&&proof.resources.length===resourceSpecs.length,'ISOLATED_INSTALLATION_MISMATCH');
+  const definition=async(skill,id)=>{
+   const rows=await definitions(skill);
+   must(rows.length===1&&rows[0].source==='api/skill_registry/v1'&&rows[0].fact_id===id&&rows[0].record_json.payload.status==='ACTIVE','ISOLATED_DEFINITION_MISMATCH');
+   return {fact_id:id};
+  };
+  qualityDef=needsQuality?await definition(qualitySkill,proof.quality):null;
+  for(const x of resourceSpecs){
+   const r=proof.resources.find(v=>v.device===x.device_id);
+   const def=await definition(x.skill,r?.definition);
+   const rows=(await installationPool.query(`SELECT fact_id,source,record_json FROM public.facts WHERE record_json->>'type'='skill_binding_v1'
+    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+    AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,bind_target}'=$5 LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,x.skill,x.device_id])).rows;
+   must(rows.length===1&&rows[0].source==='api/skill_registry/v1'&&rows[0].fact_id===r.binding&&rows[0].record_json.payload.status==='ACTIVE','ISOLATED_BINDING_MISMATCH');
+   installedResources.set(x.device_id,{def,skill:x.skill,binding:{fact_id:r.binding}});
+  }
+  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
+ }else{
  must(!installed.rows.length&&(!(sowingOnly||shared)||!d.spring_band_n||!(await definitions('geox.simulated-band.spring')).length)&&(!(sowingOnly||shared)||!d.side_band_p||!(await definitions('geox.simulated-band.side')).length)&&(!needsQuality||!(await definitions(qualitySkill)).length)&&!(await Promise.all(resourceSpecs.map(x=>definitions(x.skill)))).some(x=>x.length)&&active(),'ISOLATED_DEVICE_INSTALLATION_NOT_FRESH');
  // Independent reviewed Skill installation. Same original registry write
  // contract, no generic manager Skill registration or control capability.
@@ -741,7 +768,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  // No measurement support/calibration/field equivalence is granted here.
  const definitionTotal=Number(needsQuality)+resourceSpecs.length+Number((sowingOnly||shared)&&!!d.spring_band_n)+Number((sowingOnly||shared)&&!!d.side_band_p);let definitionCount=0;
  startupStage('SKILL_DEFINITIONS',definitionCount,definitionTotal);
- const qualityDef=!needsQuality?null:await appendSkillDefinitionFact(installationPool,{...triple,skill_id:qualitySkill,version:'v1',display_name:'TEST_ONLY existing sensor quality observation Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
+ qualityDef=!needsQuality?null:await appendSkillDefinitionFact(installationPool,{...triple,skill_id:qualitySkill,version:'v1',display_name:'TEST_ONLY existing sensor quality observation Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
   input_schema_digest:sha('existing-observation-physical-quality-v1'),output_schema_digest:sha('existing-observation-quality-v1'),enabled:true,capabilities:['sensor_quality_inference_v1']});
  if(qualityDef)startupStage('SKILL_DEFINITIONS',++definitionCount,definitionTotal);
  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
@@ -798,6 +825,12 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  const none=await installationPool.query('SELECT device_id FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
  must(!none.rows.length&&active(),'ISOLATED_DEVICE_INSTALLATION_MUST_REMAIN_UNBOUND');
  startupStage('READBACK_UNBOUND_VERIFIED',specs.length,specs.length);
+ if(resumable){
+  const resources=Array.from(installedResources,([device,v])=>({device,definition:v.def.fact_id,binding:v.binding.fact_id}));
+  await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb)',
+   [pinId,pinId,JSON.stringify({type:'isolated_device_installation_v1',payload:{identity,quality:qualityDef?.fact_id??null,resources}})]);
+ }
+ }
  const installedDeviceConfig=d;
  const readConnectionGrant=()=>active()?shared?structuredClone(sharedPlan.grant):{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:harvestReview&&initial.harvest_route_source_admission||sowingOnly?new Date(until).toISOString():initial.expires_at,device_ids:deviceIds,device_roles:Object.fromEntries(specs.map(x=>[x.device_id,{
   role:x.role??(x.device_id===d.weather_station_id?'WEATHER_STATION':x.device_id===d.rootzone_probe_id||!preseason&&!season?'ROOTZONE_PROBE':'SEEDBED_PROBE'),

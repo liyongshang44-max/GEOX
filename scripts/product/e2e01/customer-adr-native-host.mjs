@@ -11,7 +11,7 @@ export async function startCustomerAdrNativeHostV1({
  testOnly,config,profile,readConfig,readPolicy,statePath,nativeAuthority,openRuntime,
  listenReviewer,resolveGrant,resolveReviewedSelection,reviewerIdentity,managerPrincipal,
  tokenOperationPolicies,prepareGateway,startManager,startGateway,clock=Date.now,
- admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,sourceBindings,customerAdrReviewSource,mcftDisplay,seasonThermalHistory
+ admittedIrrigation,deereEquipmentDirectory,registeredDeviceDiscovery,executionEvidenceReader,sourceBindings,customerAdrReviewSource,mcftDisplay,seasonThermalHistory
 }={}){
  if(testOnly!==true||!requireFn(readConfig,readPolicy,openRuntime,listenReviewer,resolveGrant,resolveReviewedSelection,prepareGateway,startManager,startGateway,clock)||
     typeof statePath!=='string'||!statePath.startsWith('/')||!profile||
@@ -43,6 +43,8 @@ export async function startCustomerAdrNativeHostV1({
   throw fail('CUSTOMER_ADR_HOST_IRRIGATION_READER_REQUIRED');
  if(deereEquipmentDirectory!==undefined&&(deereEquipmentDirectory?.mode!=='TEST_ONLY'||!requireFn(deereEquipmentDirectory.read)))
   throw fail('CUSTOMER_ADR_HOST_DEERE_READER_REQUIRED');
+ if(registeredDeviceDiscovery!==undefined&&(registeredDeviceDiscovery?.mode!=='TEST_ONLY'||!requireFn(registeredDeviceDiscovery.read)))
+  throw fail('CUSTOMER_ADR_HOST_REGISTERED_DEVICE_DISCOVERY_READER_REQUIRED');
  // The optional historical source reader is an independent retained-only
  // trusted port (direct or from fixed sourceBindings), never an implied land permission.
  if(seasonThermalHistory!==undefined&&(seasonThermalHistory?.mode!=='TEST_ONLY'||!requireFn(seasonThermalHistory.read,seasonThermalHistory.assertCurrent)))
@@ -104,6 +106,7 @@ export async function startCustomerAdrNativeHostV1({
   // Explicit allowlist, no dynamic imports or ability to override ADR.
   const managerReaders={...(admittedIrrigation===undefined?{}:{admittedIrrigation}),
    ...(deereEquipmentDirectory===undefined?{}:{deereEquipmentDirectory}),
+   ...(registeredDeviceDiscovery===undefined?{}:{registeredDeviceDiscovery}),
    ...(executionEvidenceReader===undefined?{}:{executionEvidenceReader}),...(mcftDisplay===undefined?{}:{mcftDisplay}),...(seasonThermalHistory===undefined?{}:{seasonThermalHistory})};
   if(executionEvidenceReader!==undefined&&readConfig()?.r2ExecutionEvidence!=='TEST_ONLY')
    throw fail('CUSTOMER_ADR_HOST_EXECUTION_READER_REQUIRED');

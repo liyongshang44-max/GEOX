@@ -46,11 +46,24 @@ export async function readSettledPhenotypeRawEvidenceV1({db,scope,device,observa
 const permitted=(w,s,c)=>w&&Object.keys(w).every(k=>['scope','zone_id','approval_ref','mode','source_semantics','phenotype_device_id','approved_at_ms','valid_until_ms','max_age_ms','observations',...Object.keys(flags)].includes(k))&&same(w.scope,s)&&id(w.zone_id)&&id(w.approval_ref)&&![c.approval_ref,c.owner_ref,c.generic_capability_set_approval_ref,c.generic_sowing_approval_ref,c.generic_spring_band_n_approval_ref,c.generic_model_approval_ref].includes(w.approval_ref)&&
  w.mode==='TEST_ONLY'&&Object.entries(flags).every(([k,v])=>w[k]===v)&&w.source_semantics===sourceSemantics&&id(w.phenotype_device_id)&&whole(w.approved_at_ms)&&w.approved_at_ms<=Date.now()&&whole(w.valid_until_ms)&&w.valid_until_ms>Date.now()&&whole(w.max_age_ms)&&w.max_age_ms>=30000&&w.max_age_ms<=86400000&&
  Array.isArray(w.observations)&&w.observations.length>0&&w.observations.length<=732&&w.observations.every(validObservation)&&new Set(w.observations.map(x=>x.model_logical_day)).size===w.observations.length;
+// Both original proof pairs use one native read per pair. Keep their
+// original order: claim/proof before raw telemetry, support after it.
+ // No early support snapshot is retained across the raw observation read.
+export async function readSettledPhenotypeRetainedBundleV1({db,ref,phase}){
+ if(!id(ref)||!['claim','support'].includes(phase))return null;
+ const expected=phase==='claim'?[[ref+'-claim',proofSource,claimType],[ref,proofSource,proofType]]:[[ref+'-representative',supportSource,'modeled_phenotype_representative_support_v1'],[ref+'-stability',supportSource,'modeled_phenotype_stability_support_v1']];
+ const rows=(await db.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[expected.map(x=>x[0])])).rows,now=Date.now();
+ if(!Array.isArray(rows)||rows.length>expected.length||new Set(rows.map(r=>r.fact_id)).size!==rows.length||rows.some(r=>!expected.some(([key])=>key===r.fact_id)))return null;
+ return expected.map(([key,source,type])=>{const r=rows.find(x=>x.fact_id===key),p=r?.record_json?.payload;
+  if(!r)return undefined;
+  return r.source===source&&r.record_json.type===type&&checked(p)&&ms(r.occurred_at)===p.actual_retained_at_ms&&p.actual_retained_at_ms<=now?p:null;
+ });
+}
 export function prepareManagerLocalSettledPhenotypeSourceV1({writerPool,readerPool,scope,consent,current,sourceCurrent,settledThermalSource,readDeviceBinding,readCurrentPhenologyCropIdentity,readPhenologyMethodAdmission,assertPhenologyMethodAdmissionCurrent,worldAdmission}){
  const s=structuredClone(scope),c=structuredClone(consent),w=structuredClone(worldAdmission);
  if(!writerPool||!readerPool||writerPool===readerPool||!same(s,c.scope)||!id(c.approval_ref)||!id(c.generic_capability_set_approval_ref)||!id(c.generic_sowing_approval_ref)||!id(c.generic_model_approval_ref)||c.test_only!==true||c.production_hold!==true||c.physical_execution!==false||!whole(c.valid_until_ms)||!permitted(w,s,c)||
  ![current,sourceCurrent,settledThermalSource?.readCurrentSettledThermalHistory,settledThermalSource?.assertCurrentSettledThermalHistory,readDeviceBinding,readCurrentPhenologyCropIdentity,readPhenologyMethodAdmission,assertPhenologyMethodAdmissionCurrent].every(x=>typeof x==='function'))throw Error('SETTLED_PHENOTYPE_INDEPENDENT_SOURCE_ADMISSION_REQUIRED');
- let closed=false,active=null,cached=null;
+ let closed=false,active=null,activePublish=false,queuedWriter=null,cached=null;
  const zscope={...s,zone_id:w.zone_id},until=Math.min(c.valid_until_ms,w.valid_until_ms),live=()=>!closed&&Date.now()<until&&current()===true&&sourceCurrent(structuredClone(w),digest(w))===true;
  async function roles(){
   const query="SELECT current_database() db,session_user::text sr,current_user::text cr,rolsuper,has_schema_privilege(current_user,'public','CREATE') ddl,has_table_privilege(current_user,'public.facts','INSERT') writing FROM pg_roles WHERE rolname=current_user";
@@ -72,11 +85,6 @@ export function prepareManagerLocalSettledPhenotypeSourceV1({writerPool,readerPo
  }
  const refFor=ctx=>'test:post-sow-phenotype-'+digest([s,c.approval_ref,w.approval_ref,ctx.o.model_logical_day]).slice(0,48);
  async function put(ref,source,type,body,t){return (await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[ref,iso(t),source,JSON.stringify({type,payload:seal(body)})])).rowCount===1;}
- async function readExact(ref,source,type){
-  const rows=(await readerPool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[ref])).rows,r=rows[0],p=r?.record_json?.payload;
-  if(!rows.length)return undefined;
-  return rows.length===1&&r.source===source&&r.record_json.type===type&&checked(p)&&ms(r.occurred_at)===p.actual_retained_at_ms&&p.actual_retained_at_ms<=Date.now()?p:null;
- }
  const readRaw=(ctx,claim)=>readSettledPhenotypeRawEvidenceV1({db:readerPool,scope:s,device:w.phenotype_device_id,observation:ctx.o,context_sha256:ctx.pin,settled_at_ms:ctx.snap.sowing_effect_proof.sowing_effect_retained_at_ms,model_day_retained_at_ms:ctx.snap.days.at(-1).actual_retained_at_ms,binding:ctx.b,claim,wall_now_ms:Date.now()});
  async function retain(ctx){
   const ref=refFor(ctx),t=Date.now(),metrics=[...settledPhenotypeRawMetricsV1,['modeled_source_day','ISO_DATE'],['modeled_source_context_sha256','sha256']],values=[...settledPhenotypeRawMetricsV1.map(([m])=>ctx.o[m]),ctx.o.model_logical_day,ctx.pin],ids=metrics.map(([m])=>rawId(s,w.phenotype_device_id,m,t));
@@ -105,12 +113,12 @@ export function prepareManagerLocalSettledPhenotypeSourceV1({writerPool,readerPo
   return await put(ref,proofSource,proofType,body,actual);
  }
  async function read(ctx){
-  const ref=refFor(ctx),claim=await readExact(ref+'-claim',proofSource,claimType),p=await readExact(ref,proofSource,proofType);
+  const ref=refFor(ctx),bundle=await readSettledPhenotypeRetainedBundleV1({db:readerPool,ref,phase:'claim'});if(!bundle)return null;const [claim,p]=bundle;
   if(claim===undefined&&p===undefined)return undefined;
   if(!claim||!p||claim.context_sha256!==ctx.pin||p.source_ref!==ref||p.settled_source_snapshot_sha256!==ctx.snap.content_sha256||p.actual_observed_at_ms!==claim.actual_observed_at_ms||p.actual_retained_at_ms<claim.actual_observed_at_ms||p.valid_until_ms<=Date.now()||p.valid_until_ms>until||
     !same(p.scope,s)||p.scope.zone_id!==w.zone_id||p.semantics!==observationSemantics||p.model_logical_day!==ctx.o.model_logical_day||p.sowing_effect_ref!==ctx.snap.sowing_effect_proof.sowing_effect_ref||p.sowing_effect_sha256!==ctx.snap.sowing_effect_proof.sowing_effect_sha256||p.program_fact_id!==s.program_fact_id||!['region','crop_code','product_type','cultivar_id','seed_fact_id','seed_label_sha256','maturity_system','maturity_value'].every(k=>p[k]===ctx.i[k])||p.source_approval_ref!==w.approval_ref||p.source_method_id!==method_id||p.mb_phenology_source_sha256!==ctx.m.mb_phenology_source_sha256||p.cap09_mapping_sha256!==ctx.m.cap09_mapping_sha256||Object.entries(flags).some(([k,v])=>p[k]!==v)||
     settledPhenotypeRawMetricsV1.some(([m])=>p[m]!==ctx.o[m]))return null;
-  const raw=await readRaw(ctx,claim),representative=await readExact(ref+'-representative',supportSource,'modeled_phenotype_representative_support_v1'),stability=await readExact(ref+'-stability',supportSource,'modeled_phenotype_stability_support_v1');
+  const raw=await readRaw(ctx,claim),supports=await readSettledPhenotypeRetainedBundleV1({db:readerPool,ref,phase:'support'});if(!supports)return null;const [representative,stability]=supports;
   if(!raw||!representative||!stability||digest(raw)!==digest(p.raw_refs)||p.source_evidence_sha256!==digest({claim:Object.fromEntries(Object.entries(claim).filter(([k])=>k!=='content_sha256')),raw})||
    representative.content_sha256!==p.representative_support_sha256||stability.content_sha256!==p.stability_support_sha256||representative.context_sha256!==ctx.pin||stability.context_sha256!==ctx.pin||!same(representative.scope,s)||!same(stability.scope,s)||representative.scope.zone_id!==w.zone_id||stability.scope.zone_id!==w.zone_id||
    representative.source_ref!==p.representative_support_ref||stability.source_ref!==p.stability_support_ref||representative.source_approval_ref!==w.approval_ref||stability.source_approval_ref!==w.approval_ref||representative.representative_model_support!==ctx.o.representative_model_support||p.representative_model_support!==ctx.o.representative_model_support||representative.sample_count!==ctx.o.sample_count||
@@ -130,6 +138,38 @@ export function prepareManagerLocalSettledPhenotypeSourceV1({writerPool,readerPo
    cached={p,ctx};return structuredClone(p);
   }catch{return null;}
  }
- function launch(publish){if(active)return active;active=run(publish).finally(()=>active=null);return active;}
- return Object.freeze({refresh:()=>launch(true),readCurrentPhenotype:()=>launch(false),assertPhenotypeCurrent(p,snapshot){try{return live()&&!!cached&&checked(p)&&digest(p)===digest(cached.p)&&p.representative_model_support===true&&p.valid_until_ms>Date.now()&&(snapshot??cached.ctx.snap)?.content_sha256===cached.ctx.snap.content_sha256&&settledThermalSource.assertCurrentSettledThermalHistory(cached.ctx.snap)&&assertPhenologyMethodAdmissionCurrent(cached.ctx.m,cached.ctx.i)===true;}catch{return false;}},close(){closed=true;cached=null;}});
+ // As with the original settled thermal source, a read-only invocation
+ // cannot fulfill an explicit publication request if the observation is
+ // still absent. Queue exactly one fresh guarded writer, not a manual
+ // observation or a second publication of already verified raw custody.
+ function retainedCurrent(p,snapshot){try{return live()&&!!cached&&checked(p)&&digest(p)===digest(cached.p)&&p.valid_until_ms>Date.now()&&(snapshot??cached.ctx.snap)?.content_sha256===cached.ctx.snap.content_sha256&&settledThermalSource.assertCurrentSettledThermalHistory(cached.ctx.snap)&&assertPhenologyMethodAdmissionCurrent(cached.ctx.m,cached.ctx.i)===true;}catch{return false;}}
+ function start(publish){
+  activePublish=publish;
+  const finish=result=>{
+   active=null;activePublish=false;
+   if(queuedWriter){
+    const waiting=queuedWriter;queuedWriter=null;
+    // Existing independently retained observation (including an adverse
+    // raw one) needs no additional write. Never use a pre-read cache.
+    waiting.resolve(result&&retainedCurrent(result)?structuredClone(result):start(true));
+   }
+   return result;
+  };
+  active=run(publish).then(finish,error=>{finish(null);throw error;});return active;
+ }
+ function launch(publish){
+  if(!active)return start(publish);
+  if(!publish||activePublish)return active;
+  if(!queuedWriter){let resolve;const promise=new Promise(ok=>{resolve=ok;});queuedWriter={promise,resolve};}
+  return queuedWriter.promise;
+ }
+ // Return only the snapshot validated by this invocation. Concurrent
+ // invalidation must never fall back to a previously successful read.
+ async function readCurrentPhenotypeWithSnapshot(){
+  const phenotype=await launch(false),record=cached;
+  if(!phenotype||!record||!live()||digest(phenotype)!==digest(record.p)||
+   !settledThermalSource.assertCurrentSettledThermalHistory(record.ctx.snap))return null;
+  return {phenotype,settledSnapshot:structuredClone(record.ctx.snap)};
+ }
+ return Object.freeze({refresh:()=>launch(true),readCurrentPhenotypeWithSnapshot,readCurrentPhenotype:()=>launch(false),assertPhenotypeCurrent(p,snapshot){return p?.representative_model_support===true&&retainedCurrent(p,snapshot);},close(){closed=true;cached=null;}});
 }

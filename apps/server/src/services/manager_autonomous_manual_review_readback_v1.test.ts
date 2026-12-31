@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectCurrentManualRequestReviewV1,validManualWorkRequestScopeDisclosureV1,type ProductTrialConsentV1} from './manager_autonomous_product_trial_v1.js';
+import {projectCurrentManualRequestReviewV1,validManualWorkRequestScopeDisclosureV1,projectAutonomousWorkReferenceReadbackV1,type ProductTrialConsentV1} from './manager_autonomous_product_trial_v1.js';
 import type {AutonomousReferenceCheckpointV1} from './manager_autonomous_reference_loop_v1.js';
 test('manual review exposes only exact current consent and recorded non-executable checkpoint',()=>{
  const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'program',program_fact_id:'p1'},flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
@@ -17,4 +17,14 @@ test('manual work approval disclosure is a bounded exact read-only SOWING scope'
  assert(validManualWorkRequestScopeDisclosureV1(x,'manual'));
  for(const invalid of [{...x,max_quantity:0},{...x,max_quantity:1.2},{...x,approval_ref:'foreign'},{...x,physical_execution:true},{...x,action_authority:true},{...x,quantity_unit:'KG_PRODUCT'},{...x,unexpected:'control'}])assert.equal(validManualWorkRequestScopeDisclosureV1(invalid,'manual'),false);
  assert.equal(validManualWorkRequestScopeDisclosureV1(undefined,'manual'),false);
+});
+
+test('normal product known joint P receipt and independent settled Plan must display completion, never a new resource shortage',()=>{
+ const receipts=[{candidate_id:'N_BASE_REFERENCE'},{candidate_id:'SOWING_REFERENCE',joint_side_band_p:{candidate_id:'P_BASE_REFERENCE',synchronized_operation:true}}];
+ const settled=['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE'];
+ for(const id of settled)assert.deepEqual(projectAutonomousWorkReferenceReadbackV1(id,'AWAIT_SCIENCE_WINDOW',39,receipts,settled,true),{status:'SIMULATED_EFFECT_VERIFIED',shortfall_quantity:null});
+ for(const id of settled)assert.deepEqual(projectAutonomousWorkReferenceReadbackV1(id,'HOLD_SHORTFALL',39,receipts,[],true),{status:'SIMULATED_RECEIPT_AWAITING_EFFECT',shortfall_quantity:null});
+ assert.deepEqual(projectAutonomousWorkReferenceReadbackV1('P_BASE_REFERENCE','AWAIT_RESOURCE',39,[{candidate_id:'SOWING_REFERENCE'}],settled,true),{status:'AWAIT_RESOURCE',shortfall_quantity:39});
+ assert.equal(projectAutonomousWorkReferenceReadbackV1('N_BASE_REFERENCE','WAIT',0,[receipts[0],receipts[0]],settled,true).status,'SIMULATED_RECEIPT_AWAITING_EFFECT');
+ assert.equal(projectAutonomousWorkReferenceReadbackV1('N_BASE_REFERENCE','WAIT',0,receipts,settled,false).status,'SIMULATED_COMPLETED');
 });

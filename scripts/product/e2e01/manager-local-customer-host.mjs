@@ -4,6 +4,8 @@
 import {isDeepStrictEqual} from 'node:util';
 import {createManagerReferenceOnlyProductTrialCompositionV1} from '../../../apps/server/src/modules/product/manager_reference_only_product_trial_composition_v1.ts';
 import {validGenericModeledHarvestPolicyV1,genericHarvestPolicyIdentityV1,validGenericModeledIrrigationPolicyV1,validGenericModelCombinationPolicyV1,validProductGenericSowingWorkLimitsV1,validGenericCapabilitySetPolicyV1,genericCapabilitySetIdentityV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+import {readDurableProductConsentStateV1} from '../../../apps/server/src/services/manager_autonomous_product_host_epoch_v1.ts';
+import {readCurrentManagerProgramV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {issuer,customerWorkspaceProfile,customerWorkspaceLiveRoute,customerWorkspaceCreateBodyAllowed,customerLocalDeviceDisplay} from './contract.mjs';
 export function localCustomerRouteDenialV1({method,path,customer,readPolicy,trial,additionalAllowed}){
@@ -96,8 +98,7 @@ export function composeLocalCustomerAutonomousTrialV1({customer,pool,readPolicy,
   return {scope:{...scope},actor_id,owner_ref:g.owner_ref,...(sowing?sowingPolicyCopy(g):harvest?harvestPolicyCopy(g):{generic_model_approval_ref:g.generic_model_approval_ref,generic_model_allowed_kinds:['IRRIGATION'],generic_model_max_cost:g.generic_model_max_cost,generic_model_currency:g.generic_model_currency}),
    valid_until_ms:g.valid_until_ms,max_runtime_ms:g.max_runtime_ms,interval_ms:g.interval_ms,max_model_water_m3:g.max_model_water_m3,max_model_operations:g.max_model_operations,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};
  };
- return {...nonExecutionFlags,source_lane:'SIMULATED_DEV_ONLY',resolve,
-  async prepare(consent,live){
+ async function prepare(consent,live){
    const harvest=hasGenericHarvestPolicy(consent),sowing=hasGenericSowingPolicy(consent);
    const current=()=>{if(!live())return false;const g=resolve(consent.scope,consent.actor_id);return !!g&&g.owner_ref===consent.owner_ref&&harvest===hasGenericHarvestPolicy(g)&&sowing===hasGenericSowingPolicy(g)&&
     (sowing?validLocalGenericSowingPolicyV1(consent,consent.owner_ref)&&isDeepStrictEqual(sowingPolicyCopy(g),sowingPolicyCopy(consent))&&[g.generic_sowing_approval_ref,g.generic_capability_set_approval_ref,g.generic_spring_band_n_approval_ref,g.generic_joint_side_band_p_approval_ref,g.generic_model_approval_ref,g.generic_harvest_approval_ref,g.generic_harvest_observation_approval_ref,g.generic_harvest_world_ref,g.generic_model_combination_approval_ref].every(x=>x!==consent.approval_ref):harvest?validLocalGenericHarvestPolicyV1(consent,consent.owner_ref)&&[consent.generic_harvest_approval_ref,consent.generic_harvest_observation_approval_ref,consent.generic_harvest_world_ref].every(x=>x!==consent.approval_ref)&&JSON.stringify(genericHarvestPolicyIdentityV1(g))===JSON.stringify(genericHarvestPolicyIdentityV1(consent))&&g.harvest_observation_limit===consent.harvest_observation_limit&&g.harvest_crop_code===consent.harvest_crop_code:
@@ -110,10 +111,56 @@ export function composeLocalCustomerAutonomousTrialV1({customer,pool,readPolicy,
    const p=await runtime.prepareModel(consent,current);
    if(!current()||harvest!==!!p.harvestModel||sowing&&(!p.reader?.planning||!p.fieldWork||!!consent.generic_spring_band_n_approval_ref!==!!p.reader.planning.readModeledSpringBandNQualification||!!consent.generic_joint_side_band_p_approval_ref!==!!p.reader.planning.readCurrentCoupledSowingRelease||p.reader.draftAuthority||p.reader.manualRequest||p.currentSeasonScience||p.scenarioScience||p.harvestObservation||p.refreshRawScience)||harvest&&(!p.reader?.planning||p.reader.draftAuthority||!sowing&&p.fieldWork||p.harvestObservation||p.refreshRawScience)){await p.close();throw Error('AUTONOMOUS_GENERIC_MODEL_REVOKED_OR_ADAPTER_MISMATCH');}
    return p;
-  }};
+ }
+ // The existing isolated host already owns a separate current owner grant.
+ // Discover only its own field/actor's retained CONSENT, never a new consent
+ // or a manager-supplied recovery scope. The original controller still
+ // validates current authorization, journal state and acquires its epoch.
+ // Discover admitted sowing or harvest hosts. The controller permits
+ // takeover only with a retained checkpoint and no prior activity until
+ // independent device state reconstruction has been established.
+ async function listRecovery(){
+  const g=readGrant();if((!g?.generic_harvest_approval_ref&&!g?.generic_sowing_approval_ref)||!pool?.connect||g.status!=='ACTIVE'||g.mode!=='TEST_ONLY'||g.production_hold!==true||g.physical_execution!==false||g.action_authority!==false||!Number.isSafeInteger(g.valid_until_ms)||Date.now()>=g.valid_until_ms)return [];
+  const fieldKeys=capabilityScope.slice(0,4),field=Object.fromEntries(fieldKeys.map(k=>[k,g.scope[k]]));
+  if(!fieldKeys.every(k=>id(field[k]))||!id(g.actor_id)||!id(g.owner_ref))return [];
+  let db;
+  try{
+   db=await pool.connect();await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const now=Date.now(),rows=(await db.query(`SELECT record_json FROM public.facts
+    WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json->>'type'='fop_autonomous_product_consent_test_only_v1'
+    AND record_json#>>'{payload,event}'='CONSENT' AND ${fieldKeys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+1)).join(' AND ')}
+    AND record_json#>>'{payload,body,consent,actor_id}'=$5
+    AND record_json#>>'{payload,body,consent,owner_ref}'=$6
+    AND (record_json#>>'{payload,body,consent,valid_until_ms}')::numeric>$7 LIMIT 17`,[...fieldKeys.map(k=>field[k]),g.actor_id,g.owner_ref,now])).rows;
+   if(rows.length>=17)throw Error('RECOVERY_SCOPE_LIMIT');
+   const active=[];
+   for(const row of rows){
+    const c=row.record_json?.payload?.body?.consent,s=c?.scope;
+    if(!capabilityScope.every(k=>id(s?.[k]))||!fieldKeys.every(k=>s[k]===field[k])||c.actor_id!==g.actor_id||c.owner_ref!==g.owner_ref||!id(c.approval_ref)||!Number.isSafeInteger(c.valid_until_ms))throw Error('RECOVERY_SCOPE_INVALID');
+    // Exclude stopped/expired originals. Integrity and the exact same actor
+    // are checked by the original durable consent reader, not by the list.
+    const saved=await readDurableProductConsentStateV1(db,{scope:s,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,now_ms:Date.now()});
+    if(!isDeepStrictEqual(saved.consent,c))throw Error('RECOVERY_GRANT_OR_CONSENT_CHANGED');
+    if(saved.status==='TERMINAL')continue;
+    if(saved.status!=='ACTIVE'||!resolve(s,c.actor_id))throw Error('RECOVERY_GRANT_OR_CONSENT_CHANGED');
+    active.push(c);
+   }
+   if(active.length!==1){await db.query('COMMIT');return [];}
+   const c=active[0],s=c.scope;
+   // Read the original native program with the verified internal field scope;
+   // no human token or synthetic manager grant is constructed.
+   const p=await readCurrentManagerProgramV1(db,field,s.program_id);
+   const season=(await db.query("SELECT status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[s.tenant_id,s.field_id,s.season_id])).rows;
+   const current=p.source==='manager/field-program/v1'&&p.fact_id===s.program_fact_id&&p.payload.season_id===s.season_id&&['DRAFT','ACTIVE'].includes(p.payload.status)&&(!c.generic_harvest_approval_ref||p.payload.crop_code===c.harvest_crop_code)&&season.length===1&&['PLANNED','ACTIVE'].includes(season[0].status);
+   await db.query('COMMIT');
+   return current&&isDeepStrictEqual(readGrant(),g)&&Date.now()<c.valid_until_ms&&resolve(s,c.actor_id)?[{scope:s,actor_id:c.actor_id}]:[];
+  }catch{await db?.query('ROLLBACK').catch(()=>{});return [];}finally{db?.release();}
+ }
+ return {...nonExecutionFlags,source_lane:'SIMULATED_DEV_ONLY',resolve,prepare,recovery:{list:listRecovery,prepare:(c,live)=>prepare(c,live)}};
 }
 export function registerManagerLocalCustomerHostV1(app,pool,{customer,readPolicy,subject,identity,grants,autonomousProductTrial,productPorts={}}){
  if(!customer||Object.hasOwn(productPorts,"r2AutonomousProductTrial")||autonomousProductTrial&&(autonomousProductTrial.mode!=='TEST_ONLY'||autonomousProductTrial.isolated_database!==true||autonomousProductTrial.external_sources_disabled!==true||autonomousProductTrial.production_hold!==true))throw Error('AUTONOMOUS_PRODUCT_TRIAL_TRUSTED_ISOLATED_COMPOSITION_REQUIRED');
+ if(productPorts.registeredDeviceDiscovery!==undefined&&(autonomousProductTrial||productPorts.registeredDeviceDiscovery?.mode!=='TEST_ONLY'||typeof productPorts.registeredDeviceDiscovery.read!=='function'))throw Error('REGISTERED_DEVICE_DISCOVERY_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED');
  return registerManagerPilotModuleV1(app,pool,{...productPorts,identity,issuer,canonicalTenantRef:customer.tenantRef,...grants,customerWorkspaceName:customer.farm_name,
   localDeviceDisplay:a=>customerLocalDeviceDisplay(readPolicy(),subject,a),r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
   ...(autonomousProductTrial?{r2AutonomousProductTrial:autonomousProductTrial}:{})});

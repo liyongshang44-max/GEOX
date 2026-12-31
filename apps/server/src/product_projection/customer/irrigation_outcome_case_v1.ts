@@ -67,12 +67,30 @@ function iso(value: unknown): number | null {
   const n = Date.parse(s); return Number.isFinite(n) ? n : null;
 }
 function monetaryBuckets(sources: FopCostSourceV0[], scope: FopScopeV0, planId: string | null) {
+  const selected = planId ? sources.filter(row => row.operation_plan_id === planId && categories.includes(row.category)) : [];
+  const lineCategories = new Map<string, Set<FopCostSourceV0["category"]>>();
+  const lineIdentity = (row: FopCostSourceV0) => {
+    const identity = [row.source_authority_ref, row.source_fact_id, row.source_record_id].map(text);
+    return identity.every(Boolean) ? JSON.stringify(identity) : null;
+  };
+  for (const row of selected) {
+    assertScope(scope, row.scope);
+    const key = lineIdentity(row);
+    if (key === null) continue; // the original missing-source checks below still apply
+    const seen = lineCategories.get(key) ?? new Set<FopCostSourceV0["category"]>();
+    seen.add(row.category);
+    lineCategories.set(key, seen);
+  }
+  const ambiguousLines = new Set([...lineCategories].filter(([, seen]) => seen.size > 1).map(([key]) => key));
   const buckets = categories.map(category => {
-    const rows = planId ? sources.filter(row => row.operation_plan_id === planId && row.category === category) : [];
-    for (const row of rows) assertScope(scope, row.scope);
+    const rows = selected.filter(row => row.category === category);
     const empty = { category, basis_status: "NO_RECORD", value: null as number | null,
       currency: null as string | null, source_fact_ids: [] as string[], reason_codes: [] as string[], period_key: null as string | null };
     if (!rows.length) return empty;
+    // One original line cannot be allocated to multiple categories without
+    // independent line identities. Do not select a preferred category.
+    if (rows.some(row => { const key = lineIdentity(row); return key !== null && ambiguousLines.has(key); }))
+      return { ...empty, basis_status: "CONFLICT", reason_codes: ["COST_SOURCE_LINE_CATEGORY_CONFLICT"] };
     const unique = new Map<string, FopCostSourceV0>();
     for (const row of rows) {
       const id = text(row.source_record_id);
@@ -117,7 +135,7 @@ function monetaryBuckets(sources: FopCostSourceV0[], scope: FopScopeV0, planId: 
   return {
     basis_status: conflict ? "CONFLICT" : complete ? "COMPLETE" : "INCOMPLETE",
     total_actual_cost: complete ? allVerified.reduce((n, row) => n + (row.value ?? 0), 0) : null,
-    verified_partial_amount: periodCurrencies.size <= 1 ? verifiedPartial : null,
+    verified_partial_amount: ambiguousLines.size === 0 && periodCurrencies.size <= 1 ? verifiedPartial : null,
     currency: complete ? required[0].currency : null,
     budget_variance: null as number | null,
     required_buckets: [...requiredCategories], buckets,

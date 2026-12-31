@@ -910,12 +910,19 @@ export async function readManagerSettledAHarvestEvidenceV1(db,{consent,chronolog
   if(!observedDay)return null;
   const bs=await readDeviceBindings(Object.values(d),db);
   if(!Array.isArray(bs)||bs.length!==11||Object.entries(d).some(([role,device])=>!bs.some(b=>b.device_id===device&&b.role===binder.roleMap[role]&&whole(b.field_bound_ts_ms)&&whole(b.admitted_since_ms)&&isHash(b.native_binding_sha256))))return null;
+  // Current source events have bounded roles and exact raw fact identities.
+  // Fetch their rows in one statement snapshot; retain every per-event
+  // cardinality, identity, admission, age, binding and current-source guard.
+  const eventIds=s.events.flatMap(ev=>Array.isArray(ev?.raw_fact_ids)&&Object.hasOwn(d,ev.role)&&ev.raw_fact_ids.length===MANITOBA_A_HARVEST_RAW_ROLE_METRICS_V1[ev.role].length+2?ev.raw_fact_ids:[]);
+  if(!eventIds.length||eventIds.some(x=>!id(x))||new Set(eventIds).size!==eventIds.length)return null;
+  const rawRows=(await db.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[eventIds])).rows,byFactId=new Map(rawRows.map(r=>[r.fact_id,r]));
+  if(rawRows.length!==eventIds.length||byFactId.size!==eventIds.length)return null;
   let history=null,previous=chronology.latest_thermal_retained_at_ms;const seen=new Set(),rolesSeen=new Set();
   for(const ev of s.events){
    if(!exact(ev,['role','device_id','wall_observed_at_ms','primary_raw_fact_id','raw_fact_ids'])||!Object.hasOwn(d,ev.role)||ev.device_id!==d[ev.role]||!whole(ev.wall_observed_at_ms)||ev.wall_observed_at_ms<previous||ev.wall_observed_at_ms<=chronology.latest_thermal_retained_at_ms||ev.wall_observed_at_ms>clock()||!id(ev.primary_raw_fact_id)||!Array.isArray(ev.raw_fact_ids)||!ev.raw_fact_ids.includes(ev.primary_raw_fact_id)||ev.raw_fact_ids.some(x=>!id(x)||seen.has(x))||new Set(ev.raw_fact_ids).size!==ev.raw_fact_ids.length)return null;
    const bound=bs.find(b=>b.device_id===ev.device_id),metrics=MANITOBA_A_HARVEST_RAW_ROLE_METRICS_V1[ev.role];
    if(!bound||ev.wall_observed_at_ms<=bound.field_bound_ts_ms||ev.wall_observed_at_ms<bound.admitted_since_ms||ev.raw_fact_ids.length!==metrics.length+2)return null;
-   const rows=(await db.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[ev.raw_fact_ids])).rows;
+   const rows=ev.raw_fact_ids.map(id=>byFactId.get(id)).filter(Boolean);
    if(rows.length!==ev.raw_fact_ids.length||[...metrics,['scenario_modeled_day','ISO_DATE'],['scenario_calendar_sha256','sha256']].some(([metric,unit])=>rows.filter(r=>r.record_json?.payload?.metric===metric&&r.record_json?.payload?.unit===unit).length!==1))return null;
    if(ev.role==='phenology'&&metrics.some(([metric,unit],j)=>rows.find(r=>r.record_json?.payload?.metric===metric&&r.record_json?.payload?.unit===unit)?.record_json?.payload?.value!==observedDay.role_values.phenology[j]))return null;
    const read=admitSimulatedScenarioObservationV1({calendar:binder.calendar,expected_calendar_sha256:binder.calendar_sha256,window:binder.window,wall_now_ms:clock(),grant_current:true,as_of_modeled_day:s.logical_day,prior:history,event:{kind:'OBSERVATION',source_event_ref:ev.primary_raw_fact_id,primary_raw_fact_id:ev.primary_raw_fact_id,device_id:ev.device_id,modeled_day:s.logical_day,wall_observed_at_ms:ev.wall_observed_at_ms,binding:{tenant_id:consent.scope.tenant_id,field_id:consent.scope.field_id,device_id:ev.device_id,bound_at_ms:bound.field_bound_ts_ms},rows}});
@@ -981,7 +988,7 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
  const proof=createRegisteredAHarvestImmutableSourceProofV1({kind:'WORLD',consent,readAdmission:readWorldAdmission,readSourceOriginal,clock}),r=proof?.initial;
  if(!r)throw Error('REGISTERED_A_WORLD_ADMISSION_REQUIRED');
  const {a,m}=r,until=Math.min(a.valid_until_ms,consent.valid_until_ms);
- let closed=false,busy=false,initializationBlocked=false,prepared=null,worldState=null,initialWorldState=null,devices=structuredClone(a.devices),equipmentWindow=null,storageSafe=null;
+ let closed=false,busy=false,prepared=null,worldState=null,initialWorldState=null,devices=structuredClone(a.devices),equipmentWindow=null,storageSafe=null;
  const live=()=>{try{return !closed&&current()===true&&clock()<until&&proof.current();}catch{return false;}};
  const resolveBindings=async(db)=>{if(!devices||!live())return null;const bs=await readDeviceBindings(Object.values(devices),db===readerPool?undefined:db);return Array.isArray(bs)&&bs.length===11&&Object.entries(devices).every(([role,d])=>bs.some(b=>b.device_id===d&&b.role===(role==='phenology'?'HARVEST_PHENOLOGY_A':roleNames[role])&&whole(b.field_bound_ts_ms)&&whole(b.admitted_since_ms)&&isHash(b.native_binding_sha256)))?bs:null;};
  const readChain=async db=>initialWorldState&&live()?readRegisteredAHarvestJournalV1(db,{scope:sc,consent,initial_state:initialWorldState,readCurrentPriorOperations,grantCurrent:live,clock,...(db===readerPool?{}:{transaction:db})}):null;
@@ -1032,7 +1039,7 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
  };
  let custody=null,devicePorts=null;
  async function refresh(){
-  if(busy||initializationBlocked||!live())return null;busy=true;
+  if(busy||!live())return null;busy=true;
   try{
    const e=await readCurrentEvidence(readerPool);if(!e||e.origin_mode!=='ORIGINAL_SETTLED_A'||!await assertSourceCurrent(readerPool,e))return null;
    const prior=await readCurrentPriorOperations();if(!prior?.prior_operations_verified||prior.modeled_seed_placement_effect_verified!==true||prior.modeled_p_placement_effect_verified!==true)return null;
@@ -1040,7 +1047,7 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
    const bs=await resolveBindings(readerPool);if(!bs||digest(bs)!==e.binding_pin)return null;
    const eq=await roleValues(readerPool,e,'equipment'),storage=await roleValues(readerPool,e,'storage'),dry=await roleValues(readerPool,e,'drying');
    if(!eq||eq[0]!==true||!instant(eq[1])||!instant(eq[2])||!storage||storage[1]!==true||!dry||dry[1]!==true||dry[2]!==m.route_model.target_moisture_pct)return null;
-   if(initialWorldState){const chain=await readChain(readerPool);if(!chain||chain.pending)return null; if(prepared&&digest(e)!==digest(prepared)&&chain.state.revision!==worldState.revision)return null;}
+   if(worldState){const chain=await readChain(readerPool);if(!chain||chain.pending)return null; if(prepared&&digest(e)!==digest(prepared)&&chain.state.revision!==worldState.revision)return null;}
    if(!initialWorldState){
     let p=await readInitial(readerPool);if(p===null)return null;
     if(p===undefined){
@@ -1052,8 +1059,7 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
      if(exists.length||!live())return null;
      const state=signed(initialBody(clock()));await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[initId,iso(state.observed_at_ms),initSource,JSON.stringify({type:'modeled_A_harvest_initial_state_v1',payload:state})]);p=await readInitial(readerPool);if(!p||digest(p)!==digest(state))return null;
     }
-    initialWorldState=structuredClone(p);worldState=structuredClone(p);
-    const chain=await readChain(readerPool);if(!chain||chain.pending||chain.state.revision!==0){initializationBlocked=true;return null;} // no invented restart source advancement
+    initialWorldState=structuredClone(p);
    }
    prepared=structuredClone(e);equipmentWindow=[eq[1],eq[2]];storageSafe=storage[1];
    if(!custody){
@@ -1061,6 +1067,26 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
     devicePorts=createManagerLocalIndependentHarvestDevicePortsV1({m,consent,scope,program_fact_id,devices,readerPool,writerPool,clock,live,readPrepared:()=>prepared,readWorld:()=>worldState,assertSourceCurrent,readEquipmentWindow:()=>equipmentWindow,assertOriginalClaim,origin:'A'});
    }
    if(await assertRouteCurrent(readerPool)!==true)return null;
+   if(!worldState){
+    // Recovery is read-only. Never emit a missing observation, replay a claim
+    // or restore stock from a journal without independently completed routes.
+    const chain=await readChain(readerPool);
+    if(!chain||chain.pending||chain.state.revision!==chain.batches.length)return null;
+    if(chain.state.revision>0){
+     const route=await custody.routeReview(readerPool,chain),last=e.history.admissions.at(-1);
+     if(!route?.complete||route.batches.length!==chain.batches.length||
+       route.last_harvest_state_sha256!==chain.state.content_sha256||
+       !route.batches.every(b=>b.route_source_refs?.length===3)||
+       !last||last.device_id!==devices.storage||last.primary_metric!=='harvest_dry_storage_available_kg'||
+       last.wall_observed_at_ms<Math.max(chain.state.observed_at_ms,route.observed_at_ms)||
+       storage[0]!==chain.state.dry_storage_unreserved_kg)return null;
+    }
+    const checked=await readChain(readerPool),initial=await readInitial(readerPool);
+    if(!checked||checked.pending||digest(checked)!==digest(chain)||!initial||digest(initial)!==digest(initialWorldState)||
+      !await assertRouteCurrent(readerPool)||!live())return null;
+    worldState=structuredClone(chain.state);
+    return structuredClone(worldState);
+   }
    await custody.advanceWorld();return live()?structuredClone(worldState):null;
   }catch{return null;}finally{busy=false;}
  }

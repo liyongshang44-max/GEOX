@@ -42,3 +42,33 @@ test('expired host with unresolved model claim does not boot-recover or issue a 
  await assert.rejects(trial.start({...a,action:'WRITE_FIELD_PROGRAM'},program,()=>{}),/TRIAL_PREVIOUS_RECEIPT_UNRESOLVED/);
  const count=await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'");assert.equal(count.rows[0].n,1);await trial.close();
 });
+
+test('a corrupt retained consent on one field cannot suppress recovery of another independent admitted field',{skip:!pg},async t=>{
+ const {createManagerAutonomousProductTrialV1}=await import('../src/services/manager_autonomous_product_trial_v1.ts'),{createIsolatedAutonomousProductJournalV1}=await import('../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts');
+ const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); INSERT INTO public.field_index_v1 VALUES ('t','p','g','bad'),('t','p','g','good');");
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={connect:async()=>({query,release(){}})};
+ const actor='owner',valid_until_ms=100000,base={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};
+ const scope=field_id=>({tenant_id:'t',project_id:'p',group_id:'g',field_id,season_id:'s-'+field_id,program_id:'pr-'+field_id,program_fact_id:'prf-'+field_id});
+ let wall=1000;const a=scope('bad'),b=scope('good'),make=(s)=>({scope:s,actor_id:actor,approval_ref:'approval-'+s.field_id,owner_ref:'owner-policy',created_at_ms:wall,valid_until_ms,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false});
+ const bad=make(a),good=make(b);
+ for(const c of [bad,good]){
+  const body={consent:c,event:'CONSENT',reason:null},fact_id='fop_product_trial_'+digest([c.scope,c.approval_ref,'CONSENT']);
+  await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',[fact_id,'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...c.scope,approval_ref:c.approval_ref,event:'CONSENT',body,body_sha256:c===bad?'0'.repeat(64):digest(body)}})]);
+ }
+ const options={...base,pool,scope:b,approval_ref:good.approval_ref,actor_id:actor,valid_until_ms,clock:()=>wall},epoch=createProductHostEpochV1({...options,lease_duration_ms:3000});assert(await epoch.claim());
+ const j=createIsolatedAutonomousProductJournalV1({...options,max_model_water_m3:10,max_model_operations:2,require_product_consent_journal:true,host_epoch:epoch,grantCurrent:()=>true});
+ const cp={scope:b,approval_ref:good.approval_ref,revision:1,source_event_ref:'obs-good',program_fact_id:b.program_fact_id,state:'WAIT',reason:'BELOW_REFERENCE_THRESHOLD_RECHECK',checked_at_ms:wall,next_check_at_ms:wall+1000,candidate_ids:[],test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ await j.checkpoint.persist(0,cp);wall=5000;
+ const prepared=[],trial=createManagerAutonomousProductTrialV1(pool,{...base,resolve(s,actor_id){const c=s.field_id==='bad'?bad:s.field_id==='good'?good:null;return c&&actor_id===actor?{...c,...base,max_runtime_ms:99000}:null;},prepare:async()=>{throw Error('NO_NEW_CONSENT');},recovery:{list:()=>[{scope:a,actor_id:actor},{scope:b,actor_id:actor}],prepare:async(c,_current,retained)=>{prepared.push({field:c.scope.field_id,approval:c.approval_ref,checkpoint:retained.checkpoint});throw Error('INDEPENDENT_FIXTURE_PROVIDER_UNAVAILABLE');}}},()=>wall);
+ try{
+  // The corruption must remain visible to the caller/route, but the healthy
+  // original scope still gets its own fenced recovery attempt.
+  await assert.rejects(trial.recoverConfigured(),/PRODUCT_TRIAL_JOURNAL_INVALID/);
+  assert.deepEqual(prepared,[{field:'good',approval:good.approval_ref,checkpoint:cp}]);
+  const newest=await epoch.readLatest();assert.equal(newest.approval_ref,good.approval_ref);assert.equal(newest.ordinal,2);assert.notEqual(newest.host_epoch_id,epoch.host_epoch_id);
+  const rows=(await query("SELECT record_json#>>'{payload,field_id}' field_id, record_json#>>'{payload,event}' event FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' ORDER BY 1,2")).rows;
+  assert.deepEqual(rows,[{field_id:'bad',event:'CONSENT'},{field_id:'good',event:'CONSENT'},{field_id:'good',event:'TERMINAL'}]);
+  const claims=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}' IN ('CLAIM','WORK_CLAIM','HARVEST_MODEL_CLAIM')")).rows[0].n;assert.equal(claims,0);
+ }finally{await trial.close();}
+});

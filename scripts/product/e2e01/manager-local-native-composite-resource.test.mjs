@@ -19,3 +19,18 @@ test('independent later seed forecast keeps singleton snapshot without extending
  assert.equal(combine(r,[seed,n],n.valid_until_ms),null);
  assert.equal(combine(r,[{...seed,observed_at_ms:now+1},n],now).native_sowing_resource_snapshot,undefined);
 });
+test('planning preserves current band nitrogen when seed or phosphorus expires without relaxing claim checks',async()=>{
+ const {combineCurrentPlanningResourcesV1:project=combine}=await import('./manager-local-post-sowing-capabilities.mjs');
+ const ids=['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE'],request={...req,candidate_ids:ids};
+ const parts=ids.map((candidate_id,i)=>({...base,source_ref:'source-'+i,rows:[{candidate_id,resource_ref:'stock-'+i,quantity_unit:i===1?'SEEDS':'KG_PRODUCT',available_quantity:30,duration_ms:200,windows:[{start_ms:now,end_ms:now+2000}]}]}));
+ for(const i of [0,1,2]){
+  const stale=parts.map((p,j)=>j===i?{...p,valid_until_ms:now}:p);
+  assert.deepEqual(project(request,stale,now),combine(request,parts.filter((_,j)=>j!==i),now));
+  assert.equal(combine(request,stale,now),null);
+  for(const change of [{scope:{...scope,field_id:'other'}},{action_authority:true},{observed_at_ms:now+1},{program_fact_id:'other'},{rows:parts[(i+1)%3].rows}]){
+   assert.equal(project(request,stale.map((p,j)=>j===i?{...p,...change}:p),now),null);
+  }
+ }
+ assert.equal(project(request,parts.map(p=>({...p,valid_until_ms:now})),now),null);
+ assert.deepEqual(project(request,parts,now),combine(request,parts,now));
+});

@@ -87,3 +87,125 @@ test('harvest host diagnostics expose only allowlisted internal invariants or sa
  assert.equal(reason({code:'PRIVATE_DATA',message:'token=untrusted',name:'SECRET'}),'UNCLASSIFIED_HARVEST_RUNTIME_FAILURE');
  assert.equal(reason(null),'UNCLASSIFIED_HARVEST_RUNTIME_FAILURE');
 });
+
+test('normal harvest-capable customer composition discovers and takes over only the original zero-work retained consent', {skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE},async t=>{
+ const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite();t.after(()=>db.close());
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const {createProductHostEpochV1}=await import('../../../apps/server/src/services/manager_autonomous_product_host_epoch_v1.ts');
+ const {createIsolatedAutonomousProductJournalV1}=await import('../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts');
+ const {createManagerAutonomousProductTrialV1}=await import('../../../apps/server/src/services/manager_autonomous_product_trial_v1.ts');
+ const {createNativeAutonomousReaderFixture}=await import('../../../apps/server/test/manager_autonomous_native_authority_fixture.mjs');
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,status text);");
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};};let queue=Promise.resolve();const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>release=ok);await prior;return {query,release};}};
+ let owner=structuredClone(base),grant={...flags,status:'ACTIVE',action_authority:false,scope:field,actor_id:g.actor_id,owner_ref:g.owner_ref,valid_until_ms:Date.now()+1800000,max_runtime_ms:1800000,interval_ms:5000,...harvestPolicy};
+ const c={scope,actor_id:g.actor_id,owner_ref:g.owner_ref,approval_ref:'trial-retained-original',created_at_ms:Date.now()-60000,valid_until_ms:Date.now()+600000,interval_ms:5000,test_only:true,production_hold:true,physical_execution:false,...harvestPolicy};
+ const program={fact_id:scope.program_fact_id,occurred_at:new Date(c.created_at_ms).toISOString(),source:'manager/field-program/v1',payload:{...scope,crop_code:'CORN',status:'DRAFT',created_ts:c.created_at_ms,updated_ts:c.created_at_ms,goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'}}};
+ await query('INSERT INTO public.field_index_v1 VALUES($1,$2,$3,$4)',Object.values(field));
+ await query("INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'PLANNED')",[scope.tenant_id,scope.field_id,scope.season_id]);
+ const putProgram=async(p,at=Date.parse(p.occurred_at))=>query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[p.fact_id,new Date(at).toISOString(),p.source,JSON.stringify({type:'field_program_v1',payload:p.payload})]);
+ await putProgram(program);
+ const put=async(v,event='CONSENT')=>{const body={consent:v,event,reason:event==='TERMINAL'?'AUTHORITY_REVOKED':null},fid='fop_product_trial_'+digest([v.scope,v.approval_ref,event]);await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',[fid,'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...v.scope,approval_ref:v.approval_ref,event,body,body_sha256:digest(body)}})]);return fid;};
+ // A legitimately ended previous consent is still inside its old original
+ // time window, but cannot prevent recovery of the sole newer active one.
+ const ended={...c,approval_ref:'trial-ended-original',created_at_ms:c.created_at_ms-1000};
+ await put(ended);const endedTerminal=await put(ended,'TERMINAL');
+ const currentId=await put(c);
+ // Original first epoch and checkpoint; this is an isolated journal fixture,
+ // not a real device or production authorization. Its old lease is expired.
+ const old=createProductHostEpochV1({...flags,source_lane:'SIMULATED_DEV_ONLY',scope,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,lease_duration_ms:3000,pool,clock:()=>c.created_at_ms});
+ assert(await old.claim());
+ const j=createIsolatedAutonomousProductJournalV1({...flags,source_lane:'SIMULATED_DEV_ONLY',scope,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,pool,clock:()=>c.created_at_ms,scenario_not_before_ms:c.created_at_ms,interval_ms:c.interval_ms,grantCurrent:()=>true,host_epoch:old,require_product_consent_journal:true,...harvestPolicy});
+ await j.checkpoint.persist(0,{scope,approval_ref:c.approval_ref,revision:1,source_event_ref:'obs-retained',program_fact_id:scope.program_fact_id,state:'REVIEW_REQUIRED',reason:'HARVEST_REFERENCE_NOT_ESTABLISHED',checked_at_ms:c.created_at_ms,next_check_at_ms:c.created_at_ms+1000,candidate_ids:[],test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+ let prepares=0,service,subscribed=0;
+ const runtime={...flags,readGrant:()=>grant,async prepareModel(consent,current){
+  prepares++;assert.deepEqual(consent,c);assert(current());
+  const {program_fact_id,...bare}=scope,delegation={scope:bare,approval_ref:consent.approval_ref,principal_kind:'SERVICE',service_id:'TEST_ONLY-recovery-service',delegated_actor_id:c.actor_id,owner_subject:subject,mapping_version:'fdw-local-mapping-v1',test_only:true,production_hold:true,status:'ACTIVE',valid_until_ms:c.valid_until_ms,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS']};
+  service=createNativeAutonomousReaderFixture({pool,scope:bare,programFactId:program_fact_id,delegation,readOwner:()=>({...owner,autonomous_service_grant:{...delegation,status:current()?'ACTIVE':'REVOKED'}}),sources:{async select(){return null;},retained(){return [];}},profile});
+  return {reader:{...service.readerConfig,planning:{mode:'TEST_ONLY',async readSimulatedResources(){return null;}}},harvestModel:{},close:()=>service.close(),ports:{clock:Date.now,virtual:{clock:Date.now,grantCurrent:async()=>false},resolveVirtualInputs:async()=>null,applyModeledReceipt:async()=>{throw Error('NO_ACTION');},subscribe(){subscribed++;return ()=>{};},onOutcome(){},onError(){}}};
+ }};
+ const common=composeLocalCustomerAutonomousTrialV1({customer:profile,pool,readPolicy:()=>owner,genericModelRuntime:runtime});
+ const {recovery,...previous}=common;
+ const original=createManagerAutonomousProductTrialV1(pool,previous);await original.recoverConfigured();assert.equal(prepares,0);await original.close();
+ const list=()=>recovery.list();
+ assert.deepEqual(await list(),[{scope,actor_id:c.actor_id}]);
+ const endedFact=(await query('SELECT occurred_at,record_json FROM public.facts WHERE fact_id=$1',[endedTerminal])).rows[0],endedRow=endedFact.record_json;
+ const currentRow=(await query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[currentId])).rows[0];
+ await query('DELETE FROM public.facts WHERE fact_id=$1',[currentId]);assert.deepEqual(await list(),[]); // only ended
+ await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[currentId,currentRow.occurred_at,currentRow.source,JSON.stringify(currentRow.record_json)]);
+ const rewriteEnd=async r=>query('UPDATE public.facts SET record_json=$2::jsonb WHERE fact_id=$1',[endedTerminal,JSON.stringify(r)]);
+ const badHash=structuredClone(endedRow);badHash.payload.body_sha256='0'.repeat(64);await rewriteEnd(badHash);assert.deepEqual(await list(),[]);
+ const badScope=structuredClone(endedRow);badScope.payload.body.consent.actor_id='foreign';badScope.payload.body_sha256=digest(badScope.payload.body);await rewriteEnd(badScope);assert.deepEqual(await list(),[]);
+ const badReason=structuredClone(endedRow);badReason.payload.body.reason='UNKNOWN';badReason.payload.body_sha256=digest(badReason.payload.body);await rewriteEnd(badReason);assert.deepEqual(await list(),[]);
+ const badCompletion=structuredClone(endedRow);badCompletion.payload.body.reason='MODEL_SEASON_COMPLETION_REFERENCE';badCompletion.payload.body.model_completion_reference={status:'UNKNOWN'};badCompletion.payload.body_sha256=digest(badCompletion.payload.body);await rewriteEnd(badCompletion);assert.deepEqual(await list(),[]);
+ await rewriteEnd(endedRow);
+ await query("UPDATE public.facts SET occurred_at='2000-01-01' WHERE fact_id=$1",[endedTerminal]);assert.deepEqual(await list(),[]);
+ await query('UPDATE public.facts SET occurred_at=$2 WHERE fact_id=$1',[endedTerminal,endedFact.occurred_at]);
+ assert.deepEqual(await list(),[{scope,actor_id:c.actor_id}]);
+ owner={...owner,status:'REVOKED'};assert.deepEqual(await list(),[]);owner=structuredClone(base);
+ const goodGrant=grant;grant={...grant,owner_ref:'TEST_ONLY-another-owner'};assert.deepEqual(await list(),[]);grant=goodGrant;
+ const foreign=await put({...c,scope:{...scope,field_id:'wrong-field'},approval_ref:'foreign'}),otherActor=await put({...c,actor_id:'wrong-actor',approval_ref:'foreign-actor'});
+ assert.deepEqual(await list(),[{scope,actor_id:c.actor_id}]);await query('DELETE FROM public.facts WHERE fact_id=ANY($1::text[])',[[foreign,otherActor]]);
+ const expired=await put({...c,approval_ref:'expired',valid_until_ms:Date.now()-1});assert.deepEqual(await list(),[{scope,actor_id:c.actor_id}]);await query('DELETE FROM public.facts WHERE fact_id=$1',[expired]);
+ const terminal=await put(c,'TERMINAL');assert.deepEqual(await list(),[]);await query('DELETE FROM public.facts WHERE fact_id=$1',[terminal]);
+ const ambiguous=await put({...c,scope:{...scope,program_id:'other-plan',program_fact_id:'other-version'},approval_ref:'ambiguous'});assert.deepEqual(await list(),[]);await query('DELETE FROM public.facts WHERE fact_id=$1',[ambiguous]);
+ await putProgram({...program,fact_id:'successor'},Date.now());assert.deepEqual(await list(),[]);await query("DELETE FROM public.facts WHERE fact_id='successor'");
+ await query("UPDATE public.field_season_index_v1 SET status='CLOSED'");assert.deepEqual(await list(),[]);await query("UPDATE public.field_season_index_v1 SET status='PLANNED'");
+ // Use the actual existing startup route hook, without any START request or
+ // recovery scope supplied by a manager. The signed source service remains
+ // a no-operations fixture, not a physical harvest provider.
+ const {createRequire}=await import('node:module'),require=createRequire(new URL('../../../apps/server/package.json',import.meta.url)),Fastify=require('fastify');
+ const {registerManagerAutonomousProductTrialV1}=await import('../../../apps/server/src/routes/manager_autonomous_product_trial_v1.ts');
+ const app=Fastify();t.after(()=>app.close());
+ const manager={...field,actor_id:c.actor_id,action:'READ_FIELD_PROGRAM'},credential='TEST_ONLY-recovery-manager-read';
+ registerManagerAutonomousProductTrialV1(app,pool,{async authorize(token,f,a){assert.equal(token,credential);assert.equal(f,scope.field_id);assert.equal(a,'READ_FIELD_PROGRAM');return manager;},assertCurrent(a,f,action){assert.deepEqual(a,manager);assert.equal(f,scope.field_id);assert.equal(action,'READ_FIELD_PROGRAM');}},common);
+ await app.ready();assert.equal(prepares,1);assert.equal(subscribed,1);
+ const response=await app.inject({method:'GET',url:'/api/v1/manager/fields/'+scope.field_id+'/programs/'+scope.program_id+'/autonomous-trial',headers:{authorization:'Bearer '+credential}});
+ assert.equal(response.statusCode,200,response.body);assert.equal(response.json().item.state,'RUNNING');
+ const newEpoch=await old.readLatest();assert.equal(newEpoch.ordinal,2);assert.equal(newEpoch.approval_ref,c.approval_ref);assert.notEqual(newEpoch.host_epoch_id,old.host_epoch_id);
+ assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n,2);
+ assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT' AND record_json#>>'{payload,approval_ref}'=$1",[c.approval_ref])).rows[0].n,1);
+ assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE record_json#>>'{payload,kind}' IN ('CLAIM','RECEIPT','WORK_CLAIM','WORK_RECEIPT','HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION')")).rows[0].n,0);
+ console.log('NORMAL_HARVEST_ZERO_WORK_BOOT_RECOVERY',JSON.stringify({test_only:true,original_consents:2,active_original_consents:1,ended_prior_consent_skipped:true,prior_epoch:1,recovered_epoch:newEpoch.ordinal,prepared:prepares,subscribed,modeled_work_count:0,physical_execution:false}));
+ await app.close();
+});
+
+test('normal sowing-capable customer composition discovers only an exact original retained consent', {skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE},async t=>{
+ const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite();t.after(()=>db.close());
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const {createProductHostEpochV1}=await import('../../../apps/server/src/services/manager_autonomous_product_host_epoch_v1.ts');
+ const {createIsolatedAutonomousProductJournalV1}=await import('../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts');
+ const {createManagerAutonomousProductTrialV1}=await import('../../../apps/server/src/services/manager_autonomous_product_trial_v1.ts');
+ const {createNativeAutonomousReaderFixture}=await import('../../../apps/server/test/manager_autonomous_native_authority_fixture.mjs');
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,status text);");
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};};let queue=Promise.resolve();const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>release=ok);await prior;return {query,release};}};
+ const sowingPolicy={generic_sowing_approval_ref:'TEST_ONLY-sowing-recover',work_limits:[{candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:100000,currency:'EUR',max_cost:500}],max_model_water_m3:0,max_model_operations:0};
+ let owner=structuredClone(base),grant={...flags,status:'ACTIVE',action_authority:false,scope:field,actor_id:g.actor_id,owner_ref:g.owner_ref,valid_until_ms:Date.now()+1800000,max_runtime_ms:1800000,interval_ms:5000,...sowingPolicy};
+ const c={scope,actor_id:g.actor_id,owner_ref:g.owner_ref,approval_ref:'trial-retained-original',created_at_ms:Date.now()-60000,valid_until_ms:Date.now()+600000,interval_ms:5000,test_only:true,production_hold:true,physical_execution:false,...sowingPolicy};
+ const program={fact_id:scope.program_fact_id,occurred_at:new Date(c.created_at_ms).toISOString(),source:'manager/field-program/v1',payload:{...scope,crop_code:'CORN',status:'DRAFT',created_ts:c.created_at_ms,updated_ts:c.created_at_ms,goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'}}};
+ await query('INSERT INTO public.field_index_v1 VALUES($1,$2,$3,$4)',Object.values(field));
+ await query("INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'PLANNED')",[scope.tenant_id,scope.field_id,scope.season_id]);
+ const putProgram=async(p,at=Date.parse(p.occurred_at))=>query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[p.fact_id,new Date(at).toISOString(),p.source,JSON.stringify({type:'field_program_v1',payload:p.payload})]);
+ await putProgram(program);
+ const put=async(v,event='CONSENT')=>{const body={consent:v,event,reason:event==='TERMINAL'?'AUTHORITY_REVOKED':null},fid='fop_product_trial_'+digest([v.scope,v.approval_ref,event]);await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',[fid,'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...v.scope,approval_ref:v.approval_ref,event,body,body_sha256:digest(body)}})]);return fid;};
+ // A legitimately ended previous consent is still inside its old original
+ // time window, but cannot prevent recovery of the sole newer active one.
+ const ended={...c,approval_ref:'trial-ended-original',created_at_ms:c.created_at_ms-1000};
+ await put(ended);const endedTerminal=await put(ended,'TERMINAL');
+ const currentId=await put(c);
+ // Original first epoch and checkpoint; this is an isolated journal fixture,
+ // not a real device or production authorization. Its old lease is expired.
+ const old=createProductHostEpochV1({...flags,source_lane:'SIMULATED_DEV_ONLY',scope,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,lease_duration_ms:3000,pool,clock:()=>c.created_at_ms});
+ assert(await old.claim());
+ const j=createIsolatedAutonomousProductJournalV1({...flags,source_lane:'SIMULATED_DEV_ONLY',scope,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,pool,clock:()=>c.created_at_ms,scenario_not_before_ms:c.created_at_ms,interval_ms:c.interval_ms,grantCurrent:()=>true,host_epoch:old,require_product_consent_journal:true,...sowingPolicy});
+ await j.checkpoint.persist(0,{scope,approval_ref:c.approval_ref,revision:1,source_event_ref:'obs-retained',program_fact_id:scope.program_fact_id,state:'REVIEW_REQUIRED',reason:'HARVEST_REFERENCE_NOT_ESTABLISHED',checked_at_ms:c.created_at_ms,next_check_at_ms:c.created_at_ms+1000,candidate_ids:[],test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+
+ const common=composeLocalCustomerAutonomousTrialV1({customer:profile,pool,readPolicy:()=>owner,genericModelRuntime:{...flags,readGrant:()=>grant,prepareModel(){throw Error('NO_EXECUTION_IN_DISCOVERY_TEST');}}});
+ assert.deepEqual(await common.recovery.list(),[{scope,actor_id:c.actor_id}]);
+ owner={...owner,status:'REVOKED'};assert.deepEqual(await common.recovery.list(),[]);owner=structuredClone(base);
+ await putProgram({...program,fact_id:'successor'},Date.now());assert.deepEqual(await common.recovery.list(),[]);
+ await query("DELETE FROM public.facts WHERE fact_id='successor'");
+ const second=await put({...c,approval_ref:'ambiguous'});assert.deepEqual(await common.recovery.list(),[]);
+ await query('DELETE FROM public.facts WHERE fact_id=$1',[second]);
+ assert.deepEqual(await common.recovery.list(),[{scope,actor_id:c.actor_id}]);
+ const term=await put(c,'TERMINAL');assert.deepEqual(await common.recovery.list(),[]);
+});

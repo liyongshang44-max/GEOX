@@ -82,7 +82,14 @@ export function prepareManagerLocalStandardModelClimateSourceV1({writerPool,read
   if(!live()||!instant(request?.logical_time)||!request.logical_time.endsWith(':00:00.000Z')||!same(request.scope,s,zoneKeys))return null;
   const H=request.logical_time,h=Date.parse(H),u=request.waterUse;
   if(!u||!same(u.scope,s,['tenant_id','project_id','group_id','field_id','season_id','zone_id'])||!id(u.ref?.ref)||!/^sha256:[0-9a-f]{64}$/.test(u.ref?.hash)||!instant(u.available_at)||!instant(u.valid_until)||u.available_at>H||Date.parse(u.valid_until)<h+72*3600000||assertWaterUseSourceCurrent(u)!==true)return null;
-  const [snap,p,i,orig,review]=await Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotypeSource.readCurrentPhenotype(),readCurrentCropIdentity(),readIndependentModelClimateOriginal(),readReviewedFAOReferenceAdmission()]);
+  // The registered native phenotype reader rechecks its exact thermal
+  // snapshot after asynchronous role admission. Consume the same pair,
+  // rather than independently launching a thermal read that can finish
+  // against a different snapshot. All current and request pins below remain.
+  const [pair,i,orig,review]=await Promise.all([
+   typeof phenotypeSource.readCurrentPhenotypeWithSnapshot==='function'?phenotypeSource.readCurrentPhenotypeWithSnapshot():Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotypeSource.readCurrentPhenotype()]).then(([settledSnapshot,phenotype])=>({settledSnapshot,phenotype})),
+   readCurrentCropIdentity(),readIndependentModelClimateOriginal(),readReviewedFAOReferenceAdmission()]);
+  const snap=pair?.settledSnapshot,p=pair?.phenotype;
   // The current actual native ambient source is already read and verified
   // by the settled source. Climate assumptions remain independent of it.
   if(!checked(snap)||!checked(p)||!safe(snap)||!safe(p)||!same(snap.anchor?.scope,s)||snap.anchor?.consent_ref!==c.approval_ref||!same(p.scope,s,zoneKeys)||p.settled_source_snapshot_sha256!==snap.content_sha256||digest(p)!==digest(request.phenotype)||!same(i?.scope,s)||i.cultivar_id!==p.cultivar_id||i.cultivar_id!==snap.identity?.cultivar_id||

@@ -50,3 +50,42 @@ test('actual official 2025 original is a separate attributed CC-BY reference, p 
  for(const delta of [{table_p_at_5_mm_day:.55},{kc_mid:1.15},{rights_status:'EXISTING_TEST_ONLY_REFERENCE_NOT_COMMERCIAL_CLEARANCE'},{source_attribution:'FAO'},{third_party_material_reproduced:true},{fao_endorsement_claimed:true},{source_version:'unknown'},{document_url:'https://example.invalid/elsewhere'}])assert.equal(validateReference({...input,reference:seal({...body,...delta})}),null);
  assert.equal(validateReference({...input,assertCurrent:()=>false}),null);assert.equal(validateReference({...input,originals:{document:Buffer.from('changed')}}),null);assert.equal(validateReference({...input,scope:{...scope,field_id:'foreign'}}),null);
 });
+
+// The normal registered phenotype service returns the exact thermal snapshot
+// it validated after its asynchronous native role and observation checks.
+// Exercise that composition against the original climate persistence, not a
+// replacement climate decision, with disposable native SQL and fixture ports.
+test('standard climate consumes the exact phenotype thermal pair when independent reads split across snapshots',{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE||!process.env.GEOX_FAO56_REV2025_ORIGINAL},async tt=>{
+ const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite();tt.after(()=>db.close());
+ await db.exec('CREATE TABLE facts(fact_id text PRIMARY KEY,occurred_at timestamptz,source text,record_json jsonb)');
+ const {fao56Rev2025StandardMaizeReferenceV1:d,fao56Rev2025PublisherDocumentV1:publisher}=await import('./manager-local-standard-model-climate-source.mjs');
+ const document=readFileSync(process.env.GEOX_FAO56_REV2025_ORIGINAL),reference=seal({scope,...flags,...d,...publisher,source_method_id:'FAO56-GRAIN-MAIZE-ROOT-ZONE-REFERENCE',publisher:'FAO',approval_ref:'independent-reviewed-reference',rights_evidence_ref:'FAO-CD6621EN-rights-page',rights_evidence_sha256:sha(document),source_ref:'FAO-CD6621EN-original',source_evidence_sha256:sha(document),approved_at_ms:now-1000,valid_until_ms:H+60000});
+ assert.equal(sha(document),d.source_original_sha256);
+ const {zone_id,...field}=scope,consent={scope:field,approval_ref:'consent',owner_ref:'owner',generic_capability_set_approval_ref:'combined',generic_sowing_approval_ref:'sowing',generic_model_approval_ref:'water',test_only:true,production_hold:true,physical_execution:false,valid_until_ms:H+10000};
+ const identity={scope:field,region:'CA-MB',crop_code:'CORN',product_type:'GRAIN_MAIZE',cultivar_id:'cultivar',seed_fact_id:'seed-fact',seed_label_sha256:'1'.repeat(64),maturity_system:'CHU',maturity_value:'2500'};
+ const currentSnapshot=seal({anchor:{scope:field,consent_ref:consent.approval_ref,source_approval_ref:'weather-owner'},identity:{cultivar_id:identity.cultivar_id},valid_until_ms:H+50000,days:[71],...flags});
+ const earlier=seal({...Object.fromEntries(Object.entries(currentSnapshot).filter(([k])=>k!=='content_sha256')),days:[70]});
+ const ph=seal({...identity,scope,source_approval_ref:'phenotype-owner',settled_source_snapshot_sha256:currentSnapshot.content_sha256,actual_retained_at_ms:now-500,valid_until_ms:H+30000,...flags});
+ const waterUse={scope,ref:{ref:'water-use',hash:'sha256:'+'2'.repeat(64)},available_at:new Date(now-500).toISOString(),valid_until:new Date(H+73*hour).toISOString()};
+ const request={scope,logical_time:new Date(H).toISOString(),waterUse,phenotype:ph,cropIdentity:identity};
+ let allowed=true,thermals=0,pairs=0,plainPh=0,current=null,pairedSnapshot=currentSnapshot,activeReference=true;
+ const role=writing=>({rows:[{db:'geox_pv02_i1_test',sr:writing?'geox_runtime_v1':'geox_i1_isolated_reader_v1',cr:writing?'geox_runtime_v1':'geox_i1_isolated_reader_v1',rolsuper:false,ddl:false,writing}]});
+ const pool=writing=>({async query(sql,args){if(sql.includes('FROM pg_roles'))return role(writing);if(!writing)assert.match(sql,/^SELECT /i);const r=await db.query(sql,args);return {...r,rowCount:r.affectedRows??r.rows.length};}});
+ const source=prepare({writerPool:pool(true),readerPool:pool(false),scope,consent,current:()=>allowed,sourceCurrent:()=>allowed,worldAdmission:world,
+  settledThermalSource:{async readCurrentSettledThermalHistory(){thermals++;current=earlier;return structuredClone(earlier);},assertCurrentSettledThermalHistory:r=>allowed&&current!==null&&digest(r)===digest(current)},
+  phenotypeSource:{async readCurrentPhenotype(){plainPh++;await new Promise(r=>setImmediate(r));current=currentSnapshot;return structuredClone(ph);},async readCurrentPhenotypeWithSnapshot(){pairs++;await new Promise(r=>setImmediate(r));current=pairedSnapshot;return {phenotype:structuredClone(ph),settledSnapshot:structuredClone(pairedSnapshot)};},assertPhenotypeCurrent:(p,s)=>allowed&&digest(p)===digest(ph)&&p.settled_source_snapshot_sha256===s.content_sha256&&digest(s)===digest(current)},
+  readCurrentCropIdentity:()=>structuredClone(identity),assertCurrentCropIdentity:i=>allowed&&digest(i)===digest(identity),
+  readIndependentModelClimateOriginal:()=>bytes,readReviewedFAOReferenceAdmission:()=>reference,readFAOReferenceOriginals:()=>({document}),assertFAOReferenceAdmissionCurrent:r=>allowed&&activeReference&&digest(r)===digest(reference),assertWaterUseSourceCurrent:u=>allowed&&digest(u)===digest(waterUse)});
+ const count=async()=>Number((await db.query('SELECT count(*) n FROM facts')).rows[0].n);
+ const oldEnv=process.env.MCFT_I1_TEST_ONLY;process.env.MCFT_I1_TEST_ONLY='1';tt.after(()=>{if(oldEnv===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=oldEnv;source.close();});
+ const p=await source.prepareCurrentStandardReference(request);
+ console.log('TEST_ONLY_CLIMATE_EXACT_PAIR',JSON.stringify({retained:!!p,paired_reads:pairs,independent_thermal_reads:thermals,plain_phenotype_reads:plainPh,facts:await count()}));
+ assert.ok(p,'exact paired provider must not reject the current correct plan/phenotype just because an independently started read saw the older snapshot');
+ assert.equal(p.settled_source_snapshot_sha256,currentSnapshot.content_sha256);assert.equal(p.phenotype_sha256,ph.content_sha256);assert.equal(await count(),2);
+ assert.equal(thermals,0);assert.equal(plainPh,0);assert.ok(pairs>=2);assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),true);
+ assert.deepEqual(await source.readCurrentStandardReference(request),p);assert.equal(await count(),2);
+ pairedSnapshot=earlier;assert.equal(await source.readCurrentStandardReference(request),null);assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),false);assert.equal(await count(),2);
+ pairedSnapshot=currentSnapshot;assert.deepEqual(await source.readCurrentStandardReference(request),p);
+ activeReference=false;assert.equal(await source.readCurrentStandardReference(request),null);assert.equal(await count(),2);activeReference=true;
+ allowed=false;assert.equal(await source.prepareCurrentStandardReference(request),null);assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),false);assert.equal(await count(),2);
+});

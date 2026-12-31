@@ -175,7 +175,10 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  const supplied=x.engineering_qualifications??[];
  const engineering=supplied.filter(q=>q&&supplied.filter(a=>a?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,x.scope,x.program_fact_id,x.now_ms));
  const modeledTop=engineering.some(validModeledNTopQualificationV1);
- const settled=modeledTop?['N_BASE_REFERENCE','SOWING_REFERENCE'].filter(id=>x.settled_candidate_ids?.includes(id)):[];
+ // The native controller owns the verified same-consent receipt/effect
+ // callback. Settlement only removes completed reference demand; it never
+ // qualifies a scientific measure, device or new work.
+ const settled=['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE'].filter(id=>x.settled_candidate_ids?.includes(id));
  const displayOnly=(id:string)=>settled.includes(id)||modeledTop&&id==='N_TOP_REFERENCE';
  const ids=new Map<string,Unit>(candidates.map(z=>[z.c.candidate_id,z.c.quantity_unit]));
  for(const q of engineering)ids.set(q.candidate_id,q.quantity_unit);

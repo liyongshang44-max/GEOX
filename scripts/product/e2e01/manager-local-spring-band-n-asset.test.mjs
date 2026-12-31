@@ -48,7 +48,7 @@ test('900-second reservation only explicit independent synchronized joint permis
  for(const mutate of [z=>z.sowing_devices.seed.duration_ms=900001,z=>z.sowing_devices.side_band_p.duration_ms=900001,z=>z.sowing_devices.spring_band_n.duration_ms=600001,z=>z.sowing_devices.seed.max_age_ms=900000,z=>delete z.modeled_work.generic_joint_side_band_p_approval_ref,z=>z.modeled_work.generic_capability_kinds=['SOWING','SPRING_BAND_N'],z=>z.sowing_devices.side_band_p.joint_source_approval_ref=z.approval_ref]){const b=structuredClone(a);mutate(b);assert.equal(validManagerLocalGenericSowingDeviceAdmissionV1(b,now),false);}
  const legacy=owner(now+1800000);delete legacy.sowing_devices.spring_band_n;delete legacy.modeled_work.generic_spring_band_n_approval_ref;delete legacy.modeled_work.generic_capability_set_approval_ref;delete legacy.modeled_work.generic_capability_kinds;legacy.modeled_work.work_limits=legacy.modeled_work.work_limits.filter(x=>x.kind==='SOWING');legacy.sowing_devices.seed.duration_ms=600000;legacy.sowing_devices.seed.max_age_ms=1800000;assert(validManagerLocalGenericSowingDeviceAdmissionV1(legacy,now));legacy.sowing_devices.seed.duration_ms=600001;assert.equal(validManagerLocalGenericSowingDeviceAdmissionV1(legacy,now),false);
 });
-for(const insufficient of [false,true])test(insufficient?'original claimed N must not start when wall time consumes full execution reserve':'original manager grouped native N and seed devices; spring-band actual wall run, exact original journal receipt, absolute modeled stock and placement', {skip:!pg,timeout:120000},async t=>{
+for(const [insufficient,restart] of [[false,false],[true,false],[true,true]])test(restart?'unresolved N claim after host lease expiry stays read-only without replay':insufficient?'original claimed N must not start when wall time consumes full execution reserve':'original manager grouped native N and seed devices; spring-band actual wall run, exact original journal receipt, absolute modeled stock and placement', {skip:!pg,timeout:120000},async t=>{
  const {PGlite}=await import(pg),db=new PGlite(),app=Fastify();t.after(async()=>{await app.close();await db.close();});
  let mutationAfterCapability=false,mutatedFact=null,nativeQueryCount=0;
  const query=async(sql,args)=>{nativeQueryCount++;const r=await db.query(sql,args);if(mutationAfterCapability&&sql.startsWith('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1')&&args?.[0]?.startsWith('model-band-resource-')){mutationAfterCapability=false;const current=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[device])).rows[0];assert(current);mutatedFact=current;await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{payload,value}','149'::jsonb) WHERE fact_id=$1",[current.fact_id]);}return {...r,rowCount:r.rows.length||r.affectedRows||0};},queue={tail:Promise.resolve()},pool={query,connect:async()=>{const prior=queue.tail;let release;queue.tail=new Promise(done=>{release=done;});await prior;return {query,release};}},writerPool={query,connect:pool.connect};
@@ -76,7 +76,7 @@ for(const insufficient of [false,true])test(insufficient?'original claimed N mus
  const put=async(id,source,type,payload,t=Date.now())=>{const record={type,payload};await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[id,new Date(t).toISOString(),source,JSON.stringify(record)]);return digest(record);};
  const consentFact=async(event)=>{const body={consent,event,reason:event==='TERMINAL'?'AUTHORITY_REVOKED':null};return put('fop_product_trial_'+digest([sc,approval_ref,event]),'fop/autonomous/product-consent/test-only/v1','fop_autonomous_product_consent_test_only_v1',{...sc,approval_ref,event,body,body_sha256:digest(body)});};
  await consentFact('CONSENT');const iso={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
- const epoch=createProductHostEpochV1({pool,scope:sc,actor_id,approval_ref,valid_until_ms:until,lease_duration_ms:60000,clock:Date.now,...iso});assert(await epoch.claim());
+ const epoch=createProductHostEpochV1({pool,scope:sc,actor_id,approval_ref,valid_until_ms:until,lease_duration_ms:restart?15000:60000,clock:Date.now,...iso});assert(await epoch.claim());
  const journal=createIsolatedAutonomousProductJournalV1({pool,scope:sc,actor_id,approval_ref,valid_until_ms:until,...a.modeled_work,interval_ms:5000,scenario_not_before_ms:base,require_product_consent_journal:true,host_epoch:epoch,grantCurrent:()=>live,clock:Date.now,...iso});
  const agg=compute(program,evidence,{nitrogen:nr,phosphorus_potassium:pr}),input_sha256='b'.repeat(64),dep=projectManagerWorkDependencyReferencesV1(agg,full,program.fact_id,input_sha256,cutoff),preview={status:'CURRENT_REFERENCE_PREVIEW',input_sha256,decision_time:cutoff,persisted:false,test_only:true,production_eligible:false,action_authority:false,candidates:agg.candidates.map(c=>({candidate_id:c.candidate_id,measure:c.measure,action_authority:false})),work_dependency_references:dep};
  const lotId='independent-fertilizer-lot',lotAt=Date.now(),lot={...fs,formal_eligible:false,scope:full,program_fact_id:program.fact_id,stock_role:'N_STOCK',product_label:fertilizer.product_label,approval_ref:'TEST_ONLY-independent-lot',observed_at_ms:lotAt,valid_until_ms:until,composition:{form:'MINERAL_SINGLE_N',n_mass_pct:46,p2o5_mass_pct:0,k2o_mass_pct:0,s_mass_pct:0,effective_n_fraction:1},science_fertilizer_ref:fertilizer.fact_id,science_fertilizer_sha256:fertilizer.content_sha256},lotHash=await put(lotId,'test-only/independent-modeled-fertilizer-lot/v1','modeled_fertilizer_lot_v1',lot,lotAt);
@@ -104,12 +104,39 @@ for(const insufficient of [false,true])test(insufficient?'original claimed N mus
  cp={...fs,scope:full,approval_ref,program_fact_id:program.fact_id,revision:1,source_event_ref,state:'WAIT',reason:'CURRENT_REFERENCE_RECHECK',candidate_ids:[],checked_at_ms:Date.now(),next_check_at_ms:Date.now()+5000,plan_review:plan};await journal.checkpoint.persist(0,cp);
  const nc={...fs,scope:full,program_fact_id:program.fact_id,approval_ref,grant_ref:'bounded-N_BASE_REFERENCE',candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:1000,valid_until_ms:until,model_spring_band_n_approval_ref:bandRef};
  const ports={...asset.fieldWork.ports,clock:Date.now,grantCurrent:async()=>live},prepared=await prepareManagerSimulatedMeasureV1({plan,candidate_id:'N_BASE_REFERENCE',source_event_ref,consent:nc},ports);assert.equal(prepared.status,'PREPARED',JSON.stringify(prepared));const work=prepared.prepared;
- const before=await asset.fieldWork.preflightPreparedModeledMeasure(work);assert(before,'original actual current qualification preflight required');
+ const pendingPreflight=asset.fieldWork.preflightPreparedModeledMeasure(work);
+ const overlap=await asset.refreshResourceState();
+ const before=await pendingPreflight;
+ assert.equal(overlap,null,'background notification must defer during live preflight');
+ assert.equal(asset.resourceRefreshDeferred(),false);
+ assert.ok(await asset.refreshResourceState(),'idle notification resumes without renewing a work grant');
+ assert(before,'original actual current qualification preflight required');
  const {content_sha256:preflightHash,...preflightBody}=before;assert.equal(preflightHash,digest(preflightBody));assert.equal(before.prepared_input_sha256,work.input_sha256);assert.equal(before.receipt_id,work.receipt_id);assert.equal(before.binding_sha256,work.binding_sha256);assert.equal(before.physical_execution,false);
  assert.equal(await asset.fieldWork.preflightPreparedModeledMeasure({...work,quantity:work.quantity+1}),null);
  accessLive=false;assert.equal(await asset.fieldWork.preflightPreparedModeledMeasure(work),null);accessLive=true;
  assert.equal((await journal.readWorkReceiptState({scope:sc,actor_id:consent.actor_id})).work_pending,false);
  assert.equal(await asset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal((await journal.claimWork(work,()=>asset.fieldWork.assertModeledSpringBandNQualificationCurrent(qual))).status,'CLAIMED');
+ if(restart){
+  const {createManagerAutonomousProductTrialV1}=await import('../../../apps/server/src/services/manager_autonomous_product_trial_v1.ts');
+  const first=await epoch.readLatest(),count=async()=>(await query('SELECT count(*)::int n FROM facts')).rows[0].n,n=await count();
+  await new Promise(done=>setTimeout(done,Math.max(0,first.lease_until_ms-Date.now()+10)));
+  assert(Date.now()>=first.lease_until_ms&&Date.now()<until);
+  let prepares=0;
+  const prepare=async()=>{prepares++;throw Error('UNKNOWN_CLAIM_NOT_REPLAYABLE');};
+  const resolve=(scope,actor_id)=>({...consent,scope,actor_id,max_runtime_ms:until-base,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY'});
+  const trial=createManagerAutonomousProductTrialV1(pool,{...iso,resolve,prepare,recovery:{list:()=>[{scope:sc,actor_id}],prepare}},Date.now);
+  try{
+   for(let attempt=0;attempt<2;attempt++){
+    await trial.recoverConfigured();
+    const view=await trial.read({...sc,actor_id,action:'READ_FIELD_PROGRAM'},program);
+    assert.equal(view.state,'HOLD');assert.equal(view.reason,'TRIAL_RECOVERY_RECONCILIATION_REQUIRED');
+    assert.equal(view.work_pending,true);assert.deepEqual(view.work_results,[]);
+    assert.equal(prepares,0);assert.deepEqual(await epoch.readLatest(),first);assert.equal(await count(),n);
+   }
+  }finally{await trial.close();}
+  assert.equal(await count(),n);
+  return;
+ }
  assert.equal(await asset.fieldWork.preflightPreparedModeledMeasure(work),null);
  accessLive=false;assert.equal(await asset.fieldWork.emitModeledDeviceReceipt(work),null);accessLive=true;
  if(insufficient){
@@ -139,6 +166,12 @@ for(const insufficient of [false,true])test(insufficient?'original claimed N mus
  assert.equal(await canInitializeP(pHistory),false,'N receipt before independent effect must not initialize P');
  const effect=await asset.fieldWork.applyModeledReceipt(result.receipt);assert(effect,'exact durable receipt effect missing');assert.equal(await asset.fieldWork.applyModeledReceipt(result.receipt),effect);assert(await asset.fieldWork.confirmModeledReceiptEffect(result.receipt));
  assert.equal((await journal.readCurrentSpringBandNEffectState({scope:sc,actor_id}))?.modeled_placement_effect_verified,true);
+ const {recoverableCompletedSpringBandNReceiptV1:recover}=await import('../../../apps/server/src/services/manager_autonomous_product_trial_v1.ts');
+ const savedN=await journal.readPort.read({scope:sc,actor_id});
+ assert.deepEqual(recover(consent,savedN),result.receipt,'only the original completed N receipt is admissible for postwork recovery, still requires independent revalidation');
+ for(const x of [{...savedN,work_pending:true},{...savedN,model_pending:true},{...savedN,work_receipts:[result.receipt,result.receipt]},{...savedN,work_receipts:[{...result.receipt,simulated_observed_quantity:result.receipt.simulated_observed_quantity+1}]},{...savedN,approval_ref:'foreign-consent'}])assert.equal(recover(consent,x),null);
+ for(const x of [{...consent,generic_model_approval_ref:'foreign-water'},{...consent,generic_harvest_approval_ref:'foreign-harvest'},{...consent,approval_ref:'foreign-consent'}])assert.equal(recover(x,savedN),null);
+
  assert.equal(await canInitializeP(pHistory),true,'verified same-plan N receipt and effect permits separate unstarted P stock');
  const boundReader=activeReader;activeReader=null;assert.equal(await canInitializeP(pHistory),false,'unbinding current journal cannot authorize P even with retained effect');activeReader=boundReader;
  assert.equal(await canInitializeP({...pHistory,required_n_approval_ref:'foreign'}),false);

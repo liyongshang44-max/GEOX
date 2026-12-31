@@ -57,6 +57,15 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
    const current=await authority.authorize(token,field,action);
    authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
    if(!equalGrant(a,current))throw new ManagerAuthorityErrorV1(403,'MANAGER_RESOURCE_GRANT_CHANGED');
+   let discovery:RegisteredDeviceDiscoveryViewV1|null=null;
+   if(providerDiscovery?.mode==='TEST_ONLY')try{discovery=await providerDiscovery.read(current);}catch{/* independent source unavailable */}
+   if(providerDiscovery?.mode==='TEST_ONLY'){
+    // Provider reads are asynchronous; a revoked manager grant cannot leave
+    // its previously admitted discovery response visible.
+    const last=await authority.authorize(token,field,action);
+    authority.assertCurrent(last,field,action);
+    if(!equalGrant(current,last))throw new ManagerAuthorityErrorV1(403,'MANAGER_RESOURCE_GRANT_CHANGED');
+   }
    if(local&&localGrant)try{
     const fresh=await localDisplay?.(current);
     if(!fresh||!localDeviceGrantCurrentV1(fresh,current)||!sameLocalDeviceGrantV1(localGrant,fresh))local=null;
@@ -88,8 +97,7 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
      }finally{recheck.release();}
     }
    }catch{local=null;}
-   let discovery:RegisteredDeviceDiscoveryViewV1|null=null;
-   if(providerDiscovery?.mode==='TEST_ONLY')try{discovery=await providerDiscovery.read(current);}catch{/* independent source unavailable */}
+   if(discovery?.connection_proposal&&discovery.connection_proposal.valid_until_ms<=Date.now())discovery=null;
    authority.assertCurrent(current,field,action);
    return reply.send({ok:true,field_id:field,devices,personnel:null,water_resources:null,action_authority:false,...(localDisplay?{local_observations:local}:{}),...(externalDirectory?{external_equipment:external}:{}),...(providerDiscovery?.mode==='TEST_ONLY'?{registered_device_discovery:discovery}:{})});
   }catch(e){

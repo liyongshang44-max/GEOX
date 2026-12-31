@@ -230,6 +230,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   if(!p||!boundaryProof||program&&digest(program)!==digest(p)||p.payload.manager_reported_sowing||grant.p.boundary_version!==undefined&&grant.p.boundary_version!==boundaryProof.boundary_version||grant.p.boundary_sha256!==undefined&&grant.p.boundary_sha256!==boundaryProof.crop_identity_boundary_sha256)return deny('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
   const {crop_identity_boundary_sha256,...b}=boundaryProof;
   const direct=await readDirectObservedEvidence({scope,logical_time:H,program:p}),id=direct?.cropIdentity;mark('direct_read');
+  if(!direct)return deny('I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT');
   if(grant.p.boundary_sha256!==undefined&&(!id||id.boundary_version!==b.boundary_version||id.boundary_sha256!==crop_identity_boundary_sha256))return deny('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
   if(!id||id.cultivar_id!==w.cultivar_id||!direct?.settledSnapshot||!direct?.phenotype||!directCurrent(direct)||!permitCurrent(grant.hash))return deny('I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT');
   mark('direct_current');const raw=await worldRecord(H,grant,id,b,null,direct);mark('world_record');if(!raw||!directCurrent(direct)||!permitCurrent(grant.hash))return deny('I1_SCIENCE_DIRECT_RETAINED_WORLD_NOT_CURRENT');

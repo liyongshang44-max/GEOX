@@ -766,6 +766,8 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   if(!complete&&latest&&(latest.transport_loaded_kg>0||latest.downstream_reserved_kg>0))reasons.push('MODELED_TRANSPORT_DRYING_STORAGE_NOT_COMPLETED');
   if(!complete&&latest&&now>=latest.valid_until_ms)reasons.push('RETAINED_MODEL_STATE_EXPIRED');
   if(!complete)reasons.push('CURRENT_NO_REMAINING_WORK_NOT_ESTABLISHED');
+  if(complete?.modeledOperatingReference?.status==='MODEL_OPERATING_PENDING_REFERENCE')reasons.push(...complete.modeledOperatingReference.pending_reasons);
+  else if(complete&&!complete.modeledOperatingReference&&config.seasonCompletionEvidence?.operatingVoucher)reasons.push('INDEPENDENT_SALE_COVERAGE_INCOMPLETE','INDEPENDENT_COST_VOUCHER_NOT_ESTABLISHED');
   reasons.push('ACTUAL_HARVEST_AND_FINANCIAL_VOUCHERS_NOT_ESTABLISHED','INDEPENDENT_SEASON_CLOSE_AUTHORITY_NOT_ESTABLISHED');
   return {status:complete?'MODEL_SEASON_COMPLETION_REFERENCE':'HOLD',reasons,completed_modeled_batches:h.observations.length,observed_modeled_wet_grain_kg:h.observations.reduce((n,x)=>n+x.receipt.simulated_grain_mass_kg,0),
    last_retained_standing_wet_kg:latest?.recoverable_standing_wet_kg??null,last_retained_transport_loaded_kg:latest?.transport_loaded_kg??null,last_retained_downstream_reserved_kg:latest?.downstream_reserved_kg??null,
@@ -794,6 +796,11 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     if(o.pending.length||work.pending.length||h.pending.length||combination&&o.receipts.length&&await retainedGenericEffectThrough(c,o.receipts.at(-1)!,config.clock())===null)return null;
     const r=await seasonCompletionReview(c,cp,h,false);
     if(r.status!=='MODEL_SEASON_COMPLETION_REFERENCE'||!r.modeled_completion_evidence_sha256||!grant())return null;
+    // Crop exhaustion and completed storage are not completion of an
+    // independently admitted operating scope. Keep the original finite
+    // consent alive for current cost/sale document rechecks. A harvest-only
+    // scope without an operating port keeps its original physical reference.
+    if(config.seasonCompletionEvidence?.operatingVoucher&&r.modeled_operating_reference?.status!=='MODEL_OPERATING_REFERENCE')return null;
     await assertDurableProductConsent(c);await config.host_epoch!.assertCurrent(c);
     if(!grant())return null;
     // The terminal record and exact verified review are written under this

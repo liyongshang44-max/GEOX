@@ -30,3 +30,15 @@ test('direct evidence joins the original in-flight thermal read without carrying
  const n=launches;assert.equal(await read({...args,request:{...source,scope:{...zone,zone_id:'foreign'}}}),null);assert.equal(launches,n);
  console.log('D120_DIRECT_EVIDENCE_JOIN_PROFILE',JSON.stringify({same_call_thermal_calls:2,full_thermal_launches:1,wrong_scope_denied:true,changed_snapshot_denied:true,revoked_denied:true}));
 });
+test('slow phenotype admission cannot split the direct read across thermal snapshots',async()=>{
+ const {readSettledI1DirectEvidenceV1:read}=await import('./manager-local-registered-settled-i1-environment.mjs');
+ let calls=0,revoked=false;
+ const thermal={async readCurrentSettledThermalHistory(){return {ordinal:++calls};}};
+ const phenotype={
+  async readCurrentPhenotype(){await new Promise(resolve=>setImmediate(resolve));return {snapshot:await thermal.readCurrentSettledThermalHistory()};},
+  async readCurrentPhenotypeWithSnapshot(){const value=await this.readCurrentPhenotype();return {phenotype:value,settledSnapshot:value.snapshot};}
+ };
+ const args={request:{scope:zone,program:{fact_id:zone.program_fact_id}},target:zone,live:()=>true,serviceCurrent:()=>true,settledThermalSource:thermal,phenotype,getIdentity:async()=>zone,observedCurrent:r=>!revoked&&r.settledSnapshot.ordinal===r.phenotype.snapshot.ordinal};
+ assert.ok(await read(args));assert.equal(calls,1);
+ revoked=true;assert.equal(await read(args),null);assert.equal(calls,2);
+});

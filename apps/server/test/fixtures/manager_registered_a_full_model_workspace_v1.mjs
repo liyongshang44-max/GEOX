@@ -1,7 +1,7 @@
 // One independently approved TEST_ONLY source fixture bound to the actual
 // new isolated host profile once, before normal device installation. Existing
 // normal product roles, worker adapters and manager UI only; no new service.
-import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';import {join} from 'node:path';import {createHash} from 'node:crypto';import {isDeepStrictEqual as eq} from 'node:util';
+import assert from 'node:assert/strict';import {readFileSync,writeFileSync,existsSync} from 'node:fs';import {join} from 'node:path';import {createHash} from 'node:crypto';import {isDeepStrictEqual as eq} from 'node:util';
 import {digest,stable} from '../../src/domain/field/soil_csv_p2_v1.ts';import {semanticHashV1} from '../../src/domain/twin_runtime/canonical_json_v1.ts';import {projectManagerCurrentModeledGrainScopeV1,MODELED_COMPLETE_GRAIN_ACTIVITIES_V1} from '../../src/domain/agronomy/manager-current-modeled-grain-scope-v1.mjs';
 import {createManagerLocalRegisteredCommonDeviceProviderV1,createManagerLocalRegisteredSettledIrrigationCapabilityV1,createManagerLocalRegisteredCapabilityPartitionV1} from '../../../../scripts/product/e2e01/manager-local-post-sowing-capabilities.mjs';
 import {createManagerLocalRegisteredAHarvestCapabilityV1,readRegisteredAOriginFromNativeV1,readRegisteredASettledSowingDateV1} from '../../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs';
@@ -28,10 +28,25 @@ export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,origin
  return Object.freeze({...flags,async prepare({profile,owner,readAdmission,readPolicy}){
   assert(!prepared&&checkTemplate());prepared=true;const o=readAdmission(),scope=four(profile),actor_id='fdw_'+profile.subject,policy=o?.modeled_work,until=Date.parse(o.expires_at);
   assert.equal(template.owner_ref,o.approval_ref);assert.equal(owner.approval_ref,o.approval_ref);assert.equal(owner.subject,profile.subject);assert.equal(template.owner_policy_sha256,digest(policy));assert.equal(template.valid_until_ms,until);assert.equal(owner.expires_at,o.expires_at);
-  const write=(n,x,role='ENGINEER')=>{const b=typeof x==='string'?x:JSON.stringify(x);writeFileSync(join(path,n),b,{mode:0o600,flag:'wx'});pinnedFiles.set(n,{bytes:Buffer.from(b),value:JSON.parse(b)});console.log('TEST_ONLY_A_WORKSPACE_SOURCE_BOUND',JSON.stringify({kind:'BOUND_'+n.replace(/[^A-Za-z0-9]+/g,'_').toUpperCase(),role}));};
+  // The original independently signed setup remains the source of authority.
+  // On a cold restart reopen exactly the already materialized private source
+  // bundle. Missing or changed partitions fail closed; do not repair them,
+  // refresh authority, create a new approval time, or rewrite existing bytes.
+  const boundNames=['a-harvest-independent-owner-source.json','a-harvest-native-partition-original.json','a-environment-independent-owner-source.json','a-water-resource-provider-original.json','a-phenology-partition-original.json','a-full-common-installation-admission.json','a-full-common-read-grant.json',...['sowing','spring_band_n','p_side_band_sync','irrigation','irrigation_phenology','harvest_a'].map(k=>'a-full-part-'+k+'.json')];
+  const exists=n=>existsSync(join(path,n)),reopening=boundNames.some(exists);
+  assert(!reopening||boundNames.every(exists),'A_FIXTURE_EXISTING_SCOPE_INCOMPLETE');
+  const now=Date.now(),originalHarvest=reopening?JSON.parse(readOrig(boundNames[0])):null,sourceBoundAt=originalHarvest?.approved_at_ms??now;
+  assert(Number.isSafeInteger(sourceBoundAt)&&sourceBoundAt>=template.independent_setup_approved_at_ms&&sourceBoundAt<=now&&now<until&&(!reopening||signed(originalHarvest)),'A_FIXTURE_ORIGINAL_SOURCE_TIME_INVALID');
+  const write=(n,x,role='ENGINEER')=>{
+   assert(boundNames.includes(n));const b=Buffer.from(typeof x==='string'?x:JSON.stringify(x));
+   if(reopening)assert(b.equals(Buffer.from(readOrig(n))),'A_FIXTURE_EXISTING_SCOPE_MISMATCH');
+   else writeFileSync(join(path,n),b,{mode:0o600,flag:'wx'});
+   pinnedFiles.set(n,{bytes:b,value:JSON.parse(b)});
+   if(!reopening)console.log('TEST_ONLY_A_WORKSPACE_SOURCE_BOUND',JSON.stringify({kind:'BOUND_'+n.replace(/[^A-Za-z0-9]+/g,'_').toUpperCase(),role}));
+  };
   const currentOwner=()=>{try{const v=readAdmission(),p=readPolicy();return checkTemplate()&&v&&p?.status==='ACTIVE'&&p.subject===profile.subject&&digest(v.modeled_work)===template.owner_policy_sha256?{...v,subject:profile.subject,common_device_installation:common}:null;}catch{return null;}};
   let common=null;
-  const h=writeRegisteredAHarvestModelFixtureV1({write,owner:{...o,subject:profile.subject},profile,geometry:template.geometry,seedIdentity:template.seedIdentity,modelCalendar:template.modelCalendar,model:template.harvest_model,clock:Date.now});
+  const h=writeRegisteredAHarvestModelFixtureV1({write,owner:{...o,subject:profile.subject},profile,geometry:template.geometry,seedIdentity:template.seedIdentity,modelCalendar:template.modelCalendar,model:template.harvest_model,clock:()=>sourceBoundAt});
   const sow=readPrivateJson(join(path,'devices.json'));assert(sow?.seed&&sow.spring_band_n&&sow.side_band_p);
   const model=template.environment_model,devices=template.environment_devices,sourceRefs=template.environment_source_refs,zone_id=template.zone_id;
   assert(model&&devices&&sourceRefs&&zone_id&&template.water_resource_model);
@@ -49,6 +64,7 @@ export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,origin
   const installation_actor_id='TEST_ONLY-device-installer-'+sha(common.installation_approval_ref).slice(0,16),device_roles=Object.fromEntries(device_ids.map(d=>[d,{...roles[d],installation_actor_id,installation_approval_ref:common.installation_approval_ref}]));
   const grant={...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:common.connection_approval_ref,valid_until:iso(until),device_ids,device_roles};write('a-full-common-read-grant.json',grant,'FARM_OWNER');
   for(const p of parts){write('a-full-part-'+p.kind.toLowerCase()+'.json',{kind:p.kind,source_approval_ref:p.source_approval_ref,source_ref:p.source_ref,source_sha256:p.source_sha256,grant:{...grant,device_ids:p.device_ids,device_roles:Object.fromEntries(p.device_ids.map(d=>[d,device_roles[d]]))}},'FARM_OWNER');}
+  assert(pinnedFiles.size===boundNames.length&&currentOwner(),'A_FIXTURE_EXISTING_SCOPE_NOT_CURRENT');
   const sameSetup=(pr,po)=>!!currentOwner()&&eq(four(pr),scope)&&pr.subject===profile.subject&&digest(po)===template.owner_policy_sha256;
   const exactFile=(n,v)=>{const x=readBig(n);return eq(x,v)?x:null;};
   const registeredCommonDeviceProvider=createManagerLocalRegisteredCommonDeviceProviderV1({readInstallationAdmission:({profile:pr,policy:po})=>sameSetup(pr,po)?exactFile('a-full-common-installation-admission.json',common):null,readNativeConnectionGrant:()=>currentOwner()?exactFile('a-full-common-read-grant.json',grant):null,
@@ -77,13 +93,11 @@ export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,origin
   assert(completeTemplate&&eq(completeTemplate.supported_activity_ids,MODELED_COMPLETE_GRAIN_ACTIVITIES_V1)&&id(completeTemplate.approval_ref));
   let manifestPin=null;
   const COMPLETION_SCOPE={...flags,kind:'INDEPENDENT_COMPLETE_MODELED_SCOPE',supportsPolicy:({profile:pr,policy:po})=>sameSetup(pr,po),async bindConsent({profile:pr,consent,current,readAdmission:read,readerPool,writerPool}){
-   if(manifestPin||!sameSetup(pr,read()?.modeled_work)||!current()||consent.owner_ref!==o.approval_ref||consent.actor_id!==actor_id||!eq(Object.fromEntries(nativeScope.map(k=>[k,consent.scope[k]])),scope))return false;
+   if(!sameSetup(pr,read()?.modeled_work)||!current()||consent.owner_ref!==o.approval_ref||consent.actor_id!==actor_id||!eq(Object.fromEntries(nativeScope.map(k=>[k,consent.scope[k]])),scope))return false;
    const manifest=seal({schema:'geox.independent-modeled-complete-grain-scope-manifest.v1',status:'ACTIVE',scope:consent.scope,actor_id,owner_ref:o.approval_ref,consent_ref:consent.approval_ref,approval_ref:completeTemplate.approval_ref,capability_set_approval_ref:consent.generic_capability_set_approval_ref,model_calendar_semantics:'SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK',model_start_day:template.modelCalendar.model_start_day,model_end_day:template.modelCalendar.last_logical_day,supported_activity_ids:completeTemplate.supported_activity_ids,work_approval_refs:completeTemplate.work_approval_refs,approved_at_ms:template.independent_setup_approved_at_ms,valid_until_ms:Math.min(until,consent.valid_until_ms),test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false}),fact_id='modeled-complete-grain-scope-'+manifest.content_sha256,record={type:'modeled_complete_grain_scope_manifest_v1',payload:manifest};
-   // Actual binding custody is NOW; approved_at_ms is the independent
-   // predeclared owner template's real earlier approval, never backdated fact.
-   const actual_retained_at=iso(Date.now());await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[fact_id,actual_retained_at,manifestSource,JSON.stringify(record)]);
-   const z=(await readerPool.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=$1 LIMIT 2',[fact_id])).rows;
-   if(z.length!==1||z[0].source!==manifestSource||iso(new Date(z[0].occurred_at).getTime())!==actual_retained_at||!eq(z[0].record_json,record)||!current())return false;manifestPin={fact_id,record,actual_retained_at};return true;
+   const pin=await retainExactCompletionManifestV1({fact_id,record,consent,current,readerPool,writerPool,prior:manifestPin});
+   if(!pin)return false;
+   manifestPin=pin;return true;
   },async assertCurrentScope({tx,checkpoint,exhaustion,endpoint,consent,profile:pr,readerPool,readCurrentOriginalHarvestOrigin,readCurrentModeledCropEndpoint}){
    try{
     if(!manifestPin||!sameSetup(pr,currentOwner()?.modeled_work)||!endpoint||typeof readCurrentOriginalHarvestOrigin!=='function'||typeof readCurrentModeledCropEndpoint!=='function')return false;
@@ -115,4 +129,30 @@ export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,origin
   }};
   return {registeredSowingProvider,registeredCapabilityProviders:{SETTLED_THERMAL:env.SETTLED_THERMAL,IRRIGATION,HARVEST:hReg,PARTITION,COMPLETION_SCOPE},registeredCommonDeviceProvider};
  }});
+}
+
+// Reopen only the exact independently sealed simulation scope. The first
+// actual custody timestamp survives reattachment. No backdating or update.
+export async function retainExactCompletionManifestV1({fact_id,record,consent,current,readerPool,writerPool,prior}){
+ const source='test-only/independent-modeled-complete-grain-scope/v1',m=record?.payload;
+ if(!current()||!signed(m)||record.type!=='modeled_complete_grain_scope_manifest_v1'||
+  fact_id!=='modeled-complete-grain-scope-'+m.content_sha256||m.status!=='ACTIVE'||m.test_only!==true||
+  m.production_hold!==true||m.physical_execution!==false||m.action_authority!==false||m.formal_eligible!==false||
+  !eq(m.scope,consent.scope)||m.consent_ref!==consent.approval_ref||m.actor_id!==consent.actor_id||
+  m.owner_ref!==consent.owner_ref||m.capability_set_approval_ref!==consent.generic_capability_set_approval_ref||
+  ![m.approved_at_ms,consent.created_at_ms,m.valid_until_ms,consent.valid_until_ms].every(Number.isSafeInteger)||
+  m.valid_until_ms>consent.valid_until_ms||Date.now()>=m.valid_until_ms)return null;
+ const read=async()=> (await readerPool.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=$1 LIMIT 2',[fact_id])).rows;
+ const first=await read(),now=Date.now(),start=Math.max(m.approved_at_ms,consent.created_at_ms);
+ if(first.length>1||now<start||now>=m.valid_until_ms||!current())return null;
+ if(!first.length){
+  if(prior)return null;
+  await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[fact_id,iso(now),source,JSON.stringify(record)]);
+ }
+ const rows=await read(),row=rows[0],at=new Date(row?.occurred_at).getTime();
+ if(rows.length!==1||row.fact_id!==fact_id||row.source!==source||!eq(row.record_json,record)||
+   !Number.isSafeInteger(at)||at<start||at>Date.now()||at>=m.valid_until_ms||Date.now()>=m.valid_until_ms||
+   (first.length?!eq(first[0],row):at!==now)||!current())return null;
+ const pin={fact_id,record,actual_retained_at:iso(at)};
+ return !prior||eq(prior,pin)?pin:null;
 }

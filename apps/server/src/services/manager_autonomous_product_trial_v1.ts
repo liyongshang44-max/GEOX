@@ -1,6 +1,6 @@
-import {validModeledSeasonOperatingReferenceV1} from '../domain/program/manager_modeled_operating_reference_v1.js';
+
 import {validVerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
-import {createProductHostEpochV1,createProductHostEpochMaintenanceV1,createProductFieldWriteTurnV1,type ProductFieldWriteTurnV1} from './manager_autonomous_product_host_epoch_v1.js';
+import {validProductTrialModelCompletionReferenceV1,createProductHostEpochV1,createProductHostEpochMaintenanceV1,createProductFieldWriteTurnV1,type ProductFieldWriteTurnV1} from './manager_autonomous_product_host_epoch_v1.js';
 import {createManagerAutonomousNativeReaderV1} from './manager_autonomous_native_reader_v1.js';
 // Normal product lifecycle for the explicitly admitted isolated model only.
 // The browser may consent/revoke a finite trial, never supply a credential,
@@ -13,7 +13,7 @@ import type {AutonomousNativeScopeV1 as Scope} from '../auth/manager_autonomous_
 import {readCurrentManagerProgramV1,ProgramHoldV1,type ProgramFactV1} from '../domain/program/manager_field_program_v1.js';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 import {readIsolatedAutonomousModelStatusV1,createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1,validProductGenericSowingWorkLimitsV1,validProductPreseasonWorkLimitsV1,validProductSeasonNTopWorkLimitsV1,validGenericModeledIrrigationPolicyV1,type GenericModeledIrrigationPolicyV1,validGenericModeledHarvestPolicyV1,genericHarvestPolicyIdentityV1,type GenericModeledHarvestPolicyV1,type HarvestModelCurrentPortsV1,type ModeledSeasonCompletionPortsV1,type AutonomousSeasonCompletionReviewV1,validGenericModelCombinationPolicyV1,genericModelCombinationIdentityV1,type GenericModelCombinationPolicyV1,validGenericCapabilitySetPolicyV1,genericCapabilitySetIdentityV1,type GenericCapabilitySetPolicyV1,currentPreseasonBaseSatisfiedV1,type ProductModeledWorkLimitV1} from '../domain/program/manager_autonomous_native_checkpoint_store_v1.js';
-import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,currentEngineeringMeasureQualificationV1,type PreparedSimulatedMeasureV1,type ObservedSimulatedMeasureReceiptV1,type SimulatedMeasurePortsV1,type SimulatedMeasureConsentV1,type ModeledSowingSourceProofV1,type ModeledJointSideBandPQualificationV1,type PreparedModeledWorkPreflightV1,type ModeledMeasurePreclaimBudgetV1,validPreparedModeledWorkPreflightV1,modeledMeasurePreclaimBudgetCurrentV1,jointPreparedSelectionBudgetV1,modeledMeasurePreclaimBudgetReasonV1,projectCoupledWorkPreclaimDiagnosticV1} from './manager_simulated_measure_receipt_v1.js';
+import {prepareManagerSimulatedMeasureV1,verifyManagerSimulatedMeasureReceiptV1,validateObservedSimulatedMeasureReceiptIntegrityV1,currentEngineeringMeasureQualificationV1,type PreparedSimulatedMeasureV1,type ObservedSimulatedMeasureReceiptV1,type SimulatedMeasurePortsV1,type SimulatedMeasureConsentV1,type ModeledSowingSourceProofV1,type ModeledJointSideBandPQualificationV1,type PreparedModeledWorkPreflightV1,type ModeledMeasurePreclaimBudgetV1,validPreparedModeledWorkPreflightV1,modeledMeasurePreclaimBudgetCurrentV1,jointPreparedSelectionBudgetV1,modeledMeasurePreclaimBudgetReasonV1,projectCoupledWorkPreclaimDiagnosticV1} from './manager_simulated_measure_receipt_v1.js';
 import {projectCommittedHarvestDeviceRawV1,consumeCommittedSimulatedHarvestEffectV1,type SimulatedHarvestDeviceClaimV1,type SimulatedHarvestDeviceRunV1} from './manager_simulated_harvest_device_effect_v1.js';
 import {readManagerSimulatedHarvestObservationV1,type SimulatedHarvestPortsV1} from './manager_simulated_harvest_observation_v1.js';
 import {simulatedScenarioCalendarDigestV1,simulatedEnvironmentalAdmissionsV1,projectSimulatedEnvironmentalObservationsV1,type SimulatedScenarioCalendarV1} from './manager_simulated_scenario_calendar_v1.js';
@@ -73,7 +73,7 @@ export type GenericHarvestModelPortV1={
  observation:Omit<SimulatedHarvestPortsV1,'clock'|'grantCurrent'>;
 };
 type Prepared={reader:HostConfig['reader'];currentSeasonScience?:CurrentSeasonSciencePort;scenarioNutrition?:SimulatedNTopReferenceContextV1;scenarioNutritionReview?:true;scenarioNutritionCurrent?:()=>boolean;scenarioScience?:ScenarioSciencePort;refreshRawScience?:(journal:ScenarioJournalRead)=>Promise<void>;harvestObservation?:Omit<SimulatedHarvestPortsV1,'clock'|'grantCurrent'>;harvestModel?:GenericHarvestModelPortV1;capabilityCombination?:{readCurrentPartition:(checkpoint:Parameters<NonNullable<HostConfig['ports']['processScheduledWork']>>[0])=>Promise<CapabilityPartitionRefV1|null>};
- fieldWork?:{preflightPreparedModeledMeasure?:(work:PreparedSimulatedMeasureV1)=>Promise<PreparedModeledWorkPreflightV1|null>;bindCurrentSeasonJournalReader?:(reader:{read:()=>ReturnType<Journal['readPort']['read']>;readWorkReceiptState:()=>ReturnType<Journal['readWorkReceiptState']>;readWaterReceiptState:()=>ReturnType<Journal['readWaterReceiptState']>})=>void;bindCurrentCoupledJournalReader?:(reader:{readWorkReceiptState:()=>ReturnType<Journal['readWorkReceiptState']>;readCurrentSpringBandNEffectState:()=>ReturnType<Journal['readCurrentSpringBandNEffectState']>;readRetainedCheckpoint:(revision:number,sha256:string)=>ReturnType<Journal['readRetainedCoupledSowingCheckpoint']>})=>void;ports:Omit<SimulatedMeasurePortsV1,'grantCurrent'|'clock'>;assertModeledSowingProofCurrent?:(proof:ModeledSowingSourceProofV1)=>boolean;assertModeledJointSideBandPQualificationCurrent?:(q:ModeledJointSideBandPQualificationV1)=>boolean;readModeledJointPEffectCurrent?:(receipt:ObservedSimulatedMeasureReceiptV1)=>Promise<boolean>;assertModeledSpringBandNQualificationCurrent?:(q:ModeledSpringBandNQualificationV1)=>boolean;readModeledSpringBandNEffectCurrent?:(receipt:ObservedSimulatedMeasureReceiptV1)=>Promise<boolean>;assertModeledNTopQualificationCurrent?:(q:EngineeringWorkQualificationV1)=>boolean;assertSourceCurrent:(source_event_ref:string)=>Promise<boolean>;emitModeledDeviceReceipt:(work:PreparedSimulatedMeasureV1)=>Promise<string|null>;
+ fieldWork?:{preflightPreparedModeledMeasure?:(work:PreparedSimulatedMeasureV1)=>Promise<PreparedModeledWorkPreflightV1|null>;bindCurrentSeasonJournalReader?:(reader:{read:()=>ReturnType<Journal['readPort']['read']>;readWorkReceiptState:()=>ReturnType<Journal['readWorkReceiptState']>;readWaterReceiptState:()=>ReturnType<Journal['readWaterReceiptState']>})=>void;bindCurrentCoupledJournalReader?:(reader:{readWorkReceiptState:()=>ReturnType<Journal['readWorkReceiptState']>;readCurrentSpringBandNEffectState:()=>ReturnType<Journal['readCurrentSpringBandNEffectState']>;readRetainedCheckpoint:(revision:number,sha256:string)=>ReturnType<Journal['readRetainedCoupledSowingCheckpoint']>})=>void;ports:Omit<SimulatedMeasurePortsV1,'grantCurrent'|'clock'>;assertModeledSowingProofCurrent?:(proof:ModeledSowingSourceProofV1)=>boolean;assertModeledJointSideBandPQualificationCurrent?:(q:ModeledJointSideBandPQualificationV1)=>boolean;readModeledJointPEffectCurrent?:(receipt:ObservedSimulatedMeasureReceiptV1)=>Promise<boolean>;assertModeledSpringBandNQualificationCurrent?:(q:ModeledSpringBandNQualificationV1)=>boolean;readModeledSpringBandNEffectCurrent?:(receipt:ObservedSimulatedMeasureReceiptV1)=>Promise<boolean>;verifyRetainedNRecovery?:(receipt:ObservedSimulatedMeasureReceiptV1)=>Promise<boolean>;assertModeledNTopQualificationCurrent?:(q:EngineeringWorkQualificationV1)=>boolean;assertSourceCurrent:(source_event_ref:string)=>Promise<boolean>;emitModeledDeviceReceipt:(work:PreparedSimulatedMeasureV1)=>Promise<string|null>;
  // Strict ordinary pre-season lane: independent modeled device/stock
  // effect is applied only after the existing receipt is durably verified.
  applyModeledReceipt?:(receipt:ObservedSimulatedMeasureReceiptV1)=>Promise<string|null>;
@@ -89,7 +89,7 @@ export type ManagerAutonomousProductTrialCompositionV1={
  prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean)=>Promise<Prepared>;
  // Optional trusted boot recovery: enumerate only owner-configured exact
  // isolated scenarios; rehydrate device state from retained evidence.
- recovery?:{list:()=>Array<{scope:Scope;actor_id:string}>;prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean,retained:RecoveryState)=>Promise<Prepared>};
+ recovery?:{list:()=>Array<{scope:Scope;actor_id:string}>|Promise<Array<{scope:Scope;actor_id:string}>>;prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean,retained:RecoveryState)=>Promise<Prepared>};
 };
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'] as const;
 const validId=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
@@ -120,6 +120,26 @@ export function projectCurrentManualRequestReviewV1(consent:ProductTrialConsentV
 }
 
 const same=(a:Scope,b:Scope)=>keys.every(k=>validId(a?.[k])&&a[k]===b?.[k]);
+// Initial post-work cold recovery is deliberately only the exact N-before-
+// sowing edge. A previously started or unknown work is not recoverable here;
+// neither a water/harvest world nor completed seed/P is silently rebuilt.
+export function recoverableCompletedSpringBandNReceiptV1(c:ProductTrialConsentV1,r:RecoveryState|null):ObservedSimulatedMeasureReceiptV1|null{
+ if(!r||!c.generic_sowing_approval_ref||!c.generic_spring_band_n_approval_ref||c.generic_harvest_approval_ref||c.generic_model_approval_ref||c.max_model_operations!==0||c.max_model_water_m3!==0||
+  c.test_only!==true||c.production_hold!==true||c.physical_execution!==false||!same(r.scope,c.scope)||r.approval_ref!==c.approval_ref||r.test_only!==true||r.physical_execution!==false||
+  !r.checkpoint||r.checkpoint.state==='STOPPED'||r.checkpoint.approval_ref!==c.approval_ref||!validId(r.checkpoint.program_fact_id)||!same({...r.checkpoint.scope,program_fact_id:r.checkpoint.program_fact_id},c.scope)||r.model_pending!==false||r.work_pending!==false||r.receipt||r.harvest_pending||r.harvest_observations?.length||r.season_completion_review||!Array.isArray(r.work_receipts)||r.work_receipts.length!==1)return null;
+ const n=r.work_receipts[0],w=n?.prepared,q=w?.model_spring_band_n;
+ return w&&w.candidate_id==='N_BASE_REFERENCE'&&w.kind==='BASE_FERTILIZATION'&&same({...w.scope,program_fact_id:w.program_fact_id},c.scope)&&w.approval_ref===c.approval_ref&&q?.consent_ref===c.approval_ref&&q.model_work_approval_ref===c.generic_spring_band_n_approval_ref&&validateObservedSimulatedMeasureReceiptIntegrityV1(n)?n:null;
+}
+// A receipt is not an independent effect. The normal generic preseason
+// Plan marks settlement only after its original journal/effect readback;
+// joint P belongs to the same sowing receipt, not a second work request.
+export function projectAutonomousWorkReferenceReadbackV1(candidate_id:string,status:string,shortfall_quantity:number|null,workResults:readonly {candidate_id:string;joint_side_band_p?:{candidate_id:string;synchronized_operation:boolean}}[],settled:readonly string[]|undefined,genericSowing:boolean){
+ if(!genericSowing||!['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE'].includes(candidate_id))return {status:workResults.some(w=>w.candidate_id===candidate_id)?'SIMULATED_COMPLETED':status,shortfall_quantity};
+ const matched=workResults.filter(w=>candidate_id==='P_BASE_REFERENCE'?w.candidate_id==='SOWING_REFERENCE'&&w.joint_side_band_p?.candidate_id===candidate_id&&w.joint_side_band_p.synchronized_operation===true:w.candidate_id===candidate_id);
+ if(!matched.length)return {status,shortfall_quantity};
+ // A known receipt awaits the separate effect, not another material order.
+ return {status:matched.length===1&&settled?.includes(candidate_id)?'SIMULATED_EFFECT_VERIFIED':'SIMULATED_RECEIPT_AWAITING_EFFECT',shortfall_quantity:null};
+}
 const harvestPolicyCopy=(g:GenericModeledHarvestPolicyV1&GenericModelCombinationPolicyV1)=>g.generic_harvest_approval_ref?{generic_harvest_approval_ref:g.generic_harvest_approval_ref,generic_harvest_observation_approval_ref:g.generic_harvest_observation_approval_ref,generic_harvest_world_ref:g.generic_harvest_world_ref,generic_harvest_max_operations:g.generic_harvest_max_operations,generic_harvest_max_total_kg:g.generic_harvest_max_total_kg,generic_harvest_cost_semantics:g.generic_harvest_cost_semantics,...(g.generic_model_combination_approval_ref?{generic_model_combination_approval_ref:g.generic_model_combination_approval_ref,generic_model_combination_resource_policy:g.generic_model_combination_resource_policy}:{})}:{};
 const source='fop/autonomous/product-consent/test-only/v1',type='fop_autonomous_product_consent_test_only_v1';
 const fail=(status:400|404|409|503,code:string):never=>{throw new ProgramHoldV1(status,code);};
@@ -189,9 +209,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
   " ORDER BY occurred_at DESC,(record_json#>>'{payload,event}'='TERMINAL') DESC,fact_id DESC LIMIT 1",values)).rows;
   if(!rows.length)return null;const row=rows[0],p=row.record_json?.payload,b=p?.body as Stored|undefined;
   if(row.source!==source||!b||!['CONSENT','TERMINAL'].includes(b.event)||!same(b.consent.scope,scope)||p.body_sha256!==digest(b)||p.approval_ref!==b.consent.approval_ref||row.fact_id!==factId(b)||!validId(b.consent.approval_ref)||b.consent.test_only!==true||b.consent.production_hold!==true||b.consent.physical_execution!==false)fail(409,'PRODUCT_TRIAL_JOURNAL_INVALID');
-  if(b!.model_completion_reference!==undefined){
-   const v=b!.model_completion_reference;if(b!.event!=='TERMINAL'||b!.reason!=='MODEL_SEASON_COMPLETION_REFERENCE'||!b!.consent.generic_harvest_approval_ref||v.status!=='MODEL_SEASON_COMPLETION_REFERENCE'||!/^([a-f0-9]{64})$/.test(v.modeled_completion_evidence_sha256??'')||v.actual_harvest_kg!==null||v.actual_cost!==null||v.actual_revenue!==null||v.current_season_close_authority!==false||v.next_check_at_ms!==null||v.test_only!==true||v.physical_execution!==false||v.action_authority!==false||v.modeled_operating_reference!==undefined&&!validModeledSeasonOperatingReferenceV1(v.modeled_operating_reference,scope,v.modeled_completion_evidence_sha256,v.modeled_stored_dry_grain_kg))fail(409,'PRODUCT_MODEL_SEASON_TERMINAL_INTEGRITY');
-  }
+  if(!validProductTrialModelCompletionReferenceV1(b,scope))fail(409,'PRODUCT_MODEL_SEASON_TERMINAL_INTEGRITY');
   return b!;
  };
  // Stop/terminal writes use the same field lock as model claims, so a
@@ -288,34 +306,35 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    const scopedEngineering:NonNullable<typeof readEngineering>=async(scope,program)=>{
     if(c.n_top_work_approval_ref&&!nutritionCurrent()||!qualificationLimits.length&&!harvestModel||!readEngineering||!same({...scope,program_fact_id:program},c.scope))return [];
     const mixedHarvest=!!c.generic_harvest_approval_ref&&!!c.generic_capability_set_approval_ref;
-    // Diagnostic only: retain the existing sequential gates and original
-    // provider/reconciliation semantics; no new database or authority read.
-    const began=performance.now(),timing:Record<string,number|null>={pre_consent_ms:null,pre_origin_ms:null,provider_ms:null,post_consent_ms:null,post_origin_ms:null};
-    const measured=async<T>(key:string,run:()=>Promise<T>):Promise<T>=>{const at=performance.now();try{return await run();}finally{timing[key]=Math.ceil(performance.now()-at);}};
-    let providerRowCount:number|null=null;
-    try{
-     if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>measured('pre_consent_ms',()=>readUnderConsent(l)),mixedHarvest?()=>measured('pre_origin_ms',()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id})):undefined))return [];
-     const rows=await measured('provider_ms',()=>readEngineering(scope,program));
-     if(Array.isArray(rows))providerRowCount=Math.min(rows.length,32);
-     if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>measured('post_consent_ms',()=>readUnderConsent(l)),mixedHarvest?()=>measured('post_origin_ms',()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id})):undefined))return [];
-     return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
-    }finally{
-     const elapsed_ms=Math.ceil(performance.now()-began);
-     if(mixedHarvest&&elapsed_ms>=1000)try{console.log('LOCAL_AUTONOMOUS_ENGINEERING_QUALIFICATION_TIMING',JSON.stringify({elapsed_ms,...timing,provider_row_count:providerRowCount,test_only:true,diagnostic_only:true,action_authority:false,independent_work_outcome_proof:false}));}catch{/* diagnostics cannot change result */}
-    }
+    if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
+    const rows=await readEngineering(scope,program);
+    if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
+    return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
    };
-   const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel?{planning:{...originalReader.planning!,readEngineeringQualifications:scopedEngineering,...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
+   const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel||c.generic_sowing_approval_ref?{planning:{...originalReader.planning!,...(qualificationLimits.length||harvestModel?{readEngineeringQualifications:scopedEngineering}:{}),...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
       if(!same({...scope,program_fact_id:program},c.scope)||!await readPreparedHarvestReferenceScopeCurrentV1(()=>!c.generic_capability_set_approval_ref||harvestModel.current.grantCurrent()===true,()=>readUnderConsent(l))||!harvestModel.current.grantCurrent()||!harvestModel.observationCurrent())return null;
       const proof=await harvestModel.readCurrentHarvestCompletionState!(scope,program),prior=await journal.readHarvestModelState({scope:c.scope,actor_id:c.actor_id});
       if(!validModeledHarvestExhaustionV1(proof,scope,program,clock())||proof.consent_ref!==c.approval_ref||proof.model_work_approval_ref!==c.generic_harvest_approval_ref||proof.world_ref!==c.generic_harvest_world_ref||proof.valid_until_ms>c.valid_until_ms||
        !prior||prior.pending||!prior.after_state||prior.operation_count!==prior.completed_observations||prior.after_state.recoverable_standing_wet_kg!==0||prior.after_state.content_sha256!==proof.last_harvest_state_sha256||prior.after_state.revision!==proof.state_revision||!await readUnderConsent(l)||!harvestModel.current.grantCurrent()||!harvestModel.observationCurrent())return null;
       return proof;
-     }}:{}),...(c.n_top_work_approval_ref?{readSettledCandidateIds:async()=>{
+     }}:{}),...(c.n_top_work_approval_ref||c.generic_sowing_approval_ref?{readSettledCandidateIds:async()=>{
+      // Completion is independent of a later top-dress qualification. Only
+      // the current consent's original journal and independent device
+      // effect may supply already-settled references to the same Plan.
+      if(!await readUnderConsent(l)||!prepared.fieldWork?.confirmModeledReceiptEffect)return [];
       const state=await journal.readWorkReceiptState({scope:c.scope,actor_id:c.actor_id});
-      if(!state||!prepared.fieldWork?.confirmModeledReceiptEffect)return [];
+      if(!state||state.work_pending)return [];
       const settled:string[]=[];
-      for(const r of state.work_receipts)if(['N_BASE_REFERENCE','SOWING_REFERENCE'].includes(r.prepared.candidate_id)&&await prepared.fieldWork.confirmModeledReceiptEffect(r))settled.push(r.prepared.candidate_id);
-      return settled;
+      for(const r of state.work_receipts){
+       const id=r.prepared.candidate_id;
+       if(!['N_BASE_REFERENCE','SOWING_REFERENCE'].includes(id)||state.work_receipts.filter(v=>v.prepared.candidate_id===id).length!==1||!await prepared.fieldWork.confirmModeledReceiptEffect(r))continue;
+       if(r.prepared.joint_side_band_p){
+        if(id!=='SOWING_REFERENCE'||!c.generic_joint_side_band_p_approval_ref||!await prepared.fieldWork.readModeledJointPEffectCurrent?.(r)||!await journal.readCurrentJointPModeledEffectState({scope:c.scope,actor_id:c.actor_id}))continue;
+        settled.push('P_BASE_REFERENCE');
+       }
+       settled.push(id);
+      }
+      return await readUnderConsent(l)?settled:[];
      }}:{})}}:{}),...(c.reference_only?{environmentReference:c.continuous_reference?'RETAINED_AND_SCIENCE_TEST_ONLY' as const:'RETAINED_ONLY_TEST_ONLY' as const}:{}),getCredential:async()=>await readUnderConsent(l)?originalReader.getCredential():null,
     ...(nutrition||currentSeason?{sources:{...originalReader.sources,basis:{...originalBasis,async readProductionScienceInputs(a,p,e,tr,mode,pins){
      const selected=currentNTop;
@@ -384,6 +403,13 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     prepared.fieldWork.bindCurrentCoupledJournalReader(Object.freeze({readRetainedCheckpoint,readWorkReceiptState:async()=>await liveUnderConsent(l)?journal.readWorkReceiptState({scope:c.scope,actor_id:c.actor_id}):null,readCurrentSpringBandNEffectState:async()=>await liveUnderConsent(l)?journal.readCurrentSpringBandNEffectState({scope:c.scope,actor_id:c.actor_id}):null}));
    }
 
+   if(l.recovered?.work_receipts?.length&&genericSowing){
+    // Same retained prior receipt, after epoch acquisition and independent
+    // adapter binding, before any scheduler tick or device operation.
+    const n=recoverableCompletedSpringBandNReceiptV1(c,l.recovered),state=await journal.readWorkReceiptState({scope:c.scope,actor_id:c.actor_id});
+    if(!n||!state||state.work_pending||state.work_receipts.length!==1||digest(state.work_receipts[0])!==digest(n)||
+     !await prepared.fieldWork?.readModeledSpringBandNEffectCurrent?.(n)||jointP&&!await prepared.fieldWork?.verifyRetainedNRecovery?.(n)||!await liveUnderConsent(l))throw Error('TRIAL_RECOVERY_RECONCILIATION_REQUIRED');
+   }
    const scienceReader=c.scenario_calendar||currentSeason?createManagerAutonomousNativeReaderV1(c.n_top_work_approval_ref?{...reader,planning:originalReader.planning}:reader):null;
    // The existing durable sowing receipt plus its actual independent effects
    // and calendar admission are mandatory before the same consent can use
@@ -909,8 +935,9 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
   // Exact current reference plan only, never a dose or an approved task.
   const plan=checkpoint&&raw?.checkpoint.state!=='STOPPED'&&raw?.checkpoint.plan_review;
   const number=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
-  const references=plan&&Array.isArray(plan.lines)?plan.lines.slice(0,32).map(x=>({candidate_id:x.candidate_id,phase:x.phase,status:workResults.some(w=>w.candidate_id===x.candidate_id)?'SIMULATED_COMPLETED':x.status,
-   required_quantity:number(x.required_quantity),quantity_unit:x.quantity_unit??null,shortfall_quantity:number(x.shortfall_quantity),action_authority:false,...(x.engineering_qualification?{qualification:x.engineering_qualification.qualification,scientific_qualification:'NOT_ESTABLISHED',scientific_timing_established:false,...(validModeledHarvestQualificationV1(x.engineering_qualification)?{model_qualification:'MODEL_HARVEST_WINDOW',real_method_qualification:false}:{}),quantity_semantics:x.measure.kind==='HARVEST_SIMULATION'?'SIMULATED_CAPACITY_NOT_HARVEST_MASS':'SIMULATED_CONTRACT_QUANTITY_NOT_ACTUAL_CONSUMPTION'}:{})})):[];
+  const genericSowingReadback=!!(own?.consent.generic_sowing_approval_ref??persisted?.consent.generic_sowing_approval_ref);
+  const references=plan&&Array.isArray(plan.lines)?plan.lines.slice(0,32).map(x=>({candidate_id:x.candidate_id,phase:x.phase,...projectAutonomousWorkReferenceReadbackV1(x.candidate_id,x.status,number(x.shortfall_quantity),workResults,plan.settled_candidate_ids,genericSowingReadback),
+   required_quantity:number(x.required_quantity),quantity_unit:x.quantity_unit??null,action_authority:false,...(x.engineering_qualification?{qualification:x.engineering_qualification.qualification,scientific_qualification:'NOT_ESTABLISHED',scientific_timing_established:false,...(validModeledHarvestQualificationV1(x.engineering_qualification)?{model_qualification:'MODEL_HARVEST_WINDOW',real_method_qualification:false}:{}),quantity_semantics:x.measure.kind==='HARVEST_SIMULATION'?'SIMULATED_CAPACITY_NOT_HARVEST_MASS':'SIMULATED_CONTRACT_QUANTITY_NOT_ACTUAL_CONSUMPTION'}:{})})):[];
   const harvestResults=raw?.harvest_observations?.map(r=>({receipt_id:r.receipt_id,batch_ref:r.batch_ref,mass_kg:r.simulated_grain_mass_kg,moisture_pct:r.simulated_moisture_pct,modeled_revenue:r.modeled_revenue?{currency:r.modeled_revenue.currency,modeled_total:r.modeled_revenue.modeled_total}:null,actual_harvest_kg:null,actual_revenue:null,maturity_established:false,harvest_schedule_established:false,action_authority:false,test_only:true}))??[];
   const state=own?(own.state==='RUNNING'&&!current(own)?'STOPPING':own.state):persisted?.event==='CONSENT'?'HOLD':persisted?.event==='TERMINAL'?(['TRIAL_HOST_CLOSED','TRIAL_RUNTIME_UNAVAILABLE','TRIAL_SERVICE_NOT_READY','VIRTUAL_RUNTIME_FAULT'].includes(persisted.reason??'')?'HOLD':'STOPPED'):admitted?'NOT_STARTED':'NOT_ADMITTED';
   // Preserve the historical mode and observed results, but disclose a
@@ -1028,17 +1055,33 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  }
  async function recoverConfigured(){
   if(closing||!config.recovery)return;
-  const entries=config.recovery.list();if(!Array.isArray(entries)||entries.length>16)throw Error('TRIAL_RECOVERY_SCOPE_LIMIT');
+  const entries=await config.recovery.list();if(!Array.isArray(entries)||entries.length>16)throw Error('TRIAL_RECOVERY_SCOPE_LIMIT');
+  let firstFailure:{error:unknown}|undefined;
   for(const entry of entries){const {scope:s,actor_id:actor}=entry;if(!same(s,s)||!validId(actor))continue;const k=key(s);if(locks.has(k)||live.has(k))continue;locks.add(k);
    try{const saved=await connected(c=>latest(c,s));if(saved?.event!=='CONSENT'||saved.consent.actor_id!==actor||!scenario(s,actor))continue;
     const consent=saved.consent,l:Live={consent,current:true,state:'STARTING',reason:null};if(!current(l))continue;
     const retained=await journalFor(consent,()=>false).readPort.read({scope:s,actor_id:actor});
     // Unknown in-flight records are deliberately NOT auto-replayed. A known
     // retained checkpoint and no pending claim are required before takeover.
-    if(!retained||retained.checkpoint.state==='STOPPED'||retained.model_pending||retained.work_pending)continue;
-    const fieldWriteTurn=(consent.generic_harvest_approval_ref||consent.generic_capability_set_approval_ref)?createProductFieldWriteTurnV1():undefined;const epoch=epochFor(consent,fieldWriteTurn);if(!await epoch.claim())continue;l.fieldWriteTurn=fieldWriteTurn;l.epoch=epoch;l.recovered=retained;live.set(k,l);maintainEpoch(l);await launch(l);
-   }finally{locks.delete(k);}
+    const recoveryAllowed=(r:RecoveryState|null):r is RecoveryState=>!!r&&r.checkpoint.state!=='STOPPED'&&!r.model_pending&&!r.work_pending&&
+     // All other sowing and harvest activity still requires original state
+     // reconciliation. The known completed N-only edge is checked again by
+     // the original adapter after acquiring the new host epoch.
+     (!(consent.generic_harvest_approval_ref||consent.generic_sowing_approval_ref)||!r.receipt&&!r.work_receipts?.length&&!r.harvest_observations?.length&&!r.season_completion_review?.completed_modeled_batches&&!r.season_completion_review?.prior_plan_or_consent_activity_unreconciled||!!recoverableCompletedSpringBandNReceiptV1(consent,r));
+    if(!recoveryAllowed(retained))continue;
+    const fieldWriteTurn=(consent.generic_harvest_approval_ref||consent.generic_capability_set_approval_ref)?createProductFieldWriteTurnV1():undefined;const epoch=epochFor(consent,fieldWriteTurn);if(!await epoch.claim())continue;
+    // A previous host can commit a claim between the initial read and
+    // lease expiry. Never launch with that stale pre-takeover snapshot.
+    const currentRetained=await journalFor(consent,()=>false).readPort.read({scope:s,actor_id:actor});
+    if(!current(l)||!recoveryAllowed(currentRetained))continue;
+    const currentEntries=await config.recovery.list();
+    if(!current(l)||!Array.isArray(currentEntries)||currentEntries.length>16||!currentEntries.some(e=>same(e.scope,s)&&e.actor_id===actor))continue;
+    l.fieldWriteTurn=fieldWriteTurn;l.epoch=epoch;l.recovered=currentRetained;live.set(k,l);maintainEpoch(l);await launch(l);
+   }catch(error){firstFailure??={error};}finally{locks.delete(k);}
   }
+  // Preserve the existing route-level failure signal, without making one
+  // unrelated field's invalid retained journal suppress every other field.
+  if(firstFailure)throw firstFailure.error;
  }
  async function close(){closing=true;for(const l of live.values()){l.current=false;try{await l.epochMaintenance?.stop();await l.host?.stop();await finish(l,'TRIAL_HOST_CLOSED',true);}catch{}}}
  return {read,start,revoke,close,recoverConfigured};

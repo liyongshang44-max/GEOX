@@ -40,6 +40,17 @@ export async function readManagerLocalRegionalSourceRecordsV1(tx,scope,admission
  }return out;
 }
 
+// Original scoped SQL lookup validates row identity, content hash and custody.
+// A cold reader may use that same lot only with the exact live coupled source
+// and original retained intake. No new observation or seed lot is generated.
+export function selectRetainedRegionalSeedLotSupportV1({saved,entry,observationCurrent,coupled,seedIntake,lot,approval_ref,now}){
+ if(!saved||saved.kind!=='SEED_LOT_SUPPORT'||saved.approval_ref!==approval_ref||saved.semantics!=='INDEPENDENT_CURRENT_MODELED_SEED_LOT_QUALITY_NOT_REAL_CERTIFICATION'||!isDeepStrictEqual(saved.lot,lot)||!ms(Date.parse(saved.actual_retained_at))||Date.parse(saved.actual_retained_at)>now)return null;
+ if(observationCurrent)return entry&&isDeepStrictEqual(saved,entry.lot)?saved:null;
+ const original=coupled?.prior?.evidence?.seasonal_ref,quality=coupled?.seed_quality;
+ if(!coupled?.assertCurrent?.()||!seedIntake?.fact_id||seedIntake.fact_id!==original?.fact_id||seedIntake.original_sha256!==original?.original_sha256||seedIntake.original_sha256!==lot.original_sha256||quality?.source_ref!==saved.fact_id||quality.seed_label_sha256!==lot.original_sha256||quality.lot_code!==lot.lot_code||quality.source_approval_ref!==approval_ref)return null;
+ return entry&&!isDeepStrictEqual(saved,entry.lot)?null:saved;
+}
+
 export function validManitobaSowingModelAdmissionV1(a,owner,now=Date.now()){
  try{
   const w=a?.world,l=w?.lot,s=w?.site,c=w?.calendar,f=w?.forecast,observations=w?.temperature_observations;
@@ -167,17 +178,23 @@ export function createManagerLocalManitobaSowingReferenceProviderV1({readIndepen
   await tick();timer=setInterval(()=>void tick(),250);
   const currentEntry=r=>live()&&entry===r&&r?.index===ordinal()&&Date.now()<Math.min(until,w.forecast.start_at_ms);
   async function readCurrentSeedLot(){
-   if(!modeled||!live())return null;const r=entry;if(!r||(!currentEntry(r)&&!joint?.latestObservationRef())||!await originalsCurrent())return null;
+   if(!modeled||!live())return null;const r=entry;if((!currentEntry(r)&&!joint?.latestObservationRef())||!await originalsCurrent())return null;
    const tx=await pool.connect();try{await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const prog=await currentProgram(tx),sg=await grant('READ_PRODUCTION_INPUTS');
     const coupled=prog&&!currentEntry(r)?await readCurrentCoupled(tx,prog):null;const lotCurrent=()=>currentEntry(r)||!!coupled&&joint?.latestObservationRef()===coupled.source_event_ref&&coupled.assertCurrent();
-    if(!prog||!lotCurrent()||prog.geometry.boundary_sha256!==r.geometry.boundary_sha256){await tx.query('ROLLBACK');lotPin=null;return null;}
+    if(!prog||!lotCurrent()||prog.geometry.boundary_sha256!==(currentEntry(r)?r.geometry.boundary_sha256:coupled?.site?.boundary_sha256)){await tx.query('ROLLBACK');lotPin=null;return null;}
     const seasonal=await readManagerSeasonProductionInputsV1(tx,sg,scope.season_id);
     const e=projectGeoxProductionEvidenceV1({program:prog.p,decision_cutoff:iso(Date.now()),mode:'CAPTURE',seasonal:{scope:field,fact_id:seasonal.current?.fact_id??null,item:seasonal}});
     const l=w.lot,seed=e?.seed;
-    if(!seed||seed.source_kind!=='RETAINED_ORIGINAL'||!['variety_name','lot_code','supplier','maturity_system','maturity_value','original_sha256'].every(k=>seed[k]===l[k])||e.seasonal_ref?.original_sha256!==l.original_sha256||!isDeepStrictEqual(await readRecord(tx,r.lot.fact_id),r.lot)){await tx.query('ROLLBACK');lotPin=null;return null;}
-    const anchors=(await tx.query('SELECT fact_id,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[seasonal.current.fact_id,r.lot.fact_id]])).rows;
+    // The seed quality fact is immutable and independently retained. After
+    // a process restart the old forecast entry is absent; use the current
+    // independent coupled observation, original Plan intake and the exact
+    // original seed lot row, not a recreated forecast or manager entry.
+    const saved=await readRecord(tx,makeId('SEED_LOT_SUPPORT',l.original_sha256));
+    const lotSupport=selectRetainedRegionalSeedLotSupportV1({saved,entry:r,observationCurrent:currentEntry(r),coupled,seedIntake:e?.seasonal_ref,lot:l,approval_ref:a.lot_approval_ref,now:Date.now()});
+    if(!seed||seed.source_kind!=='RETAINED_ORIGINAL'||!['variety_name','lot_code','supplier','maturity_system','maturity_value','original_sha256'].every(k=>seed[k]===l[k])||e.seasonal_ref?.original_sha256!==l.original_sha256||!lotSupport){await tx.query('ROLLBACK');lotPin=null;return null;}
+    const anchors=(await tx.query('SELECT fact_id,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[seasonal.current.fact_id,lotSupport.fact_id]])).rows;
     if(anchors.length!==2||!lotCurrent()){await tx.query('ROLLBACK');lotPin=null;return null;}
-    const lot={seed_lot_ref:seasonal.current.fact_id,seed_lot_sha256:digest(anchors.find(x=>x.fact_id===seasonal.current.fact_id).record_json),seed_quality_ref:r.lot.fact_id,seed_quality_sha256:digest(anchors.find(x=>x.fact_id===r.lot.fact_id).record_json),lot_code:l.lot_code,valid_until_ms:joint?Math.min(until,coupled?Date.parse(coupled.condition.valid_until):until):Math.min(until,w.forecast.start_at_ms)};
+    const lot={seed_lot_ref:seasonal.current.fact_id,seed_lot_sha256:digest(anchors.find(x=>x.fact_id===seasonal.current.fact_id).record_json),seed_quality_ref:lotSupport.fact_id,seed_quality_sha256:digest(anchors.find(x=>x.fact_id===lotSupport.fact_id).record_json),lot_code:l.lot_code,valid_until_ms:joint?Math.min(until,coupled?Date.parse(coupled.condition.valid_until):until):Math.min(until,w.forecast.start_at_ms)};
     authority.assertCurrent(sg,scope.field_id,'READ_PRODUCTION_INPUTS');await tx.query('COMMIT');if(!lotCurrent())return null;lotPin={entry:r,lot,lotCurrent};return structuredClone(lot);
    }catch{await tx.query('ROLLBACK').catch(()=>{});lotPin=null;return null;}finally{tx.release();}
   }

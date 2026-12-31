@@ -177,7 +177,25 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  let queue=Promise.resolve();
  const query=async(sql,args)=>{const r=await (infrastructure?.pool??db).query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
  const pool=infrastructure?.pool??{query,connect:async()=>{const before=queue;let release;queue=new Promise(ok=>release=ok);await before;return {query,release};}};
- const subject=randomUUID(),owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
+ // One isolated database belongs to one admitted workspace. This pin never
+ // substitutes for live admission, login, operating consent or device grants.
+ let subject=randomUUID();
+ if(sowing){
+  const id='isolated-sowing-workspace-v1',type='isolated_sowing_workspace_v1';
+  const readPin=async()=> (await infrastructure.readerPool.query('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[id])).rows[0];
+  let pin=await readPin();
+  if(!pin){
+   must(readAdmission()&&!(await infrastructure.readerPool.query('SELECT 1 FROM public.device_index_v1 LIMIT 1')).rows.length,'ISOLATED_UNPINNED_WORKSPACE');
+   await infrastructure.writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT DO NOTHING',
+    [id,id,JSON.stringify({type,payload:{subject,admission:initial.sha256}})]);
+   pin=await readPin();
+  }
+  const saved=pin?.record_json?.payload;
+  must(readAdmission()&&pin?.source===id&&pin.record_json.type===type&&saved?.admission===initial.sha256&&
+   typeof saved.subject==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.subject),'ISOLATED_WORKSPACE_MISMATCH');
+  subject=saved.subject;
+ }
+ const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:a.farm_name,revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:a.approval_ref,expires_at:a.expires_at,
   field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(work?['READ_FIELD_RESOURCES']:[]),...(observation?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),source={field_id:profile.field_id,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',
