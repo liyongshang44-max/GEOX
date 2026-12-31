@@ -12,8 +12,8 @@ import {TEST_ONLY_MB_SEED_LABEL_PNG} from '../../../scripts/product/e2e01/manage
 import {TEST_ONLY_MB_DATED_SEED_LABEL_PNG} from '../../../scripts/product/e2e01/manager-local-manitoba-sowing-dated-label.fixture.mjs';
 const datedLabel=process.env.GEOX_TEST_A_LABEL_EDITION==='DATED',seedOriginal=datedLabel?TEST_ONLY_MB_DATED_SEED_LABEL_PNG:TEST_ONLY_MB_SEED_LABEL_PNG;
 const mode=process.env.GEOX_TEST_A_REGIONAL_MODE,fullMode=mode==='FULL_SETTLED_SEASON',jointMode=mode==='JOINT_SOWING_SIDE_BAND_P'||fullMode,bandMode=mode==='SPRING_BAND_N'||jointMode,modeled=mode==='SOWING_HOLD'||bandMode,withNutrients=mode==='NUTRIENT_REFERENCE'||modeled,pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,originals=process.env.GEOX_MB_SOWING_ORIGINAL_DIR,output=process.env.GEOX_TEST_A_REGIONAL_EVIDENCE;
-const adjacent=process.env.GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY==='1';
-assert(process.env.GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY===undefined||adjacent&&fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','A_IRRIGATION_ADJACENT_REQUIRES_EXPLICIT_FULL_TEST_ONLY');
+const coreBackgroundOnly=process.env.GEOX_TEST_A_CORE_NORMAL_BACKGROUND_ONLY==='1';
+assert(!coreBackgroundOnly||jointMode&&!fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','CORE_BACKGROUND_ONLY_REQUIRES_EXACT_ISOLATED_JOINT_MODE');
 const operatingContractMode=process.env.GEOX_TEST_A_OPERATING_CONTRACT_MODE,operatingMode=operatingContractMode==='INDEPENDENT_MODEL_BUYER_TEST_ONLY';
 assert(operatingContractMode===undefined||operatingMode&&fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','A_BUYER_OPT_IN_REQUIRES_EXPLICIT_FULL_TEST_ONLY_SCENARIO');
 const iso=x=>new Date(x).toISOString(),delay=ms=>new Promise(ok=>setTimeout(ok,ms)),hash=b=>createHash('sha256').update(b).digest('hex');
@@ -212,26 +212,66 @@ if(process.argv.includes('--A-registered-provider-host')){
  // advanced by manager action, receipt or planner output.
  partial.start_accepted_at_ms=Date.now();partial.independent_first_sample_available_at_ms=source.world.temperature_observations[0].available_at_ms;assert(Date.now()<source.world.temperature_observations[0].available_at_ms,'TEST_SETUP_MISSED_INDEPENDENT_FIRST_SAMPLE');
  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();const mutations=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length,before=mutations();ledger.beginBackground({browser_closed:true,session_logged_out:true});phase='AUTONOMOUS_BACKGROUND';
+ if(coreBackgroundOnly){
+  // Reuse the existing source and device installation; from this point the
+  // ordinary manager has logged out and the browser is closed. This observer
+  // only reads the existing isolated independent role. It never selects a
+  // measure, advances a clock, supplies a fact, or invokes a product endpoint.
+  phase='CORE_NORMAL_BACKGROUND_ONLY';
+  const conn=JSON.parse(privateBytes(connection,4096));assert.equal(conn.database,'geox_pv02_i1_test');assert.equal(conn.host,'127.0.0.1');assert.equal(conn.port,55480);
+  const observer=new Pool({host:conn.host,port:conn.port,database:conn.database,user:'geox_i1_isolated_reader_v1',password:conn.secrets.geox_i1_isolated_reader_v1,max:1});
+  const workSource='fop/autonomous/product-model/test-only/v1',consentSource='fop/autonomous/product-consent/test-only/v1',nSource='test-only/independent-modeled-spring-band-n-effect/v1',seedSource='test-only/independent-modeled-sowing-effect/v1',pSource='test-only/independent-modeled-joint-side-band-p-effect/v1';
+  const scopeKeys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'];
+  const payload=z=>z.record_json.payload,event=z=>payload(z).body?.event,kind=z=>payload(z).kind;
+  let last='',result=null;
+  try{
+   const db=await observer.connect();try{
+    const role=(await db.query('SELECT current_database() db,session_user principal')).rows[0];assert.deepEqual(role,{db:'geox_pv02_i1_test',principal:'geox_i1_isolated_reader_v1'});
+    while(Date.now()<now+1440000){
+     assert.equal(child.exitCode,null);
+     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+     let rows;try{
+      rows=(await db.query(`SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE
+       (source=ANY($1::text[]) AND record_json#>>'{payload,program_fact_id}'=$2) OR
+       (source=ANY($3::text[]) AND record_json#>>'{payload,scope,program_fact_id}'=$2)
+       ORDER BY occurred_at,fact_id`,[[workSource,consentSource],p.fact_id,[nSource,seedSource,pSource]])).rows;
+      await db.query('COMMIT');
+     }catch(e){await db.query('ROLLBACK');throw e;}
+     const consents=rows.filter(z=>z.source===consentSource&&payload(z).event==='CONSENT'),claims=rows.filter(z=>z.source===workSource&&kind(z)==='WORK_CLAIM'),receipts=rows.filter(z=>z.source===workSource&&kind(z)==='WORK_RECEIPT'),effects=rows.filter(z=>[nSource,seedSource,pSource].includes(z.source)),cps=rows.filter(z=>z.source===workSource&&kind(z)==='CHECKPOINT'),cp=event(cps.at(-1)??{record_json:{payload:{}}})?.checkpoint;
+     const snapshot={CHECKPOINT:cps.length,WORK_CLAIM:claims.length,WORK_RECEIPT:receipts.length,independent_effect_count:effects.length,settled_candidate_ids:cp?.plan_review?.settled_candidate_ids??[],state:cp?.state??null,reason:cp?.reason??null,plan_lines:cp?.plan_review?.lines.map(l=>({candidate_id:l.candidate_id,status:l.status,reason:l.reason,quantity:l.required_quantity,available:l.resource_available_quantity}))??[]};
+     const key=JSON.stringify(snapshot);
+     if(last!==key){last=key;partial.core_background=snapshot;console.log('CORE_NORMAL_BACKGROUND_OBSERVED',key);if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase,actual_business_complete:false},null,2),{mode:0o600});}
+     assert(consents.length<=1&&claims.length<=2&&receipts.length<=2&&effects.length<=3,'CORE_BACKGROUND_DUPLICATE_OR_UNSCOPED_ACTIVITY');
+     if(receipts.length===2&&effects.length===3&&['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE'].every(id=>snapshot.settled_candidate_ids.includes(id))){
+      assert.equal(consents.length,1);assert.equal(claims.length,2);
+      const c=payload(consents[0]).body.consent;assert.equal(c.scope.program_fact_id,p.fact_id);for(const k of scopeKeys.slice(0,6))assert.equal(c.scope[k],p.payload[k]);assert.equal(c.test_only,true);assert.equal(c.physical_execution,false);
+      for(const z of [...claims,...receipts,...cps]){for(const k of scopeKeys)assert.equal(payload(z)[k],c.scope[k]);assert.equal(payload(z).approval_ref,c.approval_ref);}
+      const r=receipts.map(z=>event(z).receipt),n=r.find(v=>v.prepared.candidate_id==='N_BASE_REFERENCE'),s=r.find(v=>v.prepared.candidate_id==='SOWING_REFERENCE');assert(n&&s&&s.joint_side_band_p);
+      assert.equal(n.simulated_observed_quantity,68.225722);assert.equal(s.simulated_observed_quantity,68641);assert.equal(s.joint_side_band_p.quantity,39.22979);
+      assert(r.every(x=>x.physical_execution===false&&x.actual_consumption===false&&x.actual_cost===null&&claims.filter(z=>event(z).prepared.receipt_id===x.receipt_id&&digest(event(z).prepared)===digest(x.prepared)).length===1));
+      assert(s.model_sowing_run.started_at_ms>n.simulated_observed_at_ms);
+      const expected=new Map([[nSource,n],[seedSource,s],[pSource,s]]);
+      const independent_effects=effects.map(z=>{const e=payload(z),v=expected.get(z.source);assert(v&&e.receipt_id===v.receipt_id&&e.receipt_sha256===digest(v)&&e.physical_execution===false&&e.action_authority===false);assert(scopeKeys.every(k=>e.scope[k]===c.scope[k]));return {source:z.source,fact_id:z.fact_id,receipt_id:e.receipt_id,content_sha256:e.content_sha256,stock_before:e.stock_before??null,stock_after:e.stock_after??null};});
+      assert.equal(new Set(independent_effects.map(e=>e.source)).size,3);
+      const ne=payload(effects.find(z=>z.source===nSource));assert(Math.abs(ne.stock_before-ne.stock_after-n.simulated_observed_quantity)<1e-6);
+      const nEffect=effects.find(z=>z.source===nSource),sClaim=claims.find(z=>event(z).prepared.receipt_id===s.receipt_id);assert(new Date(sClaim.occurred_at).getTime()>new Date(nEffect.occurred_at).getTime());
+      assert(new Date(cps.at(-1).occurred_at).getTime()>Math.max(...effects.map(z=>new Date(z.occurred_at).getTime())));
+      result={status:'PASS_NORMAL_A_TWO_AUTONOMOUS_WORKS_BACKGROUND_ONLY_TEST_ONLY',one_farm:true,one_field:true,one_season:true,one_plan:true,one_consent:true,browser_closed:true,session_logged_out:true,original_counts:snapshot,independent_effects,settled_candidate_ids:snapshot.settled_candidate_ids,work_results:r.map(x=>({candidate_id:x.prepared.candidate_id,receipt_id:x.receipt_id,quantity:x.simulated_observed_quantity,quantity_unit:x.quantity_unit,actual_consumption:false,...(x.joint_side_band_p?{joint_side_band_p_quantity:x.joint_side_band_p.quantity}:{})})),actual_business_complete:false,production_hold:true,physical_execution:false};
+      break;
+     }
+     await delay(5000);
+    }
+   }finally{db.release();}
+  }finally{await observer.end();}
+  assert(result,'CORE_NORMAL_TWO_AUTONOMOUS_WORKS_AND_SETTLEMENT_NOT_CONFIRMED');ledger.endBackground();assert.equal(mutations(),before);
+  const evidence={...partial,...result,background_isolated_server_api_mutations:mutations()-before,ledger:ledger.summarize({actual_business_complete:false})};
+  if(output)await writeFile(output,JSON.stringify(evidence,null,2),{mode:0o600});console.log(JSON.stringify({...evidence,ledger:evidence.ledger.summary}));complete=true;return;
+ }
  if(fullMode){
   phase='ONE_PLAN_AUTONOMOUS_FULL_MODEL';const observe=await import('./fixtures/manager_registered_a_full_model_observer_v1.mjs');
   const originalBand=privateJson(join(dir,'band-source.json'));const originalCoupled=privateJson(join(dir,'coupled-source.json'));
   const originalOperating=operatingMode?(()=>{const x=JSON.parse(privateBytes(join(dir,'full-model-owner-template.json'),2*1024*1024)).harvest_model;return {approval_ref:x.operating_approval_ref,contract:x.world_model.operating_contract};})():null;
-  let irrigationAdjacent=null;
-  if(adjacent){
-   // Original independently approved immutable schedule, not work timing.
-   const template=JSON.parse(privateBytes(join(dir,'full-model-owner-template.json'),2*1024*1024)),environment=JSON.parse(privateBytes(join(dir,'a-environment-independent-owner-source.json'),2*1024*1024));
-   const targetHour=observe.originalAdjacentIrrigationHourV1({template,environment,owner,program:p});assert(targetHour!==null,'A_ORIGINAL_ADJACENT_HOUR_NOT_ESTABLISHED');
-   irrigationAdjacent={targetHour,sourceApprovalRef:environment.source_refs.rootzone,zoneId:environment.zone_id,async stop(){
-    const after=await open();try{const ap=after.p,readback=()=>ap.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),uri);const initialRead=await readback();assert.equal(initialRead.status,200);assert.equal(initialRead.item.program_fact_id,p.fact_id);
-     if(initialRead.item.state!=='STOPPED'){
-      const n=()=>ap.getByRole('navigation',{name:'田块工作区导航'});if(!(await n().count()))await ap.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();await n().getByRole('button',{name:'生产季计划',exact:true}).click();
-      const stop=ap.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST'&&r.request().postDataJSON()?.action==='STOP');await ap.getByRole('region',{name:'自主试运行授权与状态',exact:true}).getByRole('button',{name:'撤回自主运行授权',exact:true}).click();assert.equal((await stop).status(),200);input('STOP_AUTHORIZATION');
-      const deadline=Date.now()+15000;while(Date.now()<deadline){const r=await readback();if(r.status===200&&r.item?.state==='STOPPED'){assert.equal(r.item.program_fact_id,p.fact_id);return {state:r.item.state,stop_requested:true};}await delay(500);}throw Error('A_ADJACENT_STOP_NOT_ESTABLISHED');
-     }return {state:'STOPPED',stop_requested:false};
-    }finally{await after.c.close();}
-   }};
-  }
-  await observe.observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,originalCoupled,originalOperating,irrigationAdjacent,log:()=>redact(log),mutations,before,open,uri,readSession:async(p,path)=>p.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),path),expect,delay});
+  await observe.observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,originalCoupled,originalOperating,log:()=>redact(log),mutations,before,open,uri,readSession:async(p,path)=>p.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),path),expect,delay});
   complete=true;return;
  }
  const markers=()=>log.split('\n').filter(l=>l.startsWith('REGIONAL_SOWING_INDEPENDENT_REFERENCE_RETAINED ')).map(l=>JSON.parse(l.slice('REGIONAL_SOWING_INDEPENDENT_REFERENCE_RETAINED '.length))).filter(x=>x.program_fact_id===p.fact_id);

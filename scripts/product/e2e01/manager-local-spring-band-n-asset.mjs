@@ -36,7 +36,12 @@ export function prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installat
  const live=()=>{try{if(closed||current()!==true||Date.now()>=c.valid_until_ms)return false;const a=readAdmission();return validManagerLocalGenericSowingDeviceAdmissionV1(a)&&eq(a,initial)&&Date.now()<c.valid_until_ms;}catch{return false;}};
  const authorized=async()=>live()&&await serviceCurrent()===true&&live();
  const diag=(phase,reason,work)=>{try{const payload={phase,reason,remaining_ms:ms(work?.valid_until_ms)?work.valid_until_ms-Date.now():null};if(typeof onDiagnostic==='function')onDiagnostic(payload);else console.log('LOCAL_GENERIC_SPRING_BAND_N_HOLD',JSON.stringify(payload));}catch{}return null;};
- const lock=fn=>{const n=serial.then(fn);serial=n.catch(()=>{});return n.catch(()=>null);};
+ // Background notifications must not queue behind execution or compete
+ // with preflight. Independent work reads and journal checks stay live.
+ let queued=0,preflights=0;
+ const resourceRefreshDeferred=()=>closed||queued>0||preflights>0;
+ const lock=fn=>{queued++;const n=serial.then(fn).finally(()=>{queued--;});serial=n.catch(()=>{});return n.catch(()=>null);};
+ const guardedPreflight=async w=>{preflights++;try{return await preflight(w);}finally{preflights--;}};
  const raw=(m,t=null)=>readManagerLocalSimulatedRawV1(pool,field,device,m,false,t);
  const resource_ref='TEST_ONLY-stock-'+sha(x.resource_approval_ref+'|N_STOCK').slice(0,24);
  const readBinding=async()=>{const b=await installation.readDeviceBinding(device);return b?.device_id===device&&b.template_code==='simulated_fertilizer_applicator'&&b.role==='N_STOCK'&&hex(b.native_binding_sha256)&&ms(b.field_bound_ts_ms)&&await authorized()?b:null;};
@@ -167,5 +172,5 @@ export function prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installat
   return existing?eq(existing,payload)&&rows[0].fact_id==='model-spring-band-n-effect-'+content_sha256&&rows[0].record_json.type==='modeled_spring_band_n_effect_v1'&&at(rows[0].occurred_at)===retained_at_ms?application_event_ref:null:await retain('model-spring-band-n-effect-'+content_sha256,effectSource,'modeled_spring_band_n_effect_v1',payload,retained_at_ms)?application_event_ref:null;
  }
  const binding={scope,program_fact_id,candidate_id,kind,resource_ref,device_id:device,source,max_age_ms:x.max_age_ms,capability_metric:'ready',price_metric:'unit_price',currency:x.currency,receipt_token_metric:'receipt_token',receipt_quantity_metric:'receipt_quantity'};
- return Object.freeze({planning,readCurrentBandSourceEvidence,refreshResourceState:()=>lock(refresh),readMinimumDeviceRunMs:q=>minimumModeledBandRunMsV1(x,q),fieldWork:{preflightPreparedModeledMeasure:preflight,ports:{db:pool,bindings:[binding],readResources:resources,readCurrentModeledSpringBandNQualification,readCurrentModeledSpringBandNRun:readRun},assertModeledSpringBandNQualificationCurrent,assertSourceCurrent:async ref=>await authorized()&&await fieldSource.assertSourceCurrent(ref)===true&&await authorized(),emitModeledDeviceReceipt:w=>lock(()=>emit(w)),applyModeledReceipt:r=>lock(()=>effect(r,true)),confirmModeledReceiptEffect:async r=>!!await effect(r,false),readModeledSpringBandNEffectCurrent:async r=>!!await effect(r,false)},close:async()=>{closed=true;issued=null;await serial;}});
+ return Object.freeze({planning,readCurrentBandSourceEvidence,resourceRefreshDeferred,refreshResourceState:()=>resourceRefreshDeferred()?Promise.resolve(null):lock(refresh),readMinimumDeviceRunMs:q=>minimumModeledBandRunMsV1(x,q),fieldWork:{preflightPreparedModeledMeasure:guardedPreflight,ports:{db:pool,bindings:[binding],readResources:resources,readCurrentModeledSpringBandNQualification,readCurrentModeledSpringBandNRun:readRun},assertModeledSpringBandNQualificationCurrent,assertSourceCurrent:async ref=>await authorized()&&await fieldSource.assertSourceCurrent(ref)===true&&await authorized(),emitModeledDeviceReceipt:w=>lock(()=>emit(w)),applyModeledReceipt:r=>lock(()=>effect(r,true)),confirmModeledReceiptEffect:async r=>!!await effect(r,false),readModeledSpringBandNEffectCurrent:async r=>!!await effect(r,false)},close:async()=>{closed=true;issued=null;await serial;}});
 }

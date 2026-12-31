@@ -141,3 +141,17 @@ test('logical modeled season dates do not replace actual forecast, expiry or res
  for(const altered of [undefined,{...model,modeled_day:'2026-05-10'},{...model,model_calendar_sha256:'bad'},{...model,action_authority:true},{...model,season_start_date:'2027-04-01'}])assert.equal(check({...scenario,preview:{...p,sowing_window_reference:{...p.sowing_window_reference,candidate_windows:[{...row,model_calendar_reference:altered}]}}}).status,'AWAIT_SCIENCE_WINDOW');
  assert.equal(check({...scenario,now_ms:w.end_ms}).status,'AWAIT_RESOURCE');
 });
+
+test('verified prior generic preseason fulfillment is retained in the same plan even without a top-dress qualification',()=>{
+ const resources={...res,rows:res.rows.map(r=>r.candidate_id==='N_BASE_REFERENCE'||r.candidate_id==='P_BASE_REFERENCE'?{...r,resource_ref:'shared-stock',available_quantity:1100}:r)};
+ const old=projectManagerAutonomousSeasonPlanV1({...input,resources});
+ assert.equal(old.lines.filter(l=>l.status==='HOLD_SHARED_RESOURCE_CONFLICT').length,2);
+ // The input list comes only from the controller's same-consent verified
+ // receipt/effect reader. It is historical completion, not a work grant.
+ const next=projectManagerAutonomousSeasonPlanV1({...input,resources,settled_candidate_ids:['N_BASE_REFERENCE','N_BASE_REFERENCE','IRRIGATION_REVIEW','UNKNOWN']},old);
+ assert.deepEqual(next.settled_candidate_ids,['N_BASE_REFERENCE']);
+ assert.equal(next.revision,old.revision+1);
+ assert.equal(next.lines.find(l=>l.candidate_id==='P_BASE_REFERENCE')?.status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(next.lines.find(l=>l.candidate_id==='IRRIGATION_REVIEW')?.required_quantity,null);
+ assert.equal(next.action_authority,false);
+});

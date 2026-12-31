@@ -1,6 +1,6 @@
-import {validModeledSeasonOperatingReferenceV1} from '../domain/program/manager_modeled_operating_reference_v1.js';
+
 import {validVerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
-import {createProductHostEpochV1,createProductHostEpochMaintenanceV1,createProductFieldWriteTurnV1,type ProductFieldWriteTurnV1} from './manager_autonomous_product_host_epoch_v1.js';
+import {validProductTrialModelCompletionReferenceV1,createProductHostEpochV1,createProductHostEpochMaintenanceV1,createProductFieldWriteTurnV1,type ProductFieldWriteTurnV1} from './manager_autonomous_product_host_epoch_v1.js';
 import {createManagerAutonomousNativeReaderV1} from './manager_autonomous_native_reader_v1.js';
 // Normal product lifecycle for the explicitly admitted isolated model only.
 // The browser may consent/revoke a finite trial, never supply a credential,
@@ -89,7 +89,7 @@ export type ManagerAutonomousProductTrialCompositionV1={
  prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean)=>Promise<Prepared>;
  // Optional trusted boot recovery: enumerate only owner-configured exact
  // isolated scenarios; rehydrate device state from retained evidence.
- recovery?:{list:()=>Array<{scope:Scope;actor_id:string}>;prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean,retained:RecoveryState)=>Promise<Prepared>};
+ recovery?:{list:()=>Array<{scope:Scope;actor_id:string}>|Promise<Array<{scope:Scope;actor_id:string}>>;prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean,retained:RecoveryState)=>Promise<Prepared>};
 };
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'] as const;
 const validId=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
@@ -189,9 +189,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
   " ORDER BY occurred_at DESC,(record_json#>>'{payload,event}'='TERMINAL') DESC,fact_id DESC LIMIT 1",values)).rows;
   if(!rows.length)return null;const row=rows[0],p=row.record_json?.payload,b=p?.body as Stored|undefined;
   if(row.source!==source||!b||!['CONSENT','TERMINAL'].includes(b.event)||!same(b.consent.scope,scope)||p.body_sha256!==digest(b)||p.approval_ref!==b.consent.approval_ref||row.fact_id!==factId(b)||!validId(b.consent.approval_ref)||b.consent.test_only!==true||b.consent.production_hold!==true||b.consent.physical_execution!==false)fail(409,'PRODUCT_TRIAL_JOURNAL_INVALID');
-  if(b!.model_completion_reference!==undefined){
-   const v=b!.model_completion_reference;if(b!.event!=='TERMINAL'||b!.reason!=='MODEL_SEASON_COMPLETION_REFERENCE'||!b!.consent.generic_harvest_approval_ref||v.status!=='MODEL_SEASON_COMPLETION_REFERENCE'||!/^([a-f0-9]{64})$/.test(v.modeled_completion_evidence_sha256??'')||v.actual_harvest_kg!==null||v.actual_cost!==null||v.actual_revenue!==null||v.current_season_close_authority!==false||v.next_check_at_ms!==null||v.test_only!==true||v.physical_execution!==false||v.action_authority!==false||v.modeled_operating_reference!==undefined&&!validModeledSeasonOperatingReferenceV1(v.modeled_operating_reference,scope,v.modeled_completion_evidence_sha256,v.modeled_stored_dry_grain_kg))fail(409,'PRODUCT_MODEL_SEASON_TERMINAL_INTEGRITY');
-  }
+  if(!validProductTrialModelCompletionReferenceV1(b,scope))fail(409,'PRODUCT_MODEL_SEASON_TERMINAL_INTEGRITY');
   return b!;
  };
  // Stop/terminal writes use the same field lock as model claims, so a
@@ -293,18 +291,30 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
     return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
    };
-   const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel?{planning:{...originalReader.planning!,readEngineeringQualifications:scopedEngineering,...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
+   const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel||c.generic_sowing_approval_ref?{planning:{...originalReader.planning!,...(qualificationLimits.length||harvestModel?{readEngineeringQualifications:scopedEngineering}:{}),...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
       if(!same({...scope,program_fact_id:program},c.scope)||!await readPreparedHarvestReferenceScopeCurrentV1(()=>!c.generic_capability_set_approval_ref||harvestModel.current.grantCurrent()===true,()=>readUnderConsent(l))||!harvestModel.current.grantCurrent()||!harvestModel.observationCurrent())return null;
       const proof=await harvestModel.readCurrentHarvestCompletionState!(scope,program),prior=await journal.readHarvestModelState({scope:c.scope,actor_id:c.actor_id});
       if(!validModeledHarvestExhaustionV1(proof,scope,program,clock())||proof.consent_ref!==c.approval_ref||proof.model_work_approval_ref!==c.generic_harvest_approval_ref||proof.world_ref!==c.generic_harvest_world_ref||proof.valid_until_ms>c.valid_until_ms||
        !prior||prior.pending||!prior.after_state||prior.operation_count!==prior.completed_observations||prior.after_state.recoverable_standing_wet_kg!==0||prior.after_state.content_sha256!==proof.last_harvest_state_sha256||prior.after_state.revision!==proof.state_revision||!await readUnderConsent(l)||!harvestModel.current.grantCurrent()||!harvestModel.observationCurrent())return null;
       return proof;
-     }}:{}),...(c.n_top_work_approval_ref?{readSettledCandidateIds:async()=>{
+     }}:{}),...(c.n_top_work_approval_ref||c.generic_sowing_approval_ref?{readSettledCandidateIds:async()=>{
+      // Completion is independent of a later top-dress qualification. Only
+      // the current consent's original journal and independent device
+      // effect may supply already-settled references to the same Plan.
+      if(!await readUnderConsent(l)||!prepared.fieldWork?.confirmModeledReceiptEffect)return [];
       const state=await journal.readWorkReceiptState({scope:c.scope,actor_id:c.actor_id});
-      if(!state||!prepared.fieldWork?.confirmModeledReceiptEffect)return [];
+      if(!state||state.work_pending)return [];
       const settled:string[]=[];
-      for(const r of state.work_receipts)if(['N_BASE_REFERENCE','SOWING_REFERENCE'].includes(r.prepared.candidate_id)&&await prepared.fieldWork.confirmModeledReceiptEffect(r))settled.push(r.prepared.candidate_id);
-      return settled;
+      for(const r of state.work_receipts){
+       const id=r.prepared.candidate_id;
+       if(!['N_BASE_REFERENCE','SOWING_REFERENCE'].includes(id)||state.work_receipts.filter(v=>v.prepared.candidate_id===id).length!==1||!await prepared.fieldWork.confirmModeledReceiptEffect(r))continue;
+       if(r.prepared.joint_side_band_p){
+        if(id!=='SOWING_REFERENCE'||!c.generic_joint_side_band_p_approval_ref||!await prepared.fieldWork.readModeledJointPEffectCurrent?.(r)||!await journal.readCurrentJointPModeledEffectState({scope:c.scope,actor_id:c.actor_id}))continue;
+        settled.push('P_BASE_REFERENCE');
+       }
+       settled.push(id);
+      }
+      return await readUnderConsent(l)?settled:[];
      }}:{})}}:{}),...(c.reference_only?{environmentReference:c.continuous_reference?'RETAINED_AND_SCIENCE_TEST_ONLY' as const:'RETAINED_ONLY_TEST_ONLY' as const}:{}),getCredential:async()=>await readUnderConsent(l)?originalReader.getCredential():null,
     ...(nutrition||currentSeason?{sources:{...originalReader.sources,basis:{...originalBasis,async readProductionScienceInputs(a,p,e,tr,mode,pins){
      const selected=currentNTop;
@@ -1017,15 +1027,27 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  }
  async function recoverConfigured(){
   if(closing||!config.recovery)return;
-  const entries=config.recovery.list();if(!Array.isArray(entries)||entries.length>16)throw Error('TRIAL_RECOVERY_SCOPE_LIMIT');
+  const entries=await config.recovery.list();if(!Array.isArray(entries)||entries.length>16)throw Error('TRIAL_RECOVERY_SCOPE_LIMIT');
   for(const entry of entries){const {scope:s,actor_id:actor}=entry;if(!same(s,s)||!validId(actor))continue;const k=key(s);if(locks.has(k)||live.has(k))continue;locks.add(k);
    try{const saved=await connected(c=>latest(c,s));if(saved?.event!=='CONSENT'||saved.consent.actor_id!==actor||!scenario(s,actor))continue;
     const consent=saved.consent,l:Live={consent,current:true,state:'STARTING',reason:null};if(!current(l))continue;
     const retained=await journalFor(consent,()=>false).readPort.read({scope:s,actor_id:actor});
     // Unknown in-flight records are deliberately NOT auto-replayed. A known
     // retained checkpoint and no pending claim are required before takeover.
-    if(!retained||retained.checkpoint.state==='STOPPED'||retained.model_pending||retained.work_pending)continue;
-    const fieldWriteTurn=(consent.generic_harvest_approval_ref||consent.generic_capability_set_approval_ref)?createProductFieldWriteTurnV1():undefined;const epoch=epochFor(consent,fieldWriteTurn);if(!await epoch.claim())continue;l.fieldWriteTurn=fieldWriteTurn;l.epoch=epoch;l.recovered=retained;live.set(k,l);maintainEpoch(l);await launch(l);
+    const recoveryAllowed=(r:RecoveryState|null):r is RecoveryState=>!!r&&r.checkpoint.state!=='STOPPED'&&!r.model_pending&&!r.work_pending&&
+     // Sowing and harvest worlds require original device/source state.
+     // Only zero-activity recovery is admitted here until the complete
+     // persisted state of either world is independently re-established.
+     (!(consent.generic_harvest_approval_ref||consent.generic_sowing_approval_ref)||!r.receipt&&!r.work_receipts?.length&&!r.harvest_observations?.length&&!r.season_completion_review?.completed_modeled_batches&&!r.season_completion_review?.prior_plan_or_consent_activity_unreconciled);
+    if(!recoveryAllowed(retained))continue;
+    const fieldWriteTurn=(consent.generic_harvest_approval_ref||consent.generic_capability_set_approval_ref)?createProductFieldWriteTurnV1():undefined;const epoch=epochFor(consent,fieldWriteTurn);if(!await epoch.claim())continue;
+    // A previous host can commit a claim between the initial read and
+    // lease expiry. Never launch with that stale pre-takeover snapshot.
+    const currentRetained=await journalFor(consent,()=>false).readPort.read({scope:s,actor_id:actor});
+    if(!current(l)||!recoveryAllowed(currentRetained))continue;
+    const currentEntries=await config.recovery.list();
+    if(!current(l)||!Array.isArray(currentEntries)||currentEntries.length>16||!currentEntries.some(e=>same(e.scope,s)&&e.actor_id===actor))continue;
+    l.fieldWriteTurn=fieldWriteTurn;l.epoch=epoch;l.recovered=currentRetained;live.set(k,l);maintainEpoch(l);await launch(l);
    }finally{locks.delete(k);}
   }
  }

@@ -29,16 +29,25 @@ export type ModeledSeasonOperatingVoucherPortsV1={
  assertCurrent:(tx:Pick<PoolClient,'query'>,fact_id:string,voucher:ModeledSeasonOperatingVoucherV1)=>Promise<boolean>;
 };
 type Year={year:string;totals:{currency:string;modeled_cost_minor:number|null;modeled_sales_minor:number|null;modeled_difference_minor:number|null}[]};
-export type ModeledSeasonOperatingReferenceV1={
- status:'MODEL_OPERATING_REFERENCE';scope:Scope;completion_sha256:string;voucher_fact_id:string;voucher_sha256:string;
- modeled_stored_dry_kg:number;modeled_sold_dry_kg:number;modeled_remaining_unsold_kg:0;years:Year[];
+type OperatingReferenceBaseV1={
+ scope:Scope;completion_sha256:string;voucher_fact_id:string;voucher_sha256:string;
+ modeled_stored_dry_kg:number;years:Year[];
  actual_cost:null;actual_revenue:null;current_season_close_authority:false;test_only:true;physical_execution:false;action_authority:false;
  semantics:'MODELED_RECORDED_LINES_ONLY_NOT_ACTUAL_NOT_NET_PROFIT';
 };
+export type ModeledSeasonOperatingReferenceV1=OperatingReferenceBaseV1&(
+ {status:'MODEL_OPERATING_REFERENCE';modeled_sold_dry_kg:number;modeled_remaining_unsold_kg:0}|
+ {status:'MODEL_OPERATING_PENDING_REFERENCE';modeled_sold_dry_kg:number|null;modeled_remaining_unsold_kg:null;modeled_unsettled_dry_kg:number;pending_reasons:('INDEPENDENT_SALE_COVERAGE_INCOMPLETE'|'INDEPENDENT_COST_VOUCHER_NOT_ESTABLISHED')[]}
+);
 export function validModeledSeasonOperatingReferenceV1(x:unknown,scope:Scope,completion:string|null,stored:number|null):x is ModeledSeasonOperatingReferenceV1{
  if(!x||typeof x!=='object'||Array.isArray(x))return false;
  const r=x as ModeledSeasonOperatingReferenceV1;
- return r.status==='MODEL_OPERATING_REFERENCE'&&!!r.scope&&keys.every(k=>r.scope[k]===scope[k])&&hash(completion)&&r.completion_sha256===completion&&id(r.voucher_fact_id)&&hash(r.voucher_sha256)&&uint(stored)&&stored>0&&r.modeled_stored_dry_kg===stored&&r.modeled_sold_dry_kg===stored&&r.modeled_remaining_unsold_kg===0&&
+ const cost=Array.isArray(r.years)&&r.years.some(y=>Array.isArray(y?.totals)&&y.totals.some(t=>t&&uint(t.modeled_cost_minor)));
+ const sales=Array.isArray(r.years)&&r.years.some(y=>Array.isArray(y?.totals)&&y.totals.some(t=>t&&uint(t.modeled_sales_minor)));
+ const sold=sales&&uint(r.modeled_sold_dry_kg)&&r.modeled_sold_dry_kg>0?r.modeled_sold_dry_kg:!sales&&r.modeled_sold_dry_kg===null?0:null;
+ const pending=['INDEPENDENT_SALE_COVERAGE_INCOMPLETE','INDEPENDENT_COST_VOUCHER_NOT_ESTABLISHED'].filter((_,i)=>i===0?r.modeled_sold_dry_kg!==stored:!cost);
+ const settlement=r.status==='MODEL_OPERATING_REFERENCE'?pending.length===0&&r.modeled_remaining_unsold_kg===0:r.status==='MODEL_OPERATING_PENDING_REFERENCE'&&pending.length>0&&r.modeled_remaining_unsold_kg===null&&uint(r.modeled_unsettled_dry_kg)&&r.modeled_unsettled_dry_kg===Number(stored)-Number(sold)&&Array.isArray(r.pending_reasons)&&digest(r.pending_reasons)===digest(pending);
+ return settlement&&!!r.scope&&keys.every(k=>r.scope[k]===scope[k])&&hash(completion)&&r.completion_sha256===completion&&id(r.voucher_fact_id)&&hash(r.voucher_sha256)&&uint(stored)&&stored>0&&r.modeled_stored_dry_kg===stored&&sold!==null&&sold<=stored&&
   r.actual_cost===null&&r.actual_revenue===null&&r.current_season_close_authority===false&&r.test_only===true&&r.physical_execution===false&&r.action_authority===false&&r.semantics==='MODELED_RECORDED_LINES_ONLY_NOT_ACTUAL_NOT_NET_PROFIT'&&
   Array.isArray(r.years)&&r.years.length>0&&r.years.length<=50&&new Set(r.years.map(y=>y?.year)).size===r.years.length&&r.years.every(y=>y&&/^\d{4}$/.test(y.year)&&Array.isArray(y.totals)&&y.totals.length>0&&new Set(y.totals.map(t=>t?.currency)).size===y.totals.length&&y.totals.every(t=>t&&['CNY','EUR','USD','GBP'].includes(t.currency)&&(t.modeled_cost_minor===null||uint(t.modeled_cost_minor))&&(t.modeled_sales_minor===null||uint(t.modeled_sales_minor))&&t.modeled_difference_minor===(t.modeled_cost_minor===null||t.modeled_sales_minor===null?null:t.modeled_sales_minor-t.modeled_cost_minor)));
 }
@@ -57,19 +66,24 @@ export async function readModeledSeasonOperatingReferenceV1(tx:Pick<PoolClient,'
   const rows=(await tx.query("SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,scope,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,consent_ref}'=$10 AND record_json#>>'{payload,model_completion_sha256}'=$11 LIMIT 2",[source,type,...keys.map(k=>completion.scope[k]),completion.consent_ref,completion.content_sha256])).rows;
   if(rows.length!==1||rows[0].fact_id!==v.fact_id||digest(rows[0].record_json?.payload)!==digest(x)||new Date(rows[0].occurred_at).getTime()!==x.observed_at_ms)return null;
   const records=parsed.data,sales=records.lines.filter(l=>l.kind==='SALE');
-  if(!sales.length||!records.lines.some(l=>l.kind==='COST')||sales.length!==x.sale_allocations.length||new Set(x.sale_allocations.map(lineKey)).size!==sales.length)return null;
+  if(!records.lines.some(l=>l.kind==='COST'||l.kind==='SALE')||sales.length!==x.sale_allocations.length||new Set(x.sale_allocations.map(lineKey)).size!==sales.length)return null;
   const byBatch=new Map<string,number>();
   for(const s of sales){
    const a=x.sale_allocations.find(a=>lineKey(a)===lineKey(s));
    if(!a||!completion.batches.some(b=>b.batch_ref===a.batch_ref)||!uint(a.quantity_kg)||a.quantity_kg<=0||a.quantity_kg!==(s.unit==='t'?s.quantity*1000:s.quantity))return null;
-   const total=(byBatch.get(a.batch_ref)??0)+a.quantity_kg;if(!uint(total))return null;
+   const total=(byBatch.get(a.batch_ref)??0)+a.quantity_kg;if(!uint(total)||total>completion.batches.find(b=>b.batch_ref===a.batch_ref)!.dry_mass_kg)return null;
    byBatch.set(a.batch_ref,total);
   }
-  // Only complete modeled settlement is projected. Partial or excessive sale
-  // stays unknown, rather than declaring zero unsold or guessing revenue.
-  if(!completion.batches.every(b=>byBatch.get(b.batch_ref)===b.dry_mass_kg))return null;
-  const stored=completion.batches.reduce((n,b)=>n+b.dry_mass_kg,0),years=summarizeOperatingYearsV1(records,null).filter(y=>y.totals.length).map(y=>({year:y.year,totals:y.totals.map(t=>({currency:t.currency,modeled_cost_minor:t.recorded_cost_minor,modeled_sales_minor:t.recorded_sales_minor,modeled_difference_minor:t.recorded_difference_minor}))}));
-  const result:ModeledSeasonOperatingReferenceV1={status:'MODEL_OPERATING_REFERENCE',scope:completion.scope,completion_sha256:completion.content_sha256,voucher_fact_id:v.fact_id,voucher_sha256:content_sha256,modeled_stored_dry_kg:stored,modeled_sold_dry_kg:stored,modeled_remaining_unsold_kg:0,years,actual_cost:null,actual_revenue:null,current_season_close_authority:false,test_only:true,physical_execution:false,action_authority:false,semantics:'MODELED_RECORDED_LINES_ONLY_NOT_ACTUAL_NOT_NET_PROFIT'};
+  // Only observed independent sale lines count. The remainder is not
+  // confirmed unsold stock or an actual receivable: it is uncovered by these
+  // exact vouchers. Missing all vouchers still returns null above.
+  const stored=completion.batches.reduce((n,b)=>n+b.dry_mass_kg,0),sold=[...byBatch.values()].reduce((n,q)=>n+q,0),hasCost=records.lines.some(l=>l.kind==='COST');
+  if(!uint(stored)||!uint(sold)||sold>stored)return null;
+  const reasons:('INDEPENDENT_SALE_COVERAGE_INCOMPLETE'|'INDEPENDENT_COST_VOUCHER_NOT_ESTABLISHED')[]=[];
+  if(sold<stored)reasons.push('INDEPENDENT_SALE_COVERAGE_INCOMPLETE');
+  if(!hasCost)reasons.push('INDEPENDENT_COST_VOUCHER_NOT_ESTABLISHED');
+  const years=summarizeOperatingYearsV1(records,null).filter(y=>y.totals.length).map(y=>({year:y.year,totals:y.totals.map(t=>({currency:t.currency,modeled_cost_minor:t.recorded_cost_minor,modeled_sales_minor:t.recorded_sales_minor,modeled_difference_minor:t.recorded_difference_minor}))}));
+  const result:ModeledSeasonOperatingReferenceV1={...(reasons.length?{status:'MODEL_OPERATING_PENDING_REFERENCE' as const,modeled_sold_dry_kg:sales.length?sold:null,modeled_remaining_unsold_kg:null,modeled_unsettled_dry_kg:stored-sold,pending_reasons:reasons}:{status:'MODEL_OPERATING_REFERENCE' as const,modeled_sold_dry_kg:sold,modeled_remaining_unsold_kg:0 as const}),scope:completion.scope,completion_sha256:completion.content_sha256,voucher_fact_id:v.fact_id,voucher_sha256:content_sha256,modeled_stored_dry_kg:stored,years,actual_cost:null,actual_revenue:null,current_season_close_authority:false,test_only:true,physical_execution:false,action_authority:false,semantics:'MODELED_RECORDED_LINES_ONLY_NOT_ACTUAL_NOT_NET_PROFIT'};
   if(!validModeledSeasonOperatingReferenceV1(result,completion.scope,completion.content_sha256,stored)||!await ports.assertCurrent(tx,v.fact_id,x)||!grantCurrent()||clock()>=x.valid_until_ms)return null;
   return result;
  }catch{return null;}

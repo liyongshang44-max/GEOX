@@ -74,6 +74,19 @@ export function retainedWaterEffectConfirmationCycleV1({receipt_id,latest_effect
  if(generic&&previous_cycle?.effect?.receipt_id===receipt_id&&Number.isSafeInteger(logical_hour_ms)&&Date.parse(previous_cycle.logical_time)<logical_hour_ms)return 'HISTORICAL';
  return null;
 }
+export async function readCurrentGenericSettledSourceV1({scope,logical_time,target,currentLogicalHour,sourceApprovalRef,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark}){
+ if(!valid()||!same(scope,target)||logical_time!==currentLogicalHour())return null;
+ // The original direct ADR derivation independently reads this thermal
+ // provider (including the standard climate recheck). Ask it for the
+ // exact snapshot from the current invocation, not an earlier cache, so
+ // a competing same-H consumer cannot start another read before it joins.
+ const proof=await readCurrentSettledStage({scope:target,logical_time,include_source_snapshot:true});if(typeof mark==='function')mark('stage_kc');
+ const snapshot=proof?.snapshot,stage=proof?.stage;
+ if(!snapshot||!same(snapshot.anchor?.scope,target,keys.filter(k=>k!=='zone_id'))||snapshot.anchor?.source_approval_ref!==sourceApprovalRef||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
+ if(typeof mark==='function')mark('thermal_snapshot');
+ if(!stage||stage.status!=='STAGE_KC_READY'||!same(stage.scope,target)||stage.program_fact_id!==target.program_fact_id||stage.logical_time!==logical_time||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid()||logical_time!==currentLogicalHour())return null;
+ return {snapshot,stage};
+}
 export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readStageKc,readDeviceBinding,worldAdmission,calendarSource,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage}){
  const w=structuredClone(worldAdmission),target=Object.freeze({...scope}),base=Object.fromEntries(keys.slice(0,6).map(k=>[k,target[k]]));
  if(!same(target,target)||!id(approval_ref)||!id(w?.approval_ref)||w.approval_ref===approval_ref||!id(w.installation_ref)||!id(w.device_id)||
@@ -119,16 +132,19 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  }
  const sourceAdmission={scope:base,program_fact_id:target.program_fact_id,approval_ref:w.approval_ref,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport};
  async function readCurrentGenericSettledSource(s,h,mark=null){
-  if(!settled||!valid()||!same(s,target)||h!==logical)return null;
-  const snapshot=await settledThermalSource.readCurrentSettledThermalHistory();if(typeof mark==='function')mark('thermal_snapshot');
-  if(!snapshot||snapshot.anchor?.source_approval_ref!==w.generic_settled_source_approval_ref||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
-  const stage=await readCurrentSettledStage({scope:target,logical_time:h,source_snapshot:structuredClone(snapshot)});if(typeof mark==='function')mark('stage_kc');
-  if(!stage||stage.status!=='STAGE_KC_READY'||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid())return null;
-  return {snapshot,stage};
+  if(!settled)return null;
+  return readCurrentGenericSettledSourceV1({scope:s,logical_time:h,target,currentLogicalHour:()=>logical,sourceApprovalRef:w.generic_settled_source_approval_ref,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark});
  }
  const proofCurrent=(proof,stage)=>!settled||!!proof&&!!stage&&settledThermalSource.assertCurrentSettledThermalHistory(proof.source_snapshot)===true&&assertCurrentSettledStage(stage,proof.source_snapshot)===true;
+ // Native publication already independently reads the retained source fact,
+ // current generic settled stage/snapshot, exact original receipts, source
+ // scope, boundary, device support and observation. Its custody input need
+ // only identify the same pre-close commitment. Keep the outward source
+ // reader's full fresh scientific validation, but never derive the identical
+ // stage twice in one native prepare() before comparing its exact bytes.
+ const readRetainedClosedHourCustody=(s,h)=>valid()&&same(s,target)&&h===logical&&retained?structuredClone(retained.custody):null;
  const readClosedHourSource=async(s,h)=>{
-  if(!valid()||!same(s,target)||h!==logical||!retained)return null;
+  if(!readRetainedClosedHourCustody(s,h))return null;
   if(calendarSource){
    const state=await calendarSource.readCalendarState(),proof=retained.body.modeled_season_proof;
    if(!state||!proof||state.history.history_sha256!==proof.history.history_sha256||digest(state.calendar)!==digest(proof.calendar)||digest(state.sowing_transition_proof)!==digest(proof.sowing_transition_proof)||!valid())return null;
@@ -139,7 +155,7 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   }
   return structuredClone(retained.custody);
  };
- const publish=createManagerI1ClosedHourNativeSourceV1({writerPool,scope:target,approval_ref,started_at_ms,valid_until_ms:expires,mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,current:valid,sourceAdmission,...(generic?{generic_model_approval_ref:w.generic_model_approval_ref}:{}),...(settled?{generic_settled_source_approval_ref:w.generic_settled_source_approval_ref,readCurrentGenericSettledSource}:{}),readCurrentClosedHour:readClosedHourSource});
+ const publish=createManagerI1ClosedHourNativeSourceV1({writerPool,scope:target,approval_ref,started_at_ms,valid_until_ms:expires,mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,current:valid,sourceAdmission,...(generic?{generic_model_approval_ref:w.generic_model_approval_ref}:{}),...(settled?{generic_settled_source_approval_ref:w.generic_settled_source_approval_ref,readCurrentGenericSettledSource}:{}),readCurrentClosedHour:settled?readRetainedClosedHourCustody:readClosedHourSource});
  async function emit(value,b){
   if(!valid()||!Number.isFinite(value)||Date.now()<=b.field_bound_ts_ms)return null;
   const ts=Date.now(),r=await ingestTelemetryV1(db,{tenant_id:target.tenant_id,device_id:b.device_id,metric:'soil_moisture',value,unit:'%VWC',ts_ms:ts},

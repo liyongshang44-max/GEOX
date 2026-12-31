@@ -6,7 +6,18 @@ export type FieldDeviceResource={device_id:string;display_name:string;device_mod
 export type ExternalFieldEquipment={field_id:string;provider:"JOHN_DEERE_OPERATIONS_CENTER";semantics:"AUTHORIZED_DIRECTORY_ONLY";retrieved_at_ms:number;valid_until_ms:number;source_version:string;equipment:{provider_equipment_id:string;display_name:string;category:"Machine"|"Implement";make:string|null;model:string|null;actual_available_quantity:null;actual_available_windows:null;action_authority:false}[];action_authority:false};
 export type DeviceObservationDescriptor={metric:string;label:string;group:'weather'|'soil'|'water'|'other';unit:string;template_code:string|null;version:string;registration_fact_id:string|null;skill_refs:{skill_id:string;version:string;binding_fact_id:string}[]};
 export type LocalDeviceObservations={field_id:string;status:'AVAILABLE'|'NO_RECORDS';approval_ref:string;valid_until:string;semantics:'LOCAL_POINT_OBSERVATION_NOT_FIELD_OR_FORECAST';action_authority:false;records:{device_id:string;metric:string;observed_at:string;value:number;unit:string;confidence:number;fact_id:string;quality:'PHYSICAL_QC_PASS';descriptor:DeviceObservationDescriptor}[]};
-export type FieldResources={field_id:string;devices:FieldDeviceResource[];personnel:null;water_resources:null;action_authority:false;external_equipment?:ExternalFieldEquipment|null;local_observations?:LocalDeviceObservations|null};
+export type RegisteredDeviceDiscovery={field_id:string;purpose:'READ_ONLY_REGISTERED_DEVICE_DISCOVERY';test_only:true;production_hold:true;physical_execution:false;action_authority:false;binding_authority:false;status:'CURRENT_CANDIDATES'|'PARTIAL'|'SOURCE_UNAVAILABLE';unavailable_sources:number;issues:{provider_id:string;account_id:string;provider_device_id:string;display_name:string;reason:'FIELD_OR_IDENTITY_UNRESOLVED'|'IDENTITY_OR_ROLE_CONFLICT'|'NATIVE_REGISTRATION_OR_SKILL_UNRESOLVED'|'UNIT_OR_CAPABILITY_CONFLICT'}[];connection_proposal:null|{proposal_sha256:string;valid_until_ms:number;binding_authority:false;action_authority:false;devices:{provider_id:string;account_id:string;provider_device_id:string;device_id:string;display_name:string;role_ref:string;template_code:string;status:'AVAILABLE_TO_REVIEW'|'ALREADY_CONNECTED_READ_ONLY';actual_availability:null;provider_observation_status:'NOT_ESTABLISHED';action_authority:false}[]}};
+export function checkedRegisteredDeviceDiscovery(x:RegisteredDeviceDiscovery|null|undefined,field:string,now:number):RegisteredDeviceDiscovery|null{
+ const id=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
+ const label=(v:unknown)=>typeof v==='string'&&v.trim().length>0&&v.length<=300;
+ const item=(d:RegisteredDeviceDiscovery['issues'][number])=>d&&id(d.provider_id)&&id(d.account_id)&&id(d.provider_device_id)&&label(d.display_name);
+ if(!x||x.field_id!==field||x.purpose!=='READ_ONLY_REGISTERED_DEVICE_DISCOVERY'||x.test_only!==true||x.production_hold!==true||x.physical_execution!==false||x.binding_authority!==false||x.action_authority!==false||!['CURRENT_CANDIDATES','PARTIAL','SOURCE_UNAVAILABLE'].includes(x.status)||!Number.isSafeInteger(x.unavailable_sources)||x.unavailable_sources<0||!Array.isArray(x.issues)||x.issues.length>1600||x.issues.some(d=>!item(d)||!['FIELD_OR_IDENTITY_UNRESOLVED','IDENTITY_OR_ROLE_CONFLICT','NATIVE_REGISTRATION_OR_SKILL_UNRESOLVED','UNIT_OR_CAPABILITY_CONFLICT'].includes(d.reason)))return null;
+ const p=x.connection_proposal;
+ if(p===null)return x;
+ if(!p||x.status==='SOURCE_UNAVAILABLE'||p.binding_authority!==false||p.action_authority!==false||!Number.isSafeInteger(p.valid_until_ms)||p.valid_until_ms<=now||!/^[a-f0-9]{64}$/.test(p.proposal_sha256)||!Array.isArray(p.devices)||p.devices.length<1||p.devices.length>1600||new Set(p.devices.map(d=>d.device_id)).size!==p.devices.length||p.devices.some(d=>!d||!id(d.provider_id)||!id(d.account_id)||!id(d.provider_device_id)||!label(d.display_name)||!id(d.device_id)||!id(d.role_ref)||!id(d.template_code)||!['AVAILABLE_TO_REVIEW','ALREADY_CONNECTED_READ_ONLY'].includes(d.status)||d.actual_availability!==null||d.provider_observation_status!=='NOT_ESTABLISHED'||d.action_authority!==false))return null;
+ return x;
+}
+export type FieldResources={field_id:string;devices:FieldDeviceResource[];personnel:null;water_resources:null;action_authority:false;external_equipment?:ExternalFieldEquipment|null;registered_device_discovery?:RegisteredDeviceDiscovery|null;local_observations?:LocalDeviceObservations|null};
 export type ManagerDeviceConnectionCandidateV1={device_id:string;display_name:string;template_code:string;metrics:Pick<DeviceObservationDescriptor,'metric'|'label'|'unit'|'group'>[];source_lane:'SIMULATED_DEV_ONLY';observations:{metric:string;label:string;unit:string;value:number;observed_at:string}[];status:'AVAILABLE_TO_CONNECT'|'CONNECTED'};
 export type ManagerDeviceConnectionProposalV1={field_id:string;proposal_sha256:string;device_ids:string[];devices:(Pick<ManagerDeviceConnectionCandidateV1,'device_id'|'display_name'|'template_code'|'metrics'>&{role:string;status:'AVAILABLE_TO_CONNECT'})[];purpose:'READ_ONLY_SIMULATED_DEVICE_CONNECTION';test_only:true;production_eligible:false;action_authority:false};
 export type ManagerDeviceConnectionIssueV1={device_id:string;reason:'IDENTITY_OR_SCOPE_UNRESOLVED'|'ROLE_UNRESOLVED'|'ROLE_CONFLICT'};
@@ -106,6 +117,27 @@ export function parsePolygon(text:string):Geometry {
  if(x?.type!=='Polygon'||!Array.isArray(x.coordinates)||x.coordinates.length!==1||!Array.isArray(x.coordinates[0]))throw Error('POLYGON_REQUIRED');
  const ring=x.coordinates[0];if(ring.length<4||ring.length>5000||!ring.every((p:unknown)=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<=90)||JSON.stringify(ring[0])!==JSON.stringify(ring[ring.length-1]))throw Error('POLYGON_REQUIRED');
  return {type:'Polygon',coordinates:[ring]};
+}
+// GeoJSON without a CRS member is WGS84 longitude/latitude. This file
+// intake must check explicit legacy CRS metadata before the existing polygon
+// parser normalizes it away. Do not guess an EPSG axis order or reproject.
+export function parseManagerBoundaryImportV1(text:string):Geometry {
+ const raw=JSON.parse(text);
+ const longitudeLatitudeCRS84=(crs:unknown):boolean=>{
+  if(!crs||typeof crs!=='object'||Array.isArray(crs))return false;
+  const c=crs as Record<string,unknown>,props=c.properties;
+  if(c.type!=='name'||Object.keys(c).sort().join(',')!=='properties,type'||!props||typeof props!=='object'||Array.isArray(props)||Object.keys(props).join(',')!=='name')return false;
+  const name=(props as Record<string,unknown>).name;
+  return name==='OGC:CRS84'||name==='urn:ogc:def:crs:OGC:1.3:CRS84';
+ };
+ const check=(value:unknown)=>{
+  if(value&&typeof value==='object'&&Object.prototype.hasOwnProperty.call(value,'crs')&&!longitudeLatitudeCRS84((value as Record<string,unknown>).crs))
+   throw Error("边界文件坐标系不明确或不受支持，请导出 WGS84 经度/纬度 GeoJSON（CRS84）。");
+ };
+ check(raw);
+ const geometry=raw?.type==='Feature'?raw.geometry:raw;
+ check(geometry);
+ return parsePolygon(JSON.stringify(geometry));
 }
 export function documentRef(d:SoilDoc):DocumentRef{return {document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256};}
 export async function csvBase64(file:File):Promise<string>{if(!/\.csv$/i.test(file.name)||file.size===0||file.size>65536)throw Error('CSV_REQUIRED');const bytes=new Uint8Array(await file.arrayBuffer());let raw='';for(const b of bytes)raw+=String.fromCharCode(b);return btoa(raw);}

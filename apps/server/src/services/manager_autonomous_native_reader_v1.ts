@@ -19,7 +19,7 @@ import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evi
 import {selectManagerThermalCultivarIdentityV1} from '../domain/program/manager_season_thermal_progress_v1.js';
 import {CROP_THERMAL_METHOD_V1,cropThermalReferencesChangedV1} from '../../../../packages/crop-skills/src/index.js';
 import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
-import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1,validModeledHarvestExhaustionV1,type ModeledHarvestExhaustionV1,validModeledSpringBandNQualificationV1,type ModeledSpringBandNQualificationV1,type CurrentCoupledSowingReleaseV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1,validModeledHarvestExhaustionV1,type ModeledHarvestExhaustionV1,validModeledSpringBandNQualificationV1,type ModeledSpringBandNQualificationV1,type CurrentCoupledSowingReleaseV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import type {ManualModeledEffectPortsV1,VerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
 import {materializeManagerObservationRequestV1,type ObservationQualificationV1} from '../routes/manager_field_work_records_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
@@ -269,7 +269,8 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   try{if(candidate_ids.length)resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
   const afterResources=performance.now();
   if(!await grantCurrent())throw deny();
-  const settled_candidate_ids=engineering_qualifications.some(validModeledNTopQualificationV1)?await planning.readSettledCandidateIds?.():undefined;
+  const settled_candidate_ids=await planning.readSettledCandidateIds?.();
+  if(!await grantCurrent())throw deny();
   let modeled_spring_band_n:ModeledSpringBandNQualificationV1|null=null;
   const exact=exactNitrogenSources.get(snapshot),beforeN=performance.now();
   let nQualificationAttempted=false,coupledReleaseAttempted=false,retainedCheckpointAttempted=false,retainedCheckpointMs=0;

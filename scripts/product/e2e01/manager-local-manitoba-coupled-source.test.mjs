@@ -30,3 +30,31 @@ test('independent current pair may not be future, backfilled, or granted by modi
  t.tamper();assert.equal(t.adapter.hasDueObservation(),false);assert.equal(current.assertCurrent(),false);assert.equal(await t.adapter.read(null,t.prior),null);t.revoke();assert.equal(t.adapter.hasDueObservation(),false);assert.equal(current.assertCurrent(),false);assert.equal(t.adapter.latestObservationRef(),null);
  const missed=setup();await delay(Math.max(0,missed.start+360-Date.now()));assert.equal(missed.adapter.hasDueObservation(),false);assert.equal(await missed.adapter.refresh(null,missed.program,missed.regionalEntry),null);assert.equal(missed.adapter.latestObservationRef(),null);
 });
+
+test('next P refresh retries only an interrupted N ledger settlement with its original current proof',async()=>{
+ const {createManagerLocalManitobaCoupledHostV1:create}=await import('./manager-local-manitoba-coupled-host.mjs');
+ const scope=Object.fromEntries(['tenant_id','project_id','group_id','field_id','season_id','program_id'].map(k=>[k,id(k)]));
+ const program_fact_id=id('program-fact'),full={...scope,program_fact_id},consent={scope:full,approval_ref:id('consent'),valid_until_ms:Date.now()+30000};
+ const plan={semantic_sha256:digest('plan'),source_science_sha256:digest('science'),lines:[{candidate_id:'SOWING_REFERENCE',status:'CONDITIONAL_SCHEDULE_REFERENCE',science_window_ref:id('forecast')}]};
+ const cp={scope,revision:1,approval_ref:consent.approval_ref,plan_review:plan};
+ const receipt={receipt_id:id('receipt'),prepared:{candidate_id:'N_BASE_REFERENCE',plan_semantic_sha256:plan.semantic_sha256}};
+ const effect={fact_id:id('effect'),occurred_at:new Date().toISOString(),record_json:{type:'modeled_spring_band_n_effect_v1',payload:{receipt_sha256:digest(receipt)}}};
+ let live=true,valid=true,pending=false,receipts=[receipt],calls=0;
+ const pool={query:async sql=>({rows:sql.includes('CHECKPOINT')?[{record_json:{payload:{body:{event:{checkpoint:cp}}}}}]:[effect]})};
+ const host=create({pool,consent,current:()=>live,serviceCurrent:async()=>live,readAdmission:()=>null});
+ host.bindJournal({readWorkReceiptState:async()=>({work_receipts:receipts,work_pending:pending}),readRetainedCheckpoint:async()=>cp});
+ host.setAssets({band:{fieldWork:{readModeledSpringBandNEffectCurrent:async()=>valid}}});
+ host.setSource({readCurrentCoupledSources:async()=>null,async retainVerifiedNSettlement(x){
+  assert.deepEqual(x.receipt,receipt);assert(await x.assertPriorCurrent(x.prior));assert(await x.assertReceiptAndEffectCurrent(x.receipt,x.effect));
+  calls++;return calls>1?{fact_id:id('successor')}:null;
+ }});
+ await host.captureOriginalWorkScience(scope,program_fact_id,null,null,{program:{fact_id:program_fact_id,payload:scope},plan,source_input_sha256:plan.source_science_sha256,aggregate:{results:{nitrogen:{},sowing:{sowing_readiness:'CONDITIONAL_WINDOW_AVAILABLE'}}},sowing:{site:{},seed_quality:{},conditions:[{fact_id:id('forecast')}]}});
+ assert.equal(await host.settleN(receipt),false);assert.equal(calls,1);
+ live=false;await host.refreshP();live=true;
+ valid=false;await host.refreshP();valid=true;
+ pending=true;await host.refreshP();pending=false;
+ receipts=[{...receipt,receipt_id:'foreign'}];await host.refreshP();receipts=[receipt];
+ assert.equal(calls,1);
+ await Promise.all([host.refreshP(),host.refreshP()]);assert.equal(calls,2);
+ await host.refreshP();assert.equal(calls,2);
+});

@@ -135,8 +135,30 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  console.log('PHASE boundary');await action('打开首块田边界').click();
  const polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.203,52.1],[5.203,52.103],[5.2,52.103],[5.2,52.1]]]};
  const land=rect('田块档案');
- await land.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});intervention.recordManagerInputAction('FIELD_BOUNDARY_FILE_INPUT');
- await land.getByRole('button',{name:'确认保存边界',exact:true}).click();await expect(land.getByText(/边界已保存并完成原生回读/)).toBeVisible();intervention.recordManagerInputAction('FIELD_BOUNDARY_SAVE');
+ const upload=land.getByLabel('选择边界文件',{exact:true}),confirm=land.getByRole('button',{name:'确认保存边界',exact:true});
+ const uploadJson=raw=>upload.setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(raw))});
+ const boundaryWrites=[];const watchBoundaryWrite=r=>{if(r.method()==='PUT'&&new URL(r.url()).pathname==='/api/v1/manager/fields/'+A)boundaryWrites.push(r.postDataJSON());};page.on('request',watchBoundaryWrite);
+ const feature={type:'Feature',properties:{},geometry:polygon};
+ const crs=name=>({type:'name',properties:{name}});
+ const explicit={...feature,crs:crs('urn:ogc:def:crs:OGC:1.3:CRS84')};
+ await uploadJson(explicit);await expect(confirm).toBeVisible();
+ const rejectCRS=async raw=>{
+  await uploadJson(raw);await expect(page.getByRole('alert').filter({hasText:'边界文件坐标系不明确或不受支持'})).toBeVisible();
+  await expect(confirm).toHaveCount(0);assert.equal(boundaryWrites.length,0);
+  assert.equal((await query('SELECT count(*)::int n FROM public.field_polygon_v1 WHERE field_id=$1',[A])).rows[0].n,0);
+  assert.equal((await query('SELECT geojson_json FROM public.field_index_v1 WHERE field_id=$1',[A])).rows[0].geojson_json,null);
+ };
+ // A projected geometry near its origin appears numerically valid in lon/lat.
+ await rejectCRS({...feature,crs:crs('EPSG:3857')});
+ await rejectCRS({...polygon,crs:crs('urn:ogc:def:crs:EPSG::4326')});
+ await rejectCRS({...explicit,geometry:{...polygon,crs:crs('EPSG:3857')}});
+ await rejectCRS({...feature,crs:null});
+ await uploadJson(explicit);await expect(confirm).toBeVisible();
+ await land.getByRole('button',{name:'取消导入',exact:true}).click();
+ assert.equal(boundaryWrites.length,0);
+ console.log('PASS_FILE_CRS84_PREVIEW_AND_PROJECTED_AMBIGUOUS_CRS_ZERO_WRITES');
+ await uploadJson(polygon);intervention.recordManagerInputAction('FIELD_BOUNDARY_FILE_INPUT');
+ await land.getByRole('button',{name:'确认保存边界',exact:true}).click();await expect(land.getByText(/边界已保存并完成原生回读/)).toBeVisible();intervention.recordManagerInputAction('FIELD_BOUNDARY_SAVE');assert.equal(boundaryWrites.length,1);assert.deepEqual(boundaryWrites[0].polygon_geojson,polygon);page.off('request',watchBoundaryWrite);
  console.log('PHASE plan');const nav=page.getByRole('navigation',{name:'田块工作区导航'});
  await nav.getByRole('button',{name:'生产季计划',exact:true}).click();
  const programUri='/api/v1/manager/fields/'+A+'/programs';

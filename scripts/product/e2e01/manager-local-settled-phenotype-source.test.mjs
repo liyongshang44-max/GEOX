@@ -33,3 +33,27 @@ test('actual disposable PG raw custody exact independent scope/binding/time and 
  assert.equal((await db.query('SELECT count(*)::int n FROM facts')).rows[0].n,12);await db.exec('ROLLBACK');
  await db.query('DELETE FROM facts WHERE fact_id=$1',[ids[1]]);await db.exec('BEGIN READ ONLY');assert.equal(await readRaw(input),null);await db.exec('ROLLBACK');
 });
+test('retained phenotype claim, proof and two support records read two ordered exact native snapshots; raw read remains between them',{skip:!pg},async tt=>{
+ const {PGlite}=await import(pg),db=new PGlite(),{readSettledPhenotypeRetainedBundleV1:bundle}=await import('./manager-local-settled-phenotype-source.mjs');tt.after(()=>db.close());
+ await db.exec('CREATE TABLE facts(fact_id text PRIMARY KEY,occurred_at timestamptz,source text,record_json jsonb)');
+ const ref='test:post-sow-phenotype-original',t=Date.now()-1000,proof='test-only/independent-post-settlement-phenotype/v1',support='test-only/independent-post-settlement-phenotype-support/v1';
+ const descriptors=[[ref+'-claim',proof,'modeled_post_settlement_phenotype_claim_v1'],[ref,proof,'modeled_post_settlement_phenotype_v1'],[ref+'-representative',support,'modeled_phenotype_representative_support_v1'],[ref+'-stability',support,'modeled_phenotype_stability_support_v1']];
+ const values=descriptors.map(([key])=>sealed({actual_retained_at_ms:t,source_ref:key,scope,test_only:true,action_authority:false}));
+ for(let i=0;i<descriptors.length;i++){const [key,source,type]=descriptors[i];await db.query('INSERT INTO facts VALUES($1,$2,$3,$4::jsonb)',[key,new Date(t).toISOString(),source,JSON.stringify({type,payload:values[i]})]);}
+ let queries=0;const reader={query(sql,args){queries++;assert.match(sql.trim(),/^SELECT /i);return db.query(sql,args);}};
+ for(let sample=0;sample<3;sample++){
+  const start=performance.now(),before=queries,old=[];for(const [key,source,type] of descriptors){const rows=(await reader.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[key])).rows,r=rows[0],p=r.record_json.payload;const {content_sha256,...body}=p;assert.equal(r.source,source);assert.equal(r.record_json.type,type);assert.equal(digest(body),content_sha256);assert.equal(new Date(r.occurred_at).getTime(),p.actual_retained_at_ms);old.push(p);}
+  const mid=performance.now(),q=queries;assert.deepEqual([...(await bundle({db:reader,ref,phase:'claim'})),...(await bundle({db:reader,ref,phase:'support'}))],old);assert.equal(queries-q,2);assert.equal(q-before,4);
+  console.log('D124_RETAINED_PHENOTYPE_READ_BUNDLE',JSON.stringify({sample,old_queries:4,new_queries:2,old_ms:mid-start,new_ms:performance.now()-mid}));
+ }
+ for(const [sql,args] of [["UPDATE facts SET source='foreign' WHERE fact_id=$1",[ref]],["UPDATE facts SET occurred_at=occurred_at+interval '1 second' WHERE fact_id=$1",[ref]],["UPDATE facts SET record_json=jsonb_set(record_json,'{type}','\"foreign\"') WHERE fact_id=$1",[ref]],["UPDATE facts SET record_json=jsonb_set(record_json,'{payload,source_ref}','\"changed\"') WHERE fact_id=$1",[ref]]]){
+  await db.exec('BEGIN');await db.query(sql,args);assert.equal((await bundle({db:reader,ref,phase:'claim'}))[1],null);await db.exec('ROLLBACK');
+ }
+ await db.exec('BEGIN');const future=Date.now()+60000,p=sealed({...Object.fromEntries(Object.entries(values[1]).filter(([k])=>k!=='content_sha256')),actual_retained_at_ms:future});await db.query('UPDATE facts SET occurred_at=$1,record_json=$2::jsonb WHERE fact_id=$3',[new Date(future).toISOString(),JSON.stringify({type:descriptors[1][2],payload:p}),ref]);assert.equal((await bundle({db:reader,ref,phase:'claim'}))[1],null);await db.exec('ROLLBACK');
+ await db.exec('BEGIN');await db.query('DELETE FROM facts WHERE fact_id=$1',[ref+'-stability']);assert.equal((await bundle({db:reader,ref,phase:'support'}))[1],undefined);await db.exec('ROLLBACK');
+ assert.equal(await bundle({db:{async query(sql,args){const r=await reader.query(sql,args);return {...r,rows:[...r.rows,r.rows[0]]};}},ref,phase:'claim'}),null);
+ assert.deepEqual(await bundle({db:reader,ref:'foreign',phase:'claim'}),[undefined,undefined]);
+ assert.deepEqual(await bundle({db:reader,ref,phase:'claim'}),values.slice(0,2));
+ await db.exec('BEGIN');await db.query("UPDATE facts SET record_json=jsonb_set(record_json,'{payload,source_ref}','\"changed after claim\"') WHERE fact_id=$1",[ref+'-stability']);assert.equal((await bundle({db:reader,ref,phase:'support'}))[1],null);await db.exec('ROLLBACK');
+ assert.equal((await db.query('SELECT count(*)::int n FROM facts')).rows[0].n,4);
+});

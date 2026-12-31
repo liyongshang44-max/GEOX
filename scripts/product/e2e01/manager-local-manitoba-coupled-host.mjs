@@ -70,18 +70,35 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   for(const row of rows){const cp=row.record_json?.payload?.body?.event?.checkpoint;if(!cp||cp.approval_ref!==c.approval_ref||!eq(cp.scope,scope)||!eq(cp.plan_review,prior.plan))continue;const pin={prior,revision:cp.revision,checkpoint_sha256:digest(cp)};if(await checkpointCurrent(pin)){priorPin=pin;return prior;}}
   return null;
  }
- async function readNReceiptAndEffect(receipt,expected){
+ async function readNReceiptAndEffect(receipt,expected,settling=false){
   if(!live()||!receipt||!band)return false;
   const rows=(await pool.query("SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE source=$1 AND record_json#>>'{payload,scope,program_fact_id}'=$2 AND record_json#>>'{payload,receipt_id}'=$3 LIMIT 2",[effectSource,program_fact_id,receipt.receipt_id])).rows;
   const state=await journal.readWorkReceiptState(),e=rows[0];
-  return rows.length===1&&e.record_json.type==='modeled_spring_band_n_effect_v1'&&e.record_json.payload.receipt_sha256===digest(receipt)&&state?.work_receipts?.filter(v=>v.prepared.candidate_id==='N_BASE_REFERENCE'&&eq(v,receipt)).length===1&&(!expected||e.fact_id===expected.fact_id&&eq(e.record_json,expected.record_json))&&await band.fieldWork.readModeledSpringBandNEffectCurrent(receipt)===true&&live()?{...e,occurred_at:new Date(e.occurred_at).toISOString()}:false;
+  return (!settling||state?.work_pending===false)&&rows.length===1&&e.record_json.type==='modeled_spring_band_n_effect_v1'&&e.record_json.payload.receipt_sha256===digest(receipt)&&state?.work_receipts?.filter(v=>v.prepared.candidate_id==='N_BASE_REFERENCE'&&eq(v,receipt)).length===1&&(!expected||e.fact_id===expected.fact_id&&eq(e.record_json,expected.record_json))&&await band.fieldWork.readModeledSpringBandNEffectCurrent(receipt)===true&&live()?{...e,occurred_at:new Date(e.occurred_at).toISOString()}:false;
  }
+ // A committed N effect can outlive a failed nutrient-ledger transaction.
+ // Retain only a digest for the next normal poll. Never replay a device call.
+ let pendingLedger=null,ledgerRead=null;
  async function settleN(receipt){
+  if(!live()||receipt?.prepared?.candidate_id!=='N_BASE_REFERENCE')return false;
+  const hash=digest(receipt);
+  if(pendingLedger&&pendingLedger.hash!==hash)return false;
+  const token=(pendingLedger??={hash});
+  if(ledgerRead)return ledgerRead;
+  ledgerRead=(async()=>{
+   if(!await serviceCurrent()||!live()||pendingLedger!==token)return false;
+   const ok=await retainN(receipt);
+   if(ok&&pendingLedger===token)pendingLedger=null;
+   return ok;
+  })().finally(()=>{ledgerRead=null;});
+  return ledgerRead;
+ }
+ async function retainN(receipt){
   const hold=reason=>{console.log('LOCAL_COUPLED_N_SETTLEMENT_HOLD',JSON.stringify({reason,test_only:true,action_authority:false}));return false;};
-  const e=await readNReceiptAndEffect(receipt);if(!e||!source?.retainVerifiedNSettlement)return hold('EXACT_N_RECEIPT_EFFECT_OR_LEDGER_SOURCE_UNAVAILABLE');
+  const e=await readNReceiptAndEffect(receipt,undefined,true);if(!e||!source?.retainVerifiedNSettlement)return hold('EXACT_N_RECEIPT_EFFECT_OR_LEDGER_SOURCE_UNAVAILABLE');
   const prior=await readPrior(pool,observed.get(receipt.prepared.plan_semantic_sha256)?.program??{payload:{}},receipt);
   if(!prior||!priorPin)return hold('EXACT_RETAINED_N_AND_FUTURE_SOWING_PLAN_UNAVAILABLE');
-  const successor=await source.retainVerifiedNSettlement({prior,receipt,effect:e,assertPriorCurrent:async p=>eq(p,priorPin?.prior)&&await checkpointCurrent(priorPin),assertReceiptAndEffectCurrent:async(r,f)=>!!await readNReceiptAndEffect(r,f)});
+  const successor=await source.retainVerifiedNSettlement({prior,receipt,effect:e,assertPriorCurrent:async p=>eq(p,priorPin?.prior)&&await checkpointCurrent(priorPin),assertReceiptAndEffectCurrent:async(r,f)=>!!await readNReceiptAndEffect(r,f,true)});
   if(!successor)return hold('VERIFIED_N_LEDGER_SUCCESSOR_NOT_RETAINED');
   console.log('LOCAL_COUPLED_N_SETTLEMENT_RETAINED',JSON.stringify({status:'EXACT_N_LEDGER_RETAINED',test_only:true,action_authority:false}));return true;
  }
@@ -118,6 +135,12 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  };
  async function refreshP(){
   if(!live()||!source)return null;
+  if(pendingLedger){
+   const token=pendingLedger,state=await journal.readWorkReceiptState();
+   const rows=state?.work_receipts?.filter(r=>r.prepared?.candidate_id==='N_BASE_REFERENCE');
+   if(!live()||state?.work_pending!==false||rows?.length!==1||digest(rows[0])!==token.hash||
+     pendingLedger!==token||!await settleN(rows[0])||!live())return null;
+  }
   // A current installed pin can use the original final independent reader
   // for both same-call input checks, rather than scanning the same source
   // immediately before that reader. The final source, retained row, native
@@ -192,5 +215,5 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   issuedProof={proof,jointRow:z.jointRow,plan_sha256:input.plan.semantic_sha256};return assertSowingProofCurrent(proof)?proof:null;
  }
  const assertSowingProofCurrent=q=>pinCurrent()&&!!issuedProof&&eq(q,issuedProof.proof)&&assertJointSourceCurrent(issuedProof.jointRow)&&Date.now()<q.valid_until_ms;
- return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
+ return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){pendingLedger=null;priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
 }

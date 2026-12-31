@@ -766,6 +766,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   if(!complete&&latest&&(latest.transport_loaded_kg>0||latest.downstream_reserved_kg>0))reasons.push('MODELED_TRANSPORT_DRYING_STORAGE_NOT_COMPLETED');
   if(!complete&&latest&&now>=latest.valid_until_ms)reasons.push('RETAINED_MODEL_STATE_EXPIRED');
   if(!complete)reasons.push('CURRENT_NO_REMAINING_WORK_NOT_ESTABLISHED');
+  if(complete?.modeledOperatingReference?.status==='MODEL_OPERATING_PENDING_REFERENCE')reasons.push(...complete.modeledOperatingReference.pending_reasons);
   reasons.push('ACTUAL_HARVEST_AND_FINANCIAL_VOUCHERS_NOT_ESTABLISHED','INDEPENDENT_SEASON_CLOSE_AUTHORITY_NOT_ESTABLISHED');
   return {status:complete?'MODEL_SEASON_COMPLETION_REFERENCE':'HOLD',reasons,completed_modeled_batches:h.observations.length,observed_modeled_wet_grain_kg:h.observations.reduce((n,x)=>n+x.receipt.simulated_grain_mass_kg,0),
    last_retained_standing_wet_kg:latest?.recoverable_standing_wet_kg??null,last_retained_transport_loaded_kg:latest?.transport_loaded_kg??null,last_retained_downstream_reserved_kg:latest?.downstream_reserved_kg??null,

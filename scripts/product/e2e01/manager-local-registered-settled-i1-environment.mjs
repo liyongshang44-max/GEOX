@@ -26,13 +26,18 @@ export function createSettledI1StagePreparationV1({scope,source,science,settledT
   return await science.readCurrentSettledStage({scope,logical_time:H,source_snapshot:snapshot});
  }catch{return null;}};
 }
-// These two original independent reads share the thermal producer's in-flight
-// promise when they overlap. The final identity read and full current check
-// still bracket the exact returned source bytes, not an earlier cache.
+// The native phenotype provider reads thermal history after its DB role checks.
+// Use that exact snapshot even when those checks outlast a separate read.
+// Older providers still require both reads and the same final proof.
 export async function readSettledI1DirectEvidenceV1({request,target,live,serviceCurrent,settledThermalSource,phenotype,getIdentity,observedCurrent}){
  if(!same(request?.scope,target,zone)||request.program?.fact_id!==target.program_fact_id||!live()||!await serviceCurrent())return null;
  const start=performance.now();
- const [settledSnapshot,phen]=await Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotype.readCurrentPhenotype()]);
+ let settledSnapshot,phen;
+ if(typeof phenotype.readCurrentPhenotypeWithSnapshot==='function'){
+  const pair=await phenotype.readCurrentPhenotypeWithSnapshot();
+  if(!pair?.settledSnapshot||!pair.phenotype)return null;
+  settledSnapshot=pair.settledSnapshot;phen=pair.phenotype;
+ }else [settledSnapshot,phen]=await Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotype.readCurrentPhenotype()]);
  const parallelEnd=performance.now(),cropIdentity=await getIdentity(),identityEnd=performance.now();
  const out={settledSnapshot,phenotype:phen,cropIdentity},current=observedCurrent(out),end=performance.now();
  if(end-start>=1000)console.log('LOCAL_ADR_DIRECT_EVIDENCE_TIMING',JSON.stringify({scope:target,program_fact_id:target.program_fact_id,logical_time:request.logical_time,observed_at_ms:Date.now(),elapsed_ms:Math.ceil(end-start),parallel_thermal_phenotype_ms:Math.floor(parallelEnd-start),identity_ms:Math.floor(identityEnd-parallelEnd),final_current_ms:Math.floor(end-identityEnd),current:current===true,test_only:true,action_authority:false}));
@@ -100,5 +105,7 @@ export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsInde
     refresh:()=>active??(active=run().catch(()=>{if(live())science.clearContext();else science.clear();return null;}).finally(()=>active=null)),latestObservationRef:()=>live()?source.latestObservationRef():null,subscribeRaw:source.subscribeRaw,readCycleProof:source.readCycleProof,applyWaterEffect:source.applyWaterEffect,confirmWaterEffect:source.confirmWaterEffect,confirmModeledReceiptEffect:source.confirmModeledReceiptEffect,close});
   }catch{close();return null;}
  }
- return Object.freeze({...flags,kind:'IRRIGATION_ENVIRONMENT',supportsPolicy,prepareEnvironment});
+ // This specific existing prepareEnvironment rejects an absent current
+ // thermal snapshot before constructing downstream sources. Hint only.
+ return Object.freeze({...flags,kind:'IRRIGATION_ENVIRONMENT',requiresCurrentThermalForInitialPreparation:true,supportsPolicy,prepareEnvironment});
 }

@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import type {Pool,PoolClient} from 'pg';
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
+import {validModeledSeasonOperatingReferenceV1} from '../domain/program/manager_modeled_operating_reference_v1.js';
 import type {AutonomousNativeScopeV1 as Scope} from '../auth/manager_autonomous_service_authority_v1.js';
 const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'] as const;
@@ -31,14 +32,34 @@ export type ProductHostEpochV1=typeof flags&{scope:Scope;approval_ref:string;act
 const need=(v:unknown,reason:string)=>{if(!v)throw Error(reason);};
 const id=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
 const ms=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
-export async function assertDurableProductConsentV1(c:Pick<PoolClient,'query'>,input:{scope:Scope;approval_ref:string;actor_id:string;valid_until_ms:number;now_ms:number}){
+// A terminal model economic reference, if present, uses the original
+// product-consent readback integrity conditions. It is never authority.
+export function validProductTrialModelCompletionReferenceV1(b:any,scope:Scope){
+ const v=b?.model_completion_reference;
+ return v===undefined||!!v&&b.event==='TERMINAL'&&b.reason==='MODEL_SEASON_COMPLETION_REFERENCE'&&!!b.consent.generic_harvest_approval_ref&&v.status==='MODEL_SEASON_COMPLETION_REFERENCE'&&/^([a-f0-9]{64})$/.test(v.modeled_completion_evidence_sha256??'')&&v.actual_harvest_kg===null&&v.actual_cost===null&&v.actual_revenue===null&&v.current_season_close_authority===false&&v.next_check_at_ms===null&&v.test_only===true&&v.physical_execution===false&&v.action_authority===false&&(v.modeled_operating_reference===undefined||validModeledSeasonOperatingReferenceV1(v.modeled_operating_reference,scope,v.modeled_completion_evidence_sha256,v.modeled_stored_dry_grain_kg));
+}
+const terminalReasons=['USER_STOP','PROGRAM_NOT_OPEN','APPROVAL_EXPIRED','AUTHORITY_REVOKED','AUTHORITY_REVOKED_OR_WINDOW_ENDED','VIRTUAL_SOURCE_EVENT_INVALID','VIRTUAL_EVENT_BACKLOG_LIMIT','VIRTUAL_RUNTIME_FAULT','TRIAL_RUNTIME_UNAVAILABLE','TRIAL_SERVICE_NOT_READY','TRIAL_HOST_CLOSED','MODEL_SEASON_COMPLETION_REFERENCE'];
+type ConsentReadInput={scope:Scope;approval_ref:string;actor_id:string;valid_until_ms:number;now_ms:number};
+// Recovery enumeration may distinguish an explicitly ended older grant;
+// a missing/corrupt/ambiguous record must never be treated as ended.
+// The same two deterministic original fact IDs are read atomically.
+export async function readDurableProductConsentStateV1(c:Pick<PoolClient,'query'>,input:ConsentReadInput){
  const {scope,approval_ref:approval,actor_id,valid_until_ms:until,now_ms:now}=input,source='fop/autonomous/product-consent/test-only/v1',type='fop_autonomous_product_consent_test_only_v1';
  const consentId='fop_product_trial_'+digest([scope,approval,'CONSENT']),terminalId='fop_product_trial_'+digest([scope,approval,'TERMINAL']);
- const rows=(await c.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[consentId,terminalId]])).rows;
- need(rows.length===1&&rows[0].fact_id===consentId,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
- const r=rows[0],p=r.record_json?.payload,b=p?.body,v=b?.consent;
+ const rows=(await c.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[consentId,terminalId]])).rows;
+ const consentRows=rows.filter(r=>r.fact_id===consentId),terminals=rows.filter(r=>r.fact_id===terminalId);
+ need(consentRows.length===1&&terminals.length<=1&&rows.length===consentRows.length+terminals.length,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+ const r=consentRows[0],p=r.record_json?.payload,b=p?.body,v=b?.consent;
  need(r.source===source&&r.record_json?.type===type&&b?.event==='CONSENT'&&p.event==='CONSENT'&&p.body_sha256===digest(b)&&p.approval_ref===approval&&v?.approval_ref===approval&&v.actor_id===actor_id&&same(v.scope,scope)&&keys.every(k=>p[k]===scope[k])&&v.test_only===true&&v.production_hold===true&&v.physical_execution===false&&v.valid_until_ms===until&&ms(now)&&now>=v.created_at_ms&&now<until,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
- return v;
+ if(!terminals.length)return {status:'ACTIVE' as const,consent:v};
+ const t=terminals[0],q=t.record_json?.payload,e=q?.body;
+ need(b.reason===null&&b.model_completion_reference===undefined&&Number.isFinite(new Date(r.occurred_at).getTime())&&new Date(t.occurred_at).getTime()>=new Date(r.occurred_at).getTime()&&t.source===source&&t.record_json?.type===type&&q.event==='TERMINAL'&&e?.event==='TERMINAL'&&q.body_sha256===digest(e)&&q.approval_ref===approval&&keys.every(k=>q[k]===scope[k])&&digest(e.consent)===digest(v)&&terminalReasons.includes(e.reason)&&validProductTrialModelCompletionReferenceV1(e,scope),'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+ return {status:'TERMINAL' as const,consent:v};
+}
+export async function assertDurableProductConsentV1(c:Pick<PoolClient,'query'>,input:ConsentReadInput){
+ const v=await readDurableProductConsentStateV1(c,input);
+ need(v.status==='ACTIVE','PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+ return v.consent;
 }
 export function createProductHostEpochV1(cfg:Config){
  need(cfg.mode==='TEST_ONLY'&&cfg.source_lane==='SIMULATED_DEV_ONLY'&&cfg.isolated_database===true&&cfg.external_sources_disabled===true&&cfg.production_hold===true&&process.env.NODE_ENV!=='production'&&same(cfg.scope,cfg.scope)&&id(cfg.approval_ref)&&id(cfg.actor_id)&&ms(cfg.valid_until_ms)&&ms(cfg.lease_duration_ms)&&cfg.lease_duration_ms>=3000&&cfg.lease_duration_ms<=60000,'PRODUCT_HOST_EPOCH_ISOLATION_REQUIRED');

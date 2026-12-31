@@ -109,6 +109,37 @@ test("C05: mixed currencies and conflicting duplicates cannot total",()=>{
  const p=projectIrrigationOutcomeCaseV0(a,at);
  assert.equal(p.cost.buckets[0].basis_status,"CONFLICT");assert.equal(p.cost.total_actual_cost,null);
 });
+test("C05: identical independent cost record cannot be allocated to two categories without distinct source lines",()=>{
+ const a=chain(),water=meter("WATER",10);
+ // The same independently identified line is returned twice under different
+ // categories. There is no cost-allocation evidence in this contract.
+ a.costs=[water,{...water,category:"ENERGY" as const},meter("LABOR",3),meter("EQUIPMENT",2)];
+ const conflict=projectIrrigationOutcomeCaseV0(a,at).cost;
+ console.log("COST_CATEGORY_DUPLICATE_OBSERVED",{status:conflict.basis_status,total:conflict.total_actual_cost,partial:conflict.verified_partial_amount});
+ assert.equal(conflict.basis_status,"CONFLICT");
+ assert.equal(conflict.total_actual_cost,null);
+ assert.equal(conflict.verified_partial_amount,null);
+ for(const category of ["WATER","ENERGY"] as const){
+  const bucket=conflict.buckets.find(b=>b.category===category)!;
+  assert.equal(bucket.basis_status,"CONFLICT");
+  assert.equal(bucket.value,null);
+  assert(bucket.reason_codes.includes("COST_SOURCE_LINE_CATEGORY_CONFLICT"));
+ }
+ // Two distinct independent lines from one retained source document and
+ // the exact same-category retry remain valid; no double counting.
+ a.costs=[water,{...water}, {...water,category:"ENERGY" as const,source_record_id:"energy-line-2",amount:7,quantity:7},meter("LABOR",3),meter("EQUIPMENT",2)];
+ const valid=projectIrrigationOutcomeCaseV0(a,at).cost;
+ assert.equal(valid.basis_status,"COMPLETE");
+ assert.equal(valid.total_actual_cost,22);
+ assert.equal(valid.verified_partial_amount,22);
+ // An unrelated plan's same source record does not affect this plan.
+ a.costs.push({...water,category:"ENERGY" as const,operation_plan_id:"other-plan"});
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).cost.total_actual_cost,22);
+ // A foreign field is still forbidden even if the duplicate would conflict.
+ a.costs.push({...water,category:"ENERGY" as const,scope:{...s,field_id:"other"}});
+ assert.throws(()=>projectIrrigationOutcomeCaseV0(a,at),/NOT_FOUND/);
+ console.log("COST_SOURCE_LINE_CATEGORY_READBACK",{duplicate_total:conflict.total_actual_cost,duplicate_partial:conflict.verified_partial_amount,independent_lines_total:valid.total_actual_cost});
+});
 test("S01: source authority does not leak cross-field case or measurements",()=>{
  const a=chain();a.case_record.scope.field_id="foreign";
  assert.throws(()=>projectIrrigationOutcomeCaseV0(a,at),/NOT_FOUND/);

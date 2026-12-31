@@ -31,6 +31,8 @@ import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recover
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
+const existingSeasonReuse=process.env.GEOX_TEST_FARM_EXISTING_SEASON_REUSE==='1';
+if(existingSeasonReuse&&(acceptance!=='midseason'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Existing season reuse requires isolated ordinary midseason fixture');
 const lowBurden=process.env.GEOX_TEST_FARM_LOW_BURDEN_UI==='1';
 const crossSeason=process.env.GEOX_TEST_FARM_CROSS_SEASON==='1';
 if(crossSeason&&(acceptance!=='no-device'||!lowBurden||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Cross-season test requires the isolated no-device fixture');
@@ -1033,7 +1035,34 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   await planTab();
   if(!intake&&!midseason)await action('已确定玉米 · 新建计划季').click();
-  if(midseason&&!intake){
+  if(midseason&&!intake&&existingSeasonReuse){
+   // The normal plan entry must not preselect when there is a genuine choice.
+   const insertOther=()=>query('INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,$4,$5,$6,$7,$8,2,2)',[profile.scope.tenant_id,A,'test-second-same-field-active-season','TEST_ONLY second crop','CORN',day(-30),day(40),'ACTIVE']);
+   await insertOther();
+   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+   const selectExisting=()=>action('为已有作物季制定计划').click();
+   const writesBefore=businessWrites.length;
+   await selectExisting();await expect(page.getByLabel('实际作物季')).toHaveValue('');
+   await expect(page.getByLabel('实际作物季').locator('option[value="'+existingSeason+'"]')).toHaveCount(1);
+   await expect(page.getByLabel('实际作物季').locator('option[value="test-second-same-field-active-season"]')).toHaveCount(1);
+   assert.equal(businessWrites.length,writesBefore);
+   // Remove only the fixture precondition; the legitimate first season is
+   // never changed. Repeat the same explicit manager route at unique scope.
+   await query('DELETE FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[profile.scope.tenant_id,A,'test-second-same-field-active-season']);
+   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+   await page.evaluate(()=>{
+    const count={explicit_existing_entry_clicks:0,season_selection_changes:0,period_input_events:0};
+    window.__existingSeasonReuseCounts=count;
+    document.addEventListener('click',e=>{if(e.target?.closest('button')?.textContent?.trim()==='为已有作物季制定计划')count.explicit_existing_entry_clicks++;});
+    document.addEventListener('change',e=>{if(e.target?.getAttribute('aria-label')==='实际作物季')count.season_selection_changes++;});
+    for(const type of ['input','change'])document.addEventListener(type,e=>{if(['计划开始日期','计划结束日期'].includes(e.target?.getAttribute('aria-label')))count.period_input_events++;});
+   });
+   await selectExisting();
+   await expect(page.getByLabel('实际作物季')).toHaveValue(existingSeason);
+   await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
+   await expect(page.getByLabel('计划结束日期')).toHaveCount(0);
+   assert.equal(businessWrites.length,writesBefore);
+  }else if(midseason&&!intake){
    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'总览',exact:true}).click();
    const openWork=rect('现在可以做什么');
    await expect(openWork.getByRole('button',{name:'制定玉米生产计划',exact:true})).toHaveCount(0);
@@ -1051,7 +1080,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    if(thermalScenario)await page.getByLabel('实际播种日',{exact:true}).fill(day(-3));
    if(thermalQualified&&!thermalPhoto)await (await optionalPlanInput(page,'种子标签品种代码',{exact:true})).fill(thermalCultivar);
   }else if(midseason){
-   await page.getByLabel('实际作物季').selectOption(existingSeason);
+   if(!existingSeasonReuse)await page.getByLabel('实际作物季').selectOption(existingSeason);
    await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
   }else{
    await page.getByLabel('计划开始日期').fill(day(crossSeason?90:-1));
@@ -1084,7 +1113,29 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
-  const plan=(await (await saved).json()).item;
+  const planResponse=await saved,plan=(await planResponse.json()).item;
+  if(existingSeasonReuse){
+   assert.equal(planResponse.status(),200);
+   assert.equal(plan.payload.season_id,existingSeason);
+   const posted=planResponse.request().postDataJSON();
+   assert.equal(posted.season_id,existingSeason);assert.equal(posted.create_planned_season,undefined);assert.equal(posted.active_season_intake,undefined);
+   await expect(action('返回农场')).toBeEnabled();
+   const retained=await query('SELECT season_id,status,start_date::text start_date,end_date::text end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,A]);
+   assert.deepEqual(retained.rows,[{season_id:existingSeason,status:'ACTIVE',start_date:day(-65),end_date:day(55)}]);
+   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,0);
+   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='field_program_v1'")).rows[0].n,1);
+   // The original trusted write still fails closed even with the exact
+   // previously accepted season identifier and body after revocation.
+   const old=[...policy.field_grants];policy.field_grants=old.filter(x=>x!=='WRITE_FIELD_PROGRAM');policy.revision++;
+   try{const denied=await page.evaluate(async({url,body})=>{
+    const {csrf}=await fetch('/api/session').then(r=>r.json());const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':csrf},body:JSON.stringify(body)});return r.status;
+   },{url:'/api/v1/manager/fields/'+A+'/programs',body:posted});assert.equal(denied,403);}finally{policy.field_grants=old;policy.revision++;}
+   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='field_program_v1'")).rows[0].n,1);
+   const counts=await page.evaluate(()=>window.__existingSeasonReuseCounts);
+   assert.deepEqual(counts,{explicit_existing_entry_clicks:1,season_selection_changes:0,period_input_events:0});
+   const result={...counts,exact_existing_season_bound:true,created_season_facts:0,same_field_season_rows:retained.rows.length,multiple_existing_unselected:true,revoked_write_rejected:true,actual_sowing_inferred:false,test_only:true};
+   await writeFile(join(output,'existing-season-reuse.json'),JSON.stringify(result,null,2));console.log('PASS_EXACT_EXISTING_ACTIVE_SEASON_REUSE',JSON.stringify(result));return;
+  }
   if(crossSeason){
    await expect(action('返回农场')).toBeEnabled();
    const currentId='test-only-registered-active-A',secondId='test-only-registered-active-C';

@@ -18,6 +18,22 @@ export function combinedNativeBandSeedResourceIdentityV1(parts){
 // Preserve native harvest exhaustion identity separately from the actual
 // composite resource snapshot. A one-lane native harvest read remains its
 // original source unchanged; no fabricated union or source rewrite.
+export function combineCurrentPlanningResourcesV1(req,parts,now=Date.now()){
+ // Only independent pre-sowing projections can lose an expired row.
+ // Reject conflicting identities before filtering, even if one has expired.
+ if(!parts?.length||!Number.isSafeInteger(now))return null;
+ if(parts.some(x=>!x||!eq(x.scope,req.scope)||x.program_fact_id!==req.program_fact_id||
+   x.evidence_class!=='TEST_ONLY'||x.source_lane!=='SIMULATED_DEV_ONLY'||x.action_authority!==false||
+   x.physical_execution!==false||x.actual_quantity!==null||!Number.isSafeInteger(x.observed_at_ms)||
+   !Number.isSafeInteger(x.valid_until_ms)||x.observed_at_ms>now||x.observed_at_ms>=x.valid_until_ms||
+   !Array.isArray(x.rows)||x.rows.length!==1||!x.rows[0]?.resource_ref||
+   !['SOWING_REFERENCE','N_BASE_REFERENCE','P_BASE_REFERENCE'].includes(x.rows[0].candidate_id)||
+   !req.candidate_ids.includes(x.rows[0].candidate_id)))return null;
+ const rows=parts.map(x=>x.rows[0]);
+ if(new Set(rows.map(x=>x.candidate_id)).size!==rows.length||new Set(rows.map(x=>x.resource_ref)).size!==rows.length)return null;
+ return combineCurrentNativeResourceSnapshotsV1(req,parts.filter(x=>now<x.valid_until_ms),now);
+}
+
 export function combineCurrentNativeResourceSnapshotsV1(req,parts,now=Date.now()){
  if(!parts?.length||parts.some(x=>!eq(x.scope,req.scope)||x.program_fact_id!==req.program_fact_id||x.action_authority!==false||x.physical_execution!==false||x.actual_quantity!==null||now>=x.valid_until_ms||!Array.isArray(x.rows)))return null;
  const rows=parts.flatMap(x=>x.rows);
@@ -102,7 +118,7 @@ export function createManagerLocalRegisteredCommonDeviceProviderV1({readInstalla
 export function createManagerLocalRegisteredSettledIrrigationCapabilityV1({environment,supportsIndependentWaterPolicy,readWaterAdmission}={}){
  if(process.env.NODE_ENV==='production'||environment?.kind!=='IRRIGATION_ENVIRONMENT'||!Object.entries(flags).every(([k,v])=>environment[k]===v)||![environment.supportsPolicy,environment.prepareEnvironment,supportsIndependentWaterPolicy,readWaterAdmission].every(x=>typeof x==='function'))throw Error('LOCAL_SETTLED_IRRIGATION_INDEPENDENT_PROVIDER_REQUIRED');
  const supportsPolicy=({profile,policy})=>{try{return process.env.NODE_ENV!=='production'&&supportsIndependentWaterPolicy({profile,policy:structuredClone(policy)})===true&&environment.supportsPolicy({profile,policy})===true;}catch{return false;}};
- return Object.freeze({...flags,kind:'IRRIGATION',requiresSettledThermalSource:true,supportsPolicy,async preparePorts(context){
+ return Object.freeze({...flags,kind:'IRRIGATION',requiresSettledThermalSource:true,...(environment.requiresCurrentThermalForInitialPreparation===true?{requiresCurrentThermalForInitialPreparation:true}:{}),supportsPolicy,async preparePorts(context){
   let env,resource,asset,closed=false;
   const close=async()=>{closed=true;try{await asset?.close?.();}finally{try{await env?.close?.();}finally{await resource?.close?.();}}};
   try{
@@ -205,7 +221,7 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
     if(!thermalInput(x)||!eq(x.scope,scope)||x.approval_ref!==consent.approval_ref||!live()||!await historicalCurrent()){await x?.close?.();return;}
     thermal=x;
    }catch{await x?.close?.();return;}}
-  if(thermalLive())await thermal.refresh();
+  if(thermalLive())return await thermal.refresh();
  }
  const readCurrentCompositeResourceSnapshot=async(tx,sc,cp)=>{
   if(tx!==undefined&&!tx?.query||!live()||!settledCurrent||!eq(sc,scope)||cp?.approval_ref!==consent.approval_ref||cp.program_fact_id!==scope.program_fact_id||!Array.isArray(cp.plan_review?.lines))return null;
@@ -252,9 +268,15 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
   // receipt/source or reproduced after a worker's uncertain outcome.
   if(settled&&(!eq(v.receipt,settled.receipt)||v.sowing_effect_ref!==settled.sowing_effect_ref)){settledCurrent=false;latest=null;return null;}
   settled=v;settledCurrent=true;
-  try{await refreshThermal();}catch{/* independently current model weather missing */}
+  let thermalRefreshResult;try{thermalRefreshResult=await refreshThermal();}catch{/* independently current model weather missing */}
   let found=[];
   for(const k of required){
+   // This existing I1 environment cannot prepare a new irrigation worker
+   // from an explicitly missing current thermal snapshot. Keep the normal
+   // next tick live without consuming its activation retry interval. Existing
+   // workers (including HARVEST whose initial prepare only requires the
+   // thermal interface) and other independent lanes still run unchanged.
+   if(k==='IRRIGATION'&&!workers[k]&&registry[k]?.requiresCurrentThermalForInitialPreparation===true&&thermalRefreshResult===null)continue;
    try{const x=workers[k]??await activate(k);if(!x||!live())continue;await x.refresh();const a=active(k),e=a&&await exactObservation(await a.latestObservationRef());if(e)found.push(e);}
    catch{/* independent current source unavailable; no action permission */}
   }
@@ -282,7 +304,20 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
  // Partition evidence stays a separate registered proof from both actual
  // present typed worker ports. Never infer non-overlap from device names.
  const capabilityCombination={readCurrentPartition:async cp=>{const w=active('IRRIGATION'),h=active('HARVEST');const part=registry?.PARTITION;if(!w||!h||!live()||part?.kind!=='SERIAL_RESOURCE_PARTITION'||!Object.entries(flags).every(([k,v])=>part[k]===v)||!fn(part,'supportsPolicy')||part.supportsPolicy({profile,policy:structuredClone(readAdmission()?.modeled_work)})!==true||!fn(part,'readCurrentPartition'))return null;return await part.readCurrentPartition({checkpoint:cp,consent:structuredClone(consent),profile,infrastructure,current:live,serviceCurrent,readAdmission,readCurrentSeasonJournal,irrigation:w,harvest:h})??null;}};
- async function readResources(req){if(!settledCurrent||!settled||!Array.isArray(req?.candidate_ids)||!req.candidate_ids.length)return [];const reads=required.map(async k=>{const a=active(k);if(!a)return null;try{return await a.planning.readSimulatedResources(req);}catch{return null;}});const parts=(await Promise.all(reads)).filter(Boolean);return live()&&settledCurrent?parts:[];}
+ async function readResources(req){
+  if(!settledCurrent||!settled||!Array.isArray(req?.candidate_ids)||!req.candidate_ids.length)return [];
+  const reads=required.map(async k=>{const a=active(k);if(!a)return null;try{return await a.planning.readSimulatedResources(req);}catch{return null;}}),parts=(await Promise.all(reads)).filter(Boolean);
+  if(!live()||!settledCurrent)return [];
+  // A slower independent read may outlive another lane's source. Do not
+  // discard an unrelated current resource in the planning projection; the
+  // expired lane has no row/quantity, never zero or permission to execute.
+  // Conflicting/malformed scope, authority or row identity still denies the
+  // entire composite. Strict completion/claim rereads stay unchanged.
+  if(parts.some(x=>!eq(x.scope,req.scope)||x.program_fact_id!==req.program_fact_id||x.action_authority!==false||x.physical_execution!==false||x.actual_quantity!==null||!Array.isArray(x.rows)))return parts;
+  const rows=parts.flatMap(x=>x.rows);
+  if(new Set(rows.map(x=>x.candidate_id)).size!==rows.length||new Set(rows.map(x=>x.resource_ref)).size!==rows.length)return parts;
+  const now=Date.now();return parts.filter(x=>!Number.isSafeInteger(x.valid_until_ms)||!Number.isSafeInteger(x.observed_at_ms)||x.observed_at_ms>x.valid_until_ms||now<x.valid_until_ms);
+ }
  return {refresh,settled: settledNow,latestObservationRef:()=>settledNow()?latest?.ref??null:null,readResources,currentWaterSources:()=>active('IRRIGATION')?.sources??null,harvestModel:required.includes('HARVEST')?harvestModel:undefined,irrigationPorts:required.includes('IRRIGATION')?irrigationPorts:undefined,capabilityCombination:consent.generic_model_combination_approval_ref?capabilityCombination:undefined,
   close:async()=>{closed=true;latest=null;if(running)await running;for(const k of required){closedKinds.add(k);await workers[k]?.close?.();}await thermal?.close?.();}};
 }

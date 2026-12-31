@@ -7,7 +7,7 @@ import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {projectManagerCurrentModeledSpringBandReferenceV1} from '../../../apps/server/src/domain/agronomy/manager-current-modeled-sowing-reference-v1.mjs';
 import {validModeledSpringBandNQualificationV1} from '../../../apps/server/src/domain/program/manager_autonomous_season_plan_v1.ts';
 import {createManagerLocalManitobaCoupledHostV1} from './manager-local-manitoba-coupled-host.mjs';
-import {createManagerLocalPostSowingCapabilityPortsV1,registeredPostSowingCapabilityAdmissionV1,combineCurrentNativeResourceSnapshotsV1} from './manager-local-post-sowing-capabilities.mjs';
+import {combineCurrentPlanningResourcesV1,createManagerLocalPostSowingCapabilityPortsV1,registeredPostSowingCapabilityAdmissionV1,combineCurrentNativeResourceSnapshotsV1} from './manager-local-post-sowing-capabilities.mjs';
 import {createManagerAutonomousNativeReaderV1} from '../../../apps/server/src/services/manager_autonomous_native_reader_v1.ts';
 import {readCurrentManagerProgramV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
 import {signedRetainedReader} from './manager-local-isolated-autonomy.mjs';
@@ -40,21 +40,40 @@ export function createManagerLocalRegisteredSowingProviderV1({referenceProvider,
   return d;}catch{return null;}};
  const provider=Object.freeze({...flags,source_lane:'SIMULATED_DEV_ONLY',grantCurrent:owner=>!!readDevices(owner),readDevices,prepareSources:referenceProvider.prepareModeledSources});atomicSowingProviderReaders.add(provider);return provider;
 }
+// Only bind an independently registered completion scope. The existing
+// notification loop retries a transient bind failure. Binding is not proof of
+// completion: the original reader revalidates the full scope for each review.
+export function createCompletionScopeBindingV1(provider,context,serviceCurrent){
+ let bound=false;
+ return async()=>{
+  if(bound||!provider)return;
+  try{
+   if(provider.kind!=='INDEPENDENT_COMPLETE_MODELED_SCOPE'||!Object.entries(flags).every(([k,v])=>provider[k]===v)||
+    provider.source_lane!=='SIMULATED_DEV_ONLY'||typeof provider.bindConsent!=='function'||!context.current()||
+    provider.supportsPolicy({profile:context.profile,policy:structuredClone(context.readAdmission()?.modeled_work)})!==true||
+    !await serviceCurrent()||!context.current())return;
+   bound=await provider.bindConsent({...context,consent:structuredClone(context.consent)})===true&&context.current();
+  }catch{console.log('LOCAL_COMPLETE_MODELED_SCOPE_REFERENCE_HOLD');}
+ };
+}
 // Each native N/P refresh already returns its independently reread current
 // resource evidence (or null). Use that exact result for notification only;
 // the planning, preflight, claim and device still perform their own reads.
-export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing}){
+export async function refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing,deferRefresh=()=>false}){
  let bandStock=null,pStock=null;
- if(band){const t=performance.now();await refreshBandAdmission();bandStock=await band.refreshResourceState();if(timing)timing.band_ms=Math.ceil(performance.now()-t);}
- if(pAsset){const t=performance.now();await refreshP();pStock=await pAsset.refreshResourceState();if(timing)timing.p_ms=Math.ceil(performance.now()-t);}
+ if(band&&!deferRefresh()){const t=performance.now();await refreshBandAdmission();bandStock=await band.refreshResourceState();if(timing)timing.band_ms=Math.ceil(performance.now()-t);}
+ if(pAsset&&!deferRefresh()){const t=performance.now();await refreshP();pStock=await pAsset.refreshResourceState();if(timing)timing.p_ms=Math.ceil(performance.now()-t);}
  return {bandStock,pStock};
 }
 // A source event is only a notification. Every planning and work consumer
 // still independently checks the exact retained source and authority.
-export async function refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission,refreshP,current,announce}){
+export async function refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission,refreshP,current,announce,deferRefresh=()=>false}){
+ if(deferRefresh())return null;
  const started=performance.now(),ref=source.latestObservationRef(),seedStart=performance.now(),stock=ref?await asset.refreshResourceState():null;
  const timing={seed_ms:Math.ceil(performance.now()-seedStart),band_ms:0,p_ms:0};
- const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing});
+ if(deferRefresh())return null;
+ const {bandStock,pStock}=await refreshCurrentSowingLaneNotificationsV1({band,pAsset,refreshBandAdmission,refreshP,timing,deferRefresh});
+ if(deferRefresh())return null;
  // Lane refreshes await independent source/asset reads. Their result must
  // not be announced as an event that changed while those reads were pending.
  // The unchanged periodic subscription retries the new source with its own
@@ -113,7 +132,7 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
   const service=signedRetainedReader({pool:readerPool,profile,consent,current,basis:{select:()=>null,retained:()=>[]},actor_id,source_ref:consent.owner_ref});
   const serviceCurrent=async()=>{try{const token=await service.reader.getCredential();return !!token&&current()&&await service.reader.authority.grantCurrent(token);}catch{return false;}};
   const isJoint=!!consent.generic_joint_side_band_p_approval_ref;
-  let source,asset,band,pAsset,joint,post,timer=null,refreshing=false,ended=false,lastAnnounced=null;
+  let source,asset,band,pAsset,joint,post,bindScope,timer=null,refreshing=false,ended=false,lastAnnounced=null;
   const close=async()=>{if(ended)return;ended=true;clearInterval(timer);try{await post?.close();joint?.bindJournal(null);await band?.close();await asset?.close();await pAsset?.close();await source?.close();}finally{service.close();}};
   try{
    if(isJoint)joint=createManagerLocalManitobaCoupledHostV1({pool:readerPool,writerPool,installation,consent,current,serviceCurrent,readAdmission:readCombinedAdmission,resourceIdentity:hash});
@@ -142,7 +161,9 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    }
    const assertBandAdmissionCurrent=async a=>{const expected=readBandAdmission();if(!expected||!isDeepStrictEqual(a,expected))return false;const again=await source.fieldSource.readCurrentBandSources();return !!again&&isDeepStrictEqual(again.field_access,cachedBandSources?.field_access)&&isDeepStrictEqual(again.lot,cachedBandSources?.lot)&&isDeepStrictEqual(readBandAdmission(),a);};
    const assertQualificationCurrent=q=>!!issuedQualification&&current()&&isDeepStrictEqual(q,issuedQualification.q)&&Date.now()<q.valid_until_ms&&source.fieldSource.assertBandFieldAccessCurrent(issuedQualification.field_access)&&source.fieldSource.assertFertilizerLotCurrent(issuedQualification.lot)&&issuedQualification.scienceCurrent();
-   async function readCombinedResources(req){
+   const readCombinedResources=req=>readResourcesForPhase(req,false);
+   const readPlanningResources=req=>readResourcesForPhase(req,true);
+   async function readResourcesForPhase(req,planning){
     const selected=Array.isArray(req?.candidate_ids)?req.candidate_ids:[];
     if(!selected.length)return null; // no selected candidate, not a zero resource assertion
     if(!isBand&&!joint&&!post)return asset.planning.readSimulatedResources(req);
@@ -152,6 +173,7 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
     if(!post?.settled()&&isJoint&&selected.includes('P_BASE_REFERENCE'))requests.push(pAsset.planning.readSimulatedResources({...req,candidate_ids:['P_BASE_REFERENCE']}));
     const parts=(await Promise.all(requests)).filter(Boolean);
     if(post?.settled())parts.push(...await post.readResources(req));
+    else if(planning)return current()?combineCurrentPlanningResourcesV1(req,parts):null;
     return current()?combineCurrentNativeResourceSnapshotsV1(req,parts):null;
    }
    if(joint){const {prepareManagerLocalJointSideBandPAssetV1}=await import('./manager-local-joint-side-band-p-asset.mjs');pAsset=prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,installation,consent,current,serviceCurrent,readAdmission:readCombinedAdmission,fieldSource:{...source.fieldSource,readCurrentPBandAdmission:joint.readPAdmission,assertPBandAdmissionCurrent:joint.compareP,assertPBandPinCurrent:joint.assertPBandPinCurrent,assertSeedPathPinCurrent:joint.assertSeedPathPinCurrent,assertSeedPathCurrent:joint.assertSeedPathCurrent,assertPBandAndSeedPathCurrent:joint.assertPBandAndSeedPathCurrent,assertJointSowingSourceCurrent:joint.assertJointSourceCurrent},journal:rawJournal});}
@@ -165,7 +187,8 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
    joint?.setAssets({seedAsset:asset,band,pAsset});
    if(hasLocalGenericSowingCombinationV1(consent)){
     const completionScope=registeredCapabilityProviders?.COMPLETION_SCOPE;
-    if(completionScope?.kind==='INDEPENDENT_COMPLETE_MODELED_SCOPE'&&typeof completionScope.bindConsent==='function')try{await completionScope.bindConsent({profile,consent,current,readAdmission,readerPool,writerPool});}catch{console.log('LOCAL_COMPLETE_MODELED_SCOPE_REFERENCE_HOLD');}
+    bindScope=createCompletionScopeBindingV1(completionScope,{profile,consent,current,readAdmission,readerPool,writerPool},serviceCurrent);
+    await bindScope();
     const nativeIdentityReader=createManagerAutonomousNativeReaderV1(service.reader);
     post=createManagerLocalPostSowingCapabilityPortsV1({registry:registeredCapabilityProviders,infrastructure,profile,consent,current,serviceCurrent,readPolicy,readAdmission:readCombinedAdmission,installation,service,readSettledSowingOrigin,readCurrentProgram,readCurrentThermalIdentity:source.readCurrentSettledCropIdentity??nativeIdentityReader.readCurrentThermalIdentity,readCurrentHarvestIdentity:source.readCurrentSettledCropIdentity,readCurrentPhenologyCropIdentity:source.readCurrentSettledCropIdentity?async(...a)=>{const i=await source.readCurrentSettledCropIdentity(...a);return i?{...i,scope:{...i.scope,program_fact_id:i.program_fact_id}}:null;}:undefined,readCurrentSnapshot:()=>createManagerAutonomousNativeReaderV1(service.reader).readSnapshot(),readCurrentSeasonJournal:()=>activeSeasonJournal,readCurrentSeasonResources:readCombinedResources,readModeledSowingEffectProof:r=>asset.fieldWork.readModeledSowingEffectProof(r),readModeledJointPEffectCurrent:r=>pAsset?.confirmModeledReceiptEffect(r)??Promise.resolve(false)});
     const oldBasis=service.reader.sources.basis,oldAssert=service.reader.sources.assertCurrent;
@@ -189,13 +212,21 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
     if(!r||r.source!=='test-only/independent-modeled-spring-band-n-qualification/v1'||!isDeepStrictEqual(r.record_json,record)||new Date(r.occurred_at).getTime()!==q.observed_at_ms||!current()||!await serviceCurrent()||!await assertBandAdmissionCurrent(cap.admission))return null;
     issuedQualification={q,field_access:fieldSource.field_access,lot:fieldSource.lot,scienceCurrent:fieldSource.assertNutritionCurrent};return assertQualificationCurrent(q)?q:null;
    };
-   service.reader.planning=isBand||joint||post?{mode:'TEST_ONLY',readSimulatedResources:readCombinedResources,...(isBand?{readModeledSpringBandNQualification}:{}),...(joint?{readCurrentWorkScience:joint.captureOriginalWorkScience,readCurrentCoupledSowingRelease:joint.readCurrentCoupledRelease}:{})}:asset.planning;
+   service.reader.planning=isBand||joint||post?{mode:'TEST_ONLY',readSimulatedResources:readPlanningResources,...(isBand?{readModeledSpringBandNQualification}:{}),...(joint?{readCurrentWorkScience:joint.captureOriginalWorkScience,readCurrentCoupledSowingRelease:joint.readCurrentCoupledRelease}:{})}:asset.planning;
    const fieldWork=isBand?{...asset.fieldWork,ports:{...asset.fieldWork.ports,...band.fieldWork.ports,bindings:[...asset.fieldWork.ports.bindings,...band.fieldWork.ports.bindings],readResources:readCombinedResources},...(typeof band.fieldWork.preflightPreparedModeledMeasure==='function'?{preflightPreparedModeledMeasure:work=>work.candidate_id==='N_BASE_REFERENCE'?band.fieldWork.preflightPreparedModeledMeasure(work):Promise.resolve(null)}:{}),assertModeledSpringBandNQualificationCurrent:band.fieldWork.assertModeledSpringBandNQualificationCurrent,readModeledSpringBandNEffectCurrent:band.fieldWork.readModeledSpringBandNEffectCurrent,assertSourceCurrent:source.fieldSource.assertSourceCurrent,...(joint?{bindCurrentCoupledJournalReader:r=>{activeCoupledJournal=r;joint.bindJournal(r);},assertModeledJointSideBandPQualificationCurrent:pAsset.assertCurrent,readModeledJointPEffectCurrent:pAsset.confirmModeledReceiptEffect}:{}),emitModeledDeviceReceipt:w=>(w.candidate_id==='N_BASE_REFERENCE'?band:asset).fieldWork.emitModeledDeviceReceipt(w),applyModeledReceipt:async r=>{const ref=await (r.prepared.candidate_id==='N_BASE_REFERENCE'?band:asset).fieldWork.applyModeledReceipt(r);if(joint&&ref&&r.prepared.candidate_id==='N_BASE_REFERENCE')await joint.settleN(r);return ref;},confirmModeledReceiptEffect:r=>(r.prepared.candidate_id==='N_BASE_REFERENCE'?band:asset).fieldWork.confirmModeledReceiptEffect(r)}:asset.fieldWork;
    if(!isBand&&(joint||post)){fieldWork.ports.readResources=readCombinedResources;if(joint){fieldWork.bindCurrentCoupledJournalReader=r=>{activeCoupledJournal=r;joint.bindJournal(r);};fieldWork.assertModeledJointSideBandPQualificationCurrent=pAsset.assertCurrent;fieldWork.readModeledJointPEffectCurrent=pAsset.confirmModeledReceiptEffect;}}
    if(post)fieldWork.bindCurrentSeasonJournalReader=r=>{activeSeasonJournal=r;};
    return {reader:service.reader,fieldWork,close,...(post?.harvestModel?{harvestModel:post.harvestModel}:{}),...(post?.capabilityCombination?{capabilityCombination:post.capabilityCombination}:{}),ports:{clock:Date.now,...(post?.irrigationPorts??{virtual:{clock:Date.now,grantCurrent:async()=>false},resolveVirtualInputs:async()=>null,applyModeledReceipt:async()=>{throw Error('LOCAL_GENERIC_SOWING_IRRIGATION_DENIED');}}),
     latestObservationRef:()=>post?.settled()?post.latestObservationRef():source.latestObservationRef(),subscribe(notify){
-     const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{if(post){const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}await refreshCurrentSowingObservationNotificationV1({source,asset,band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP(),current:()=>!ended&&current()&&!post?.settled(),announce:next=>{if(next.pin!==lastAnnounced){lastAnnounced=next.pin;notify(next.ref);}}});}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};
+     const tick=async()=>{if(ended||refreshing||!current())return;refreshing=true;try{
+      // An already claimed pre-sowing operation owns the source window.
+      // Notification refreshes add no authority; defer this background
+      // work until the original receipt resolves. Independent source
+      // producers and work/receipt validity checks keep running normally.
+      if(joint&&!post?.settled()&&activeCoupledJournal){
+       if(asset.resourceRefreshDeferred()||band?.resourceRefreshDeferred()||(await activeCoupledJournal.readWorkReceiptState())?.work_pending===true)return;
+      }
+      if(post){await bindScope();const r=await post.refresh();if(post.settled()){if(r&&r!==lastAnnounced){lastAnnounced=r;notify(r);}return;}}await refreshCurrentSowingObservationNotificationV1({source,asset,band:isBand?band:null,pAsset:joint?pAsset:null,refreshBandAdmission,refreshP:()=>joint.refreshP(),deferRefresh:()=>asset.resourceRefreshDeferred()||band?.resourceRefreshDeferred(),current:()=>!ended&&current()&&!post?.settled(),announce:next=>{if(next.pin!==lastAnnounced){lastAnnounced=next.pin;notify(next.ref);}}});}catch{console.log('LOCAL_GENERIC_SOWING_RESOURCE_WAIT');}finally{refreshing=false;}};
      timer=setInterval(()=>void tick(),Math.max(1000,Math.min(consent.interval_ms,5000)));void tick();return()=>{clearInterval(timer);timer=null;};
     },onOutcome(){},onError(){console.error('LOCAL_GENERIC_SOWING_HOLD','INDEPENDENT_CURRENT_SOURCE_OR_RESOURCE_UNAVAILABLE');}}};
   }catch(error){await close();throw error;}

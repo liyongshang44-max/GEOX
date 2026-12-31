@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {validateObservedSimulatedMeasureReceiptIntegrityV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
-import {validGenericSettledI1SourceProofV1 as valid,createManagerI1ClosedHourNativeSourceV1 as producer} from '../../../apps/server/src/services/manager_i1_closed_hour_native_source_v1.ts';
+import {validGenericSettledI1SourceProofV1 as valid,validGenericSettledI1ModeledSeasonPeriodV1 as validPeriod,createManagerI1ClosedHourNativeSourceV1 as producer} from '../../../apps/server/src/services/manager_i1_closed_hour_native_source_v1.ts';
 import {prepareManagerLocalI1ClosedHourSimulationV1 as provider} from './manager-local-i1-closed-hour-simulation.mjs';
 // Synthetic shape/integrity fixture only. It does not establish scientific
 // method applicability, actual settled field evidence or native publication.
@@ -44,4 +44,13 @@ test('settled provider needs separate independent live ports; revoked source no 
  assert.throws(()=>provider(p),/GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED/);
  const s=provider({...p,readCurrentSettledStage:()=>{calls++;return null;},assertCurrentSettledStage:()=>false});
  assert.equal((await s.refresh()).reason,'MCFT_I1_SOURCE_REVOKED');assert.equal(s.readCurrentLogicalHour(),null);assert.equal(await s.readCycleProof('unknown'),null);assert.equal(calls,0);s.close();
+});
+
+test('independent settled modeled season period uses its original dates, never the actual closed H',()=>{
+ const season={start_date:'2027-05-01',end_date:'2027-10-31'},source={modeled_sowing_day:'2027-05-10',logical_as_of:'2027-07-20T12:00:00.000Z',days:Array.from({length:71},(_,i)=>({logical_day:new Date(Date.parse('2027-05-10T00:00:00.000Z')+i*86400000).toISOString().slice(0,10)}))};
+ assert.equal(validPeriod(source,season),true);
+ for(const bad of [{...source,logical_as_of:'2026-12-30T18:00:00.000Z'},{...source,logical_as_of:'2027-07-21T12:00:00.000Z'},{...source,logical_as_of:'2027-07-20T00:00:00.000Z'},{...source,modeled_sowing_day:'2027-02-30'},{...source,days:[]},{...source,days:[...source.days.slice(0,-1),{logical_day:'2027-07-18'}]}])assert.equal(validPeriod(bad,season),false);
+ assert.equal(validPeriod(source,{...season,start_date:'2027-05-11'}),false);
+ assert.equal(validPeriod(source,{...season,end_date:'2027-07-19'}),false);
+ assert.equal(validPeriod(source,{...season,end_date:'2027-07-20'}),true);
 });

@@ -162,9 +162,37 @@ test('A independent native raw publisher and world source retain exact current i
   const raw=mod.createManagerLocalAIndependentHarvestRawSourceV1({readerPool:pool,writerPool,consent,current:()=>live,readRawAdmission:()=>rawAdmission,readSourceOriginal,readDeviceBindings});assert(raw);
   const p=await raw.publish(chronology,identity);assert(p);assert.equal(p.events.length,11);assert(p.events.every(x=>x.wall_observed_at_ms>=now));assert.equal(digest(await raw.publish(chronology,identity)),digest(p));
   const readEvidence=db=>mod.readManagerSettledAHarvestEvidenceV1(db,{consent,chronology,identity,...raw,readDeviceBindings});const evidence=await readEvidence(pool);assert(evidence);
+  const trace=async(reader,patch={},alterRows=(rows:any[])=>rows)=>{
+   let rawSelects=0,totalSelects=0;
+   const traced={query:async(sql:string,args:any[]=[])=>{totalSelects++;const result=await pool.query(sql,args);if(sql==='SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])'){rawSelects++;return {...result,rows:alterRows(result.rows)};}return result;}};
+   const t=performance.now(),v=await reader(traced,{consent,chronology,identity,...raw,readDeviceBindings,...patch});
+   return {value:v,rawSelects,totalSelects,elapsed_ms:performance.now()-t};
+  };
+  const newProof=await trace(mod.readManagerSettledAHarvestEvidenceV1);
+  assert.equal(digest(evidence),digest(newProof.value));assert.equal(newProof.rawSelects,1);assert.equal(newProof.totalSelects,4);
+  console.log('A_HARVEST_BATCH_RAW_QUERY_PROFILE',{rawSelects:newProof.rawSelects,totalSelects:newProof.totalSelects,elapsedMs:newProof.elapsed_ms,sameEvidence:true});
+  const freshSource=await raw.readCurrentIndependentSource(pool,{chronology,identity});
+  const dup=structuredClone(freshSource);dup.events[1].raw_fact_ids[0]=dup.events[0].raw_fact_ids[0];
+  const wrongRole=structuredClone(freshSource);wrongRole.events[0].role='invalid';
+  const stale=structuredClone(freshSource);stale.events[0].wall_observed_at_ms=chronology.latest_thermal_retained_at_ms;
+  const mixed=structuredClone(freshSource);mixed.events[0].device_id='foreign-device';
+  for(const modified of [dup,wrongRole,stale,mixed]){
+   // Untrusted malformed source seam: even with a positive outer assertion,
+   // exact per-role/per-event validation must independently deny.
+   const patch={readCurrentIndependentSource:async()=>modified,assertIndependentSourceCurrent:async()=>true};
+   for(const reader of [mod.readManagerSettledAHarvestEvidenceV1])assert.equal((await trace(reader,patch)).value,null);
+  }
+  for(const reader of [mod.readManagerSettledAHarvestEvidenceV1]){
+   for(const alter of [r=>r.slice(1),r=>[...r,r[0]],r=>r.map(x=>x.record_json?.payload?.metric!=='scenario_calendar_sha256'?x:{...x,record_json:{...x.record_json,payload:{...x.record_json.payload,value:'wrong'}}}),r=>r.map((x,j)=>j?x:{...x,record_json:{...x.record_json,entity:{...x.record_json.entity,tenant_id:'foreign'}}})])assert.equal((await trace(reader,{},alter)).value,null);
+   assert.equal((await trace(reader,{readDeviceBindings:async ids=>(await readDeviceBindings(ids)).map((b,j)=>j?b:{...b,role:'WRONG'})})).value,null);
+   assert.equal((await trace(reader,{assertIndependentSourceCurrent:async()=>false})).value,null);
+   assert.equal((await trace(reader,{clock:()=>until})).value,null);
+  }
+  console.log('A_HARVEST_BATCH_RAW_NEGATIVES',{duplicate_ref:true,wrong_role:true,stale:true,foreign_device:true,missing_raw:true,duplicate_raw:true,calendar_hash_changed:true,cross_tenant_raw:true,binding_revoked:true,source_revoked:true,expired:true});
   const readRetainedOriginals=async()=>({source:readFileSync(path+'/manitoba-harvest.html'),copyright:readFileSync(path+'/manitoba-copyright.html'),rights:readFileSync(path+'/OpenMB-Information-Data-Use-Licence.pdf'),growth:readFileSync(growth)});
   let nativeZero:any=null;
-  const w=await mod.prepareManagerLocalSettledAHarvestWorldPortsV1({readerPool:pool,writerPool,consent,current:()=>live,readWorldAdmission:()=>worldAdmission,readSourceOriginal,readCurrentEvidence:readEvidence,assertSourceCurrent:async(db,e)=>digest(await readEvidence(db))===digest(e),readDeviceBindings,readCurrentPriorOperations:async()=>nativePrior(),readCurrentCompositeResourceSnapshot:async()=>nativeZero,assertCompleteCurrentScope:async()=>live&&prior,emitStorageObservation:raw.emitStorageObservation,retainStorageObservation:raw.retainStorageObservation,readRetainedOriginals});
+  const openWorld=()=>mod.prepareManagerLocalSettledAHarvestWorldPortsV1({readerPool:pool,writerPool,consent,current:()=>live,readWorldAdmission:()=>worldAdmission,readSourceOriginal,readCurrentEvidence:readEvidence,assertSourceCurrent:async(db,e)=>digest(await readEvidence(db))===digest(e),readDeviceBindings,readCurrentPriorOperations:async()=>nativePrior(),readCurrentCompositeResourceSnapshot:async()=>nativeZero,assertCompleteCurrentScope:async()=>live&&prior,emitStorageObservation:raw.emitStorageObservation,retainStorageObservation:raw.retainStorageObservation,readRetainedOriginals});
+   let w=await openWorld();
   try{const state=await w.refresh();assert(state,'independent initial state missing');assert.equal(state.recoverable_standing_wet_kg,53);assert.equal(state.simulated_grain_moisture_pct,24.8);assert.equal(digest(await w.refresh()),digest(state));assert.equal(digest(await w.readWorldState(pool)),digest(state));
    assert.equal(await w.runDevice(signed({...flags7,scope,program_fact_id,approval_ref:consent.approval_ref,world_ref:consent.generic_harvest_world_ref,device_id:devices.equipment,claim_ref:'no-original-claim',window_sha256:'a'.repeat(64),before_state_sha256:state.content_sha256,max_transfer_kg:50,started_at_ms:Date.now(),latest_finish_ms:Date.now()+10000})),null);
    assert.equal(await w.readCurrentModeledCropEndpoint(),null);
@@ -176,7 +204,8 @@ test('A independent native raw publisher and world source retain exact current i
    const epoch=createProductHostEpochV1({pool:writerPool as any,scope:scope7,actor_id:consent.actor_id,approval_ref:consent.approval_ref,valid_until_ms:until,lease_duration_ms:60000,clock:Date.now,...isoFlags});assert(await epoch.claim());
    const j=createIsolatedAutonomousProductJournalV1({pool:writerPool as any,scope:scope7,actor_id:consent.actor_id,approval_ref:consent.approval_ref,valid_until_ms:until,max_model_water_m3:0,max_model_operations:0,harvest_observation_limit:4,harvest_crop_code:'CORN',generic_harvest_approval_ref:consent.generic_harvest_approval_ref,generic_harvest_observation_approval_ref:consent.generic_harvest_observation_approval_ref,generic_harvest_world_ref:consent.generic_harvest_world_ref,generic_harvest_max_operations:4,generic_harvest_max_total_kg:200,generic_harvest_cost_semantics:consent.generic_harvest_cost_semantics,scenario_not_before_ms:consent.created_at_ms,interval_ms:5000,require_product_consent_journal:true,host_epoch:epoch,seasonCompletionEvidence:w.seasonCompletionEvidence,grantCurrent:()=>live,clock:Date.now,...isoFlags});
    let negativeFixture=true,missingBundle=false,bundleReads=0,negativeReads=0;
-   const adapter=await mod.prepareManagerLocalGenericHarvestProviderV1({readerPool:pool,writerPool,consent,current:()=>live,readCurrentIdentity:async()=>identity,readCurrentEvidence:readEvidence,readCurrentSourceBundle:async db=>{bundleReads++;if(missingBundle)return null;const e=await readEvidence(db);return e?{identity,evidence:e}:null;},readRetainedOriginals,assertSourceCurrent:async(db,e)=>digest(await readEvidence(db))===digest(e),readSettledHarvestOrigin:async()=>chronology,readIndependentAImmaturity:async()=>{negativeReads++;return negativeFixture;},...w});
+   const openAdapter=()=>mod.prepareManagerLocalGenericHarvestProviderV1({readerPool:pool,writerPool,consent,current:()=>live,readCurrentIdentity:async()=>identity,readCurrentEvidence:readEvidence,readCurrentSourceBundle:async db=>{bundleReads++;if(missingBundle)return null;const e=await readEvidence(db);return e?{identity,evidence:e}:null;},readRetainedOriginals,assertSourceCurrent:async(db,e)=>digest(await readEvidence(db))===digest(e),readSettledHarvestOrigin:async()=>chronology,readIndependentAImmaturity:async()=>{negativeReads++;return negativeFixture;},...w});
+   let adapter=await openAdapter();
    adapter.harvestModel.bindCurrentSettledSowingOriginReader(async()=>nativePrior());
    // Routing-only injected negative seam; real independent proof is tested in
    // the immutable original fixture. No false physical/season evidence.
@@ -190,17 +219,38 @@ test('A independent native raw publisher and world source retain exact current i
    assert.equal((await adapter.harvestModel.readCurrentQualifications(scope,program_fact_id)).length,1,'existing pin always rechecked; negative seam cannot replace it');assert(bundleReads>previousBundleReads);assert.equal(negativeReads,3);negativeFixture=false;
    console.log('A_NEW_QUALIFICATION_NEGATIVE_ROUTE',{empty_bundle_reads:0,unknown_bundle_reads:unknownReads,positive_bundle_reads:previousBundleReads-unknownReads,existing_pin_bundle_reads:bundleReads-previousBundleReads,existing_pin_rechecks:true});
    const amounts:number[]=[],effects:SimulatedHarvestDeviceEffectV1[]=[];let retained=state;
+   const checkHeldRestart=async()=>{
+    const count=async()=>(await query('SELECT count(*)::int n FROM facts')).rows[0].n;
+    const before=await count(),probe=await openWorld();
+    try{
+     assert.equal(await probe.refresh(),null);
+     assert.equal(await probe.readWorldState(pool),null);
+     assert.equal(await count(),before);
+    }finally{await probe.close();}
+   };
    while(retained.recoverable_standing_wet_kg>0){
     assert(amounts.length<consent.generic_harvest_max_operations);const selected=await adapter.refresh();assert(selected,'A independent current harvest selection absent');
     const request={scope,program_fact_id,candidate_ids:['TEST_ONLY_HARVEST_WORK']};const q=await adapter.harvestModel.readCurrentQualifications(scope,program_fact_id),resources=await adapter.planning.readSimulatedResources(request);
     const plan=projectManagerAutonomousSeasonPlanV1({scope,program_fact_id,crop_code:'CORN',planned_area_ha:1,season_start:'2030-04-01',season_end:day,preview:{status:'CURRENT_REFERENCE_PREVIEW',decision_time:new Date(now).toISOString(),input_sha256:'a'.repeat(64),test_only:true,action_authority:false,production_eligible:false,persisted:false,candidates:[]},resources,engineering_qualifications:q,now_ms:Date.now()});
     const cp={scope,program_fact_id,approval_ref:consent.approval_ref,revision:amounts.length+1,source_event_ref:selected.source_event_ref,state:'WAIT' as const,reason:'CURRENT_REFERENCE_RECHECK',checked_at_ms:Date.now(),next_check_at_ms:Date.now()+5000,candidate_ids:[],plan_review:plan,...flags};
     await j.checkpoint.persist(amounts.length,cp);const selection=await adapter.harvestModel.readCurrentSelection(cp);assert(selection);const claimed=await j.claimHarvest(selection,adapter.harvestModel.current);assert.equal(claimed.status,'CLAIMED',JSON.stringify(claimed));assert.equal(await w.readCurrentModeledCropEndpoint(),null);
+    if(!amounts.length)await checkHeldRestart();
     const run=await adapter.harvestModel.runClaim(claimed.claim);assert(run);const effect=await j.commitHarvestEffect(claimed.claim.claim_ref,run,adapter.harvestModel.current);assert.equal(effect.status,'EFFECT_RECORDED',JSON.stringify(effect));
     const durable=await j.readHarvestModelState({scope:scope7,actor_id:consent.actor_id}),rp={grantCurrent:()=>live,readCommittedEffect:()=>durable?.effect??null,assertAfterStateCurrent:(s:SimulatedHarvestDeviceStateV1)=>digest(s)===digest(durable?.after_state)};
     const rawPlan=(await import('./manager_simulated_harvest_device_effect_v1.js')).projectCommittedHarvestDeviceRawV1(effect.effect,rp);assert.equal(rawPlan.status,'SIMULATED_HARVEST_RAW_READY');assert(await adapter.harvestModel.emitCommittedRaw(rawPlan));
     const observed=await consume({scope,program_fact_id,crop_code:'CORN',approval_ref:consent.approval_ref,claim:claimed.claim,effect:effect.effect},{...rp,observationGrantCurrent:adapter.harvestModel.observationCurrent,claimCurrent:c=>digest(c)===digest(claimed.claim),observation:{...adapter.harvestModel.observation,clock:Date.now},recordHarvest:(receipt,current)=>j.recordHarvest(receipt,{claim_ref:claimed.claim.claim_ref,binding:adapter.harvestModel.observation.bindings[0],current,observationCurrent:adapter.harvestModel.observationCurrent})});assert.equal(observed.status,'SIMULATED_HARVEST_OBSERVATION_RECORDED');
+    if(!amounts.length)await checkHeldRestart();
     effects.push(effect.effect);amounts.push(effect.effect.simulated_grain_mass_kg);retained=await w.refresh();assert(retained);
+    if(amounts.length===1){
+     assert(retained.recoverable_standing_wet_kg>0);
+     adapter.close();await w.close();
+     const priorCount=(await query('SELECT count(*)::int n FROM facts')).rows[0].n;
+     prior=false;await checkHeldRestart();prior=true;
+     w=await openWorld();
+     assert.deepEqual(await w.refresh(),retained,'restart must recover the exact nonzero routed state');
+     assert.equal((await query('SELECT count(*)::int n FROM facts')).rows[0].n,priorCount);
+     adapter=await openAdapter();adapter.harvestModel.bindCurrentSettledSowingOriginReader(async()=>nativePrior());
+    }
    }
    const endpoint=await w.readCurrentModeledCropEndpoint();assert(endpoint,'actual independent modeled endpoint not retained');assert.equal(endpoint.evidence.remaining_standing_wet_kg,0);assert.equal(endpoint.evidence.crop_presence,'NO_ACTIVE_MODELED_GRAIN_CROP_REMAINS');assert.equal(endpoint.evidence.water_no_work_established,false);assert.equal(endpoint.evidence.route_source_refs.length,amounts.length*3);assert.equal(amounts.reduce((a,b)=>a+b,0),53);
    nativeZero=await adapter.planning.readSimulatedResources({scope,program_fact_id,candidate_ids:['TEST_ONLY_HARVEST_WORK']});assert(nativeZero);assert.equal(digest(nativeZero),endpoint.evidence.native_harvest_resource_snapshot_sha256);
@@ -264,6 +314,7 @@ test('A independent native raw publisher and world source retain exact current i
    // Original retained route custody cannot be replaced by standing=0,
    // even when the exact endpoint fact remains present.
    await query('DELETE FROM public.facts WHERE fact_id=$1',[endpoint.evidence.route_source_refs.at(-1)]);assert.equal(await w.readCurrentModeledCropEndpoint(),null);
+   await checkHeldRestart();
    adapter.close();console.log('A_ACTUAL_MODELED_GRAIN_ENDPOINT_READBACK',{amounts,standing:0,routes:endpoint.evidence.route_source_refs.length,water_no_work_established:false,actual_crop_termination_established:false,test_only:true});
   }finally{await w.close();raw.close();}
  }finally{await db.close();}
@@ -502,6 +553,34 @@ for(const initialStanding of [900,200])test('original generic harvest-only produ
    const invalid=await retainOperating(evidence,'bad-voucher',{approval_ref:approval});
    assert.equal(await currentOperating(),undefined,'route authorization cannot substitute for independent voucher admission');
    await query("DELETE FROM public.facts WHERE fact_id='bad-voucher'");
+   // Independent vouchers record two deliveries from a batch at different
+   // observed prices; another batch has only a partial verified delivery.
+   const lines=[
+    {kind:'COST',source_ref:'independent-dryer-voucher',line_ref:'1',occurred_on:'2030-10-10',item:'drying',amount_minor:5000,currency:'USD'},
+    {kind:'SALE',source_ref:'independent-buyer-voucher',line_ref:'1',occurred_on:'2030-10-10',item:'grain',quantity:40,unit:'kg',amount_minor:4000,currency:'USD'},
+    {kind:'SALE',source_ref:'independent-buyer-voucher',line_ref:'2',occurred_on:'2030-10-11',item:'grain',quantity:68,unit:'kg',amount_minor:7480,currency:'USD'},
+    {kind:'SALE',source_ref:'independent-buyer-voucher',line_ref:'3',occurred_on:'2030-10-12',item:'grain',quantity:20,unit:'kg',amount_minor:1900,currency:'USD'}
+   ];
+   const allocations=lines.slice(1).map((v,i)=>({source_ref:v.source_ref,line_ref:v.line_ref,batch_ref:batches[i===2?1:0].batch_ref,quantity_kg:v.quantity!}));
+   await retainOperating(evidence,'partial-voucher',{records:{program_id:scope.program_id,program_fact_id,lines},sale_allocations:allocations});
+   const partial=await currentOperating();assert(partial&&partial.status==='MODEL_OPERATING_PENDING_REFERENCE');
+   assert.equal(partial.modeled_stored_dry_kg,180);assert.equal(partial.modeled_sold_dry_kg,128);
+   assert.equal(partial.modeled_unsettled_dry_kg,52);assert.equal(partial.modeled_remaining_unsold_kg,null);
+   assert.deepEqual(partial.pending_reasons,['INDEPENDENT_SALE_COVERAGE_INCOMPLETE']);
+   assert.deepEqual(partial.years,[{year:'2030',totals:[{currency:'USD',modeled_cost_minor:5000,modeled_sales_minor:13380,modeled_difference_minor:8380}]}]);
+   assert.equal(partial.actual_cost,null);assert.equal(partial.actual_revenue,null);assert.equal(partial.current_season_close_authority,false);
+   assert.deepEqual(await currentOperating(),partial);
+   await query("INSERT INTO public.facts SELECT 'competing-partial-voucher',occurred_at,source,record_json FROM public.facts WHERE fact_id='partial-voucher'");
+   assert.equal(await currentOperating(),undefined);
+   await query("DELETE FROM public.facts WHERE fact_id IN ('competing-partial-voucher','partial-voucher')");
+   await retainOperating(evidence,'cost-only-voucher',{records:{program_id:scope.program_id,program_fact_id,lines:[lines[0]]},sale_allocations:[]});
+   const costOnly=await currentOperating();assert(costOnly&&costOnly.status==='MODEL_OPERATING_PENDING_REFERENCE');
+   assert.equal(costOnly.modeled_sold_dry_kg,null);assert.equal(costOnly.modeled_unsettled_dry_kg,180);assert.equal(costOnly.years[0].totals[0].modeled_sales_minor,null);
+   await query("DELETE FROM public.facts WHERE fact_id='cost-only-voucher'");
+   await retainOperating(evidence,'sale-only-voucher',{records:{program_id:scope.program_id,program_fact_id,lines:lines.slice(1)},sale_allocations:allocations});
+   const noCost=await currentOperating();assert(noCost&&noCost.status==='MODEL_OPERATING_PENDING_REFERENCE');assert.equal(noCost.years[0].totals[0].modeled_cost_minor,null);assert(noCost.pending_reasons.includes('INDEPENDENT_COST_VOUCHER_NOT_ESTABLISHED'));
+   await query("DELETE FROM public.facts WHERE fact_id='sale-only-voucher'");
+   console.log('PARTIAL_INDEPENDENT_OPERATING_VOUCHER_REFERENCE',{stored_kg:180,verified_sale_kg:128,unsettled_kg:52,recorded_cost_minor:5000,recorded_sales_minor:13380,actual_revenue:null,close_authority:false});
    const voucher=await retainOperating(evidence,'independent-sale-cost-voucher');
    const observedOperating=await currentOperating();assert(observedOperating);assert.equal(observedOperating.modeled_stored_dry_kg,180);assert.equal(observedOperating.modeled_sold_dry_kg,180);assert.equal(observedOperating.modeled_remaining_unsold_kg,0);
    assert.deepEqual(observedOperating.years,[{year:'2030',totals:[{currency:'USD',modeled_cost_minor:5000,modeled_sales_minor:18000,modeled_difference_minor:13000}]}]);

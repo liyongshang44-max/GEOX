@@ -11,6 +11,9 @@ import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customer
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const annualJourney=process.env.GEOX_TEST_ORIGINAL_PLAN_JOURNEY==='1';
+const historicalNameReuse=process.env.GEOX_TEST_HISTORICAL_UPLOAD_NAME_REUSE==='1';
+if(historicalNameReuse&&!annualJourney)throw Error('Historical original name reuse requires the original isolated annual fixture');
+const soilCarry=process.env.GEOX_TEST_SOIL_REPORT_CARRY==='1';
 const executionOnly=annualJourney||process.env.GEOX_F13_EVIDENCE_VIEW==='1';
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-whole-season-evidence');
@@ -24,14 +27,18 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,geojson_json jsonb,
  status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
- CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint);
+ CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,
  PRIMARY KEY(tenant_id,field_id,season_id));`);
+ if(soilCarry){
+  await db.exec('CREATE SCHEMA geox_manager_v1; CREATE ROLE geox_runtime_v1;');
+  await db.exec(await readFile('apps/server/db/migrations/product/2026_11_26_manager_persistence_v1.sql','utf8'));
+ }
  if(executionOnly)await db.exec(`
  CREATE TABLE public.operation_plan_index_v1(tenant_id text,project_id text,group_id text,field_id text,operation_plan_id text,status text,season_id text,program_id text,act_task_id text,receipt_fact_id text,source_fact_id text,updated_ts bigint);
  CREATE TABLE public.dispatch_queue_v1(tenant_id text,project_id text,group_id text,act_task_id text,queue_id text,command_id text,task_fact_id text,outbox_fact_id text,publish_fact_id text,ack_fact_id text,receipt_fact_id text,state text,dispatch_started bool,lease_until_ts bigint);
  `);
- const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rows:soilCarry?r.rows.map(row=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Uint8Array&&!Buffer.isBuffer(v)?Buffer.from(v):v]))):r.rows,rowCount:r.rows.length||r.affectedRows||0};};
  // PGlite uses one connection; serialize pooled transaction leases.
  let queue=Promise.resolve();
  const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>{release=ok});await prior;return {query,release};}};
@@ -39,7 +46,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:'TEST_ONLY 同季审计',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'whole-season-fixture',expires_at:expires,
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
-   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS']};
+   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(soilCarry?['UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
  const d=customerWorkspaceDirectory(()=>owner,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1);
@@ -84,6 +91,14 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
  await page.getByText('已有文档面积（可选）',{exact:true}).click();await page.getByLabel('首次田块登记面积').fill('20');
  await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');
+ if(soilCarry){
+  await tab('田块档案');
+  const field=rect('田块档案');
+  const polygon={type:'Polygon',coordinates:[[[5,52],[5.001,52],[5.001,52.001],[5,52.001],[5,52]]]};
+  await field.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});
+  const saved=apiResponse('PUT','/'+A);await field.getByRole('button',{name:'确认保存边界',exact:true}).click();await saved;
+  await expect(field.getByText(/边界已保存并完成原生回读/)).toBeVisible();
+ }
  const screen=name=>page.screenshot({path:join(output,name),fullPage:true});
  const planTab=()=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
  const captureReviewedBasis=async(field,program,initial)=>{
@@ -126,6 +141,36 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  await (await optionalPlanInput(page,'种子标签品种代码')).fill('TEST_ONLY_CULTIVAR');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
+ if(soilCarry){
+  await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+  await action('核对实际生产资料').click();await action('读取资料').click();
+  await page.getByLabel('来源说明',{exact:true}).fill('TEST_ONLY 实验室格式原件');
+  const date=new Date(Date.now()-86400000).toISOString().slice(0,10),csv=['sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method','A-report,'+date+',52.0005,5.0005,0,20,ph_water,6.2,pH,water_1_1',''].join('\n');
+  await page.getByLabel('CSV',{exact:true}).setInputFiles({name:'test-only-A-soil.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+  const soil='/'+A+'/soil-documents',up=apiResponse('POST',soil);await action('上传原始资料').click();const u=await(await up).json();
+  const card=page.getByRole('article',{name:'土壤报告版本'}).filter({hasText:'test-only-A-soil.csv'});
+  const confirm=apiResponse('POST',soil+'/'+u.document_id+'/confirm');await card.getByRole('button',{name:'确认报告记录（不是科学认证）',exact:true}).click();const report=await(await confirm).json();
+  await expect(page.getByText('报告确认已完成原生回读；尚非科学评价。',{exact:true})).toBeVisible();
+  await planTab();
+  const gen=rect('自动生成生产候选方案'),basisPost=apiResponse('POST','/'+A+'/decision-bases');await gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click();
+  const first=(await(await basisPost).json()).item;assert.equal(first.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+  const revise=async(value)=>{await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill(value);const put=apiResponse('PUT','/'+p.payload.program_id);await action('保存新版本').click();return (await(await put).json()).item;};
+  const get=async(path)=>page.evaluate(async path=>{const r=await fetch('/api/v1/manager/fields/'+path);return{status:r.status,body:await r.json()};},path);
+  const suffix=v=>A+'/programs/'+p.payload.program_id+'/versions/'+v+'/decision-bases';
+  const capture=apiResponse('POST','/'+A+'/decision-bases'),next=await revise('11');const second=(await(await capture).json()).item;
+  assert.equal(next.payload.revision.previous_fact_id,p.fact_id);assert.equal(second.basis.program_fact_id,next.fact_id);
+  if(process.env.GEOX_TEST_SOIL_CARRY_CONTROL==='1'){assert.equal(second.basis.manager_soil_report??null,null);console.log('OLD_NORMAL_REVISION_DROPS_CONFIRMED_REPORT');return;}
+  assert.equal(second.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);assert.equal(second.basis.manager_soil_report.candidate_sha256,first.basis.manager_soil_report.candidate_sha256);
+  await expect(action('返回农场')).toBeEnabled();
+  const secondRead=await get(suffix(next.fact_id));assert.equal(secondRead.status,200);assert.equal(secondRead.body.item.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+  owner.field_grants=owner.field_grants.filter(x=>x!=='READ_SOIL_DOCUMENT');owner.revision++;
+  const third=await revise('12');assert.equal(third.payload.revision.previous_fact_id,next.fact_id);
+  await expect(action('返回农场')).toBeEnabled();
+  const withheld=await get(suffix(third.fact_id));assert.equal(withheld.status,200);assert.equal(withheld.body.item??null,null);
+  owner.field_grants.push('READ_SOIL_DOCUMENT');owner.revision++;
+  const prior=await get(suffix(next.fact_id));assert.equal(prior.status,200);assert.equal(prior.body.item.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+  console.log('PASS_ORDINARY_SOIL_REPORT_CARRY_NO_RESELECTION_REVOKED_HOLD_PRIOR_EXACT');return;
+ }
  if(executionOnly){
   const {program_id,season_id}=p.payload;
   if(annualJourney){
@@ -134,6 +179,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
     expires_at:expires,actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
    await page.reload();await open('TEST_ONLY 田块 A');
   }
+  if(!historicalNameReuse){
   const ref={kind:'CASE',id:'fixture-case',version:1,content_hash:'sha256:'+'a'.repeat(64)};
   const fact=(fact_id,type,payload)=>({fact_id,type,payload:{...fscope,...payload}});
   const link={scope:fscope,case_ref:ref,server_verified:true,source_authority_ref:'native-plan:fixture-plan-fact',approval_request_fact_id:'request-fact',approval_decision_fact_id:'decision-fact',
@@ -168,7 +214,8 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   await expect(execution.getByText(/fixture-receipt/)).toHaveCount(0);
   console.log('TEST_ONLY_ORIGINAL_PROGRAM_CREATED; UNKNOWN_TO_RECEIPT; NEW_INDEX_HEAD_RETAINS_IMMUTABLE_ORIGIN; CROSS_PROGRAM_AND_REVOKED_HIDDEN');
   if(!annualJourney)return;
-  await planTab(); // B-Line receipt review finished; administrative close is on the original FOP plan.
+  }
+  await planTab();if(historicalNameReuse)await page.getByLabel('已有经营计划').selectOption(program_id); // B-Line receipt review finished; administrative close is on the original FOP plan.
   await page.getByLabel('作物季关闭原因',{exact:true}).fill('TEST_ONLY 已过计划结束日，开始年度核算。');
   const closing=apiResponse('POST','/historical-production/'+season_id+'/close');
   await action('确认关闭作物季').click();await closing;
@@ -183,6 +230,50 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   await historic.getByLabel('实际收获面积 ha',{exact:true}).fill('20');
   await historic.getByLabel('实际收获重量',{exact:true}).fill('120');
   await historic.getByLabel('重量单位',{exact:true}).selectOption('t');
+  if(historicalNameReuse){
+   const fileName='TEST_ONLY-harvest-voucher.txt',bytes=Buffer.from('TEST_ONLY retained harvest document, no actual farm claim');
+   const source=historic.getByLabel('资料来源或凭证名称',{exact:true}),sourceDay=historic.getByLabel('资料日期',{exact:true});
+   const upload=historic.locator('input[type=file]').last(),save=historic.getByRole('button',{name:'保存资料',exact:true});
+   assert.equal(await source.inputValue(),'');assert.equal(await sourceDay.inputValue(),'');
+   await historic.evaluate(box=>{
+    const c={source_name_input_events:0,upload_change_events:0,source_date_input_events:0,save_click_events:0};window.__historicalNameReuseCounts=c;
+    for(const kind of ['input','change'])box.addEventListener(kind,e=>{if(e.target?.closest('label')?.textContent?.startsWith('资料来源或凭证名称'))c.source_name_input_events++;if(e.target?.closest('label')?.textContent?.startsWith('资料日期'))c.source_date_input_events++;});
+    box.addEventListener('change',e=>{if(e.target?.type==='file')c.upload_change_events++;});
+    box.addEventListener('click',e=>{if(e.target?.closest('button')?.textContent?.trim()==='保存资料')c.save_click_events++;});
+   });
+   await upload.setInputFiles({name:fileName,mimeType:'text/plain',buffer:bytes});
+   await expect(source).toHaveValue(fileName);
+   await expect(sourceDay).toHaveValue('');
+   assert.equal(await sourceDay.evaluate(e=>e.required&&e.validity.valueMissing),true);
+   const path='/api/v1/manager/fields/'+A+'/historical-production/'+season_id;
+   const readSaved=()=>page.evaluate(async url=>(await (await fetch(url)).json()).item,path);
+   const old=await readSaved();assert.equal(old.current,null);
+   await sourceDay.fill('2025-11-07');
+   const ack=apiResponse('POST','/historical-production/'+season_id);
+   await save.click();const response=await ack;assert.equal(response.status(),200,await response.text());
+   await expect(historic.getByText('已保存并回读确认')).toBeVisible();
+   const saved=await readSaved(),r=saved.current.record;
+   assert.equal(saved.versions.length,1);assert.equal(r.source_ref,fileName);assert.equal(r.original_name,fileName);assert.equal(r.original_base64,bytes.toString('base64'));assert.equal(r.source_date,'2025-11-07');assert.equal(r.source_kind,'RETAINED_ORIGINAL');assert.equal(r.planting_date,null);
+   const posted=response.request().postDataJSON();
+   const rights=[...owner.r2_historical_production.actions];owner.r2_historical_production.actions=rights.filter(x=>x!=='WRITE_HISTORICAL_PRODUCTION');owner.revision++;
+   try{const denied=await page.evaluate(async({path,body})=>{
+    const {csrf}=await fetch('/api/session').then(r=>r.json());const z=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':csrf},body:JSON.stringify(body)});return z.status;
+   },{path,body:posted});assert.equal(denied,403);}finally{owner.r2_historical_production.actions=rights;owner.revision++;}
+   assert.equal((await readSaved()).versions.length,1);
+   const c=await page.evaluate(()=>window.__historicalNameReuseCounts);
+   assert.equal(c.source_name_input_events,0);assert.equal(c.upload_change_events,1);assert.equal(c.source_date_input_events>0,true);assert.equal(c.save_click_events,1);
+   // Existing source reference wins when adding a different original to a
+   // correction draft. Leave this draft unsaved; exact existing fact remains.
+   await historic.getByRole('button',{name:'更正资料',exact:true}).click();
+   await expect(source).toHaveValue(fileName);
+   await source.fill('TEST_ONLY independent reference already supplied');
+   await upload.setInputFiles({name:'TEST_ONLY-corrected-voucher.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY revised original')});
+   await expect(source).toHaveValue('TEST_ONLY independent reference already supplied');
+   await historic.getByRole('button',{name:'取消编辑',exact:true}).click();
+   assert.equal((await readSaved()).versions.length,1);
+   const result={...c,source_name_reused:fileName,source_date_required:true,explicit_existing_source_preserved:true,exact_original_readback:true,revoked_write_rejected:true,versions:1,actual_sowing_inferred:false,test_only:true};
+   await writeFile(join(output,'historical-name-reuse.json'),JSON.stringify(result,null,2));console.log('PASS_HISTORICAL_ORIGINAL_NAME_REUSE',JSON.stringify(result));return;
+  }
   await historic.getByLabel('资料来源或凭证名称',{exact:true}).fill('TEST_ONLY 收获账单');
   await historic.getByLabel('资料日期',{exact:true}).fill('2025-11-07');
   await historic.getByLabel('经营记录所属原计划',{exact:true}).selectOption(program_id);
@@ -380,7 +471,48 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   const savedSow=cardFor('播种方案','2041-04-15');
   await sendReview(savedSow,{action:'COMPLETE',note:'TEST_ONLY 经理声明完成，不是执行确权',day:'2041-04-15'});
   const sowClosed=await readReview(sow.fact_id);assert.equal(sowClosed.state.status,'COMPLETED_REPORTED');
-  await sendReview(irrigationCard,{action:'OBSERVE',note:'只有灌溉待核，本次先留存巡田事实',inspection_id:inspection.fact_id});
+  // The same already-saved observation is retained once. The linked
+  // review only associates it to this exact measure and does not ask for
+  // a second factual explanation or invent an execution acceptance.
+  const linkedBox=await detailFor(irrigationCard),linkSave=linkedBox.getByRole('button',{name:'保存本次复核'});
+  await linkedBox.getByLabel('复核操作').selectOption('OBSERVE');
+  await linkedBox.getByLabel('事实发生日期').fill('2041-05-08');
+  await expect(linkedBox.getByLabel('事实或决定理由')).toHaveValue('');
+  await expect(linkSave).toBeDisabled(); // No linked source: original fact is still mandatory.
+  // Count actual DOM input/change/click events over the linked-only segment.
+  await linkedBox.evaluate(box=>{
+   const count={note_input_events:0,source_change_events:0,save_click_events:0};
+   window.__exactLinkedObserveCounter=count;
+   for(const kind of ['input','change'])box.addEventListener(kind,e=>{if(e.target?.getAttribute('aria-label')==='事实或决定理由')count.note_input_events++;});
+   box.addEventListener('change',e=>{if(e.target?.getAttribute('aria-label')==='关联已完成巡田')count.source_change_events++;});
+   box.addEventListener('click',e=>{if(e.target?.closest('button')?.textContent?.trim()==='保存本次复核')count.save_click_events++;});
+  });
+  await linkedBox.getByLabel('关联已完成巡田').selectOption(inspection.fact_id);
+  await expect(linkedBox.getByLabel('事实发生日期')).toHaveCount(0);
+  await expect(linkedBox.getByLabel('事实或决定理由')).toHaveValue('');
+  await expect(linkSave).toBeEnabled();
+  const beforeLink=await readReview(irrigation.fact_id);
+  const linkProbe=(inspectionId)=>page.evaluate(async ({path,inspectionId,last})=>{
+   const {csrf}=await (await fetch('/api/session')).json();
+   const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':csrf},body:JSON.stringify({action:'OBSERVE',note:'引用已完成巡田记录',inspection_id:inspectionId,actual_on:'2041-05-08',request_id:crypto.randomUUID(),expected_event_id:last})});
+   return {status:r.status,body:await r.json()};
+  },{path:planURL+'/production-measures/'+irrigation.fact_id+'/review',inspectionId,last:beforeLink.state.last_id});
+  const unknown=await linkProbe('foreign-or-unavailable-inspection');
+  assert.equal(unknown.status,409);assert.equal(unknown.body.error,'MEASURE_REVIEW_INSPECTION_NOT_CURRENT');
+  owner.field_grants=owner.field_grants.filter(x=>x!=='READ_FIELD_WORK_RECORD');
+  try{assert.equal((await linkProbe(inspection.fact_id)).status,403);}finally{owner.field_grants.push('READ_FIELD_WORK_RECORD');}
+  assert.deepEqual((await readReview(irrigation.fact_id)).events,beforeLink.events);
+  const linkedResponse=apiResponse('POST','/review');
+  await linkSave.click();
+  const linkedReply=await linkedResponse;assert.equal(linkedReply.status(),200,await linkedReply.text());
+  assert.equal(linkedReply.request().postDataJSON().note,'引用已完成巡田记录');
+  const linkedReview=await readReview(irrigation.fact_id),linkedEvent=linkedReview.events.at(-1);
+  assert.equal(linkedReview.events.length,beforeLink.events.length+1);assert.equal(linkedEvent.inspection.id,inspection.fact_id);
+  assert.equal(linkedEvent.inspection.actual_on,'2041-05-08');assert.equal(linkedEvent.input.note,'引用已完成巡田记录');assert.equal(linkedReview.action_authority,false);
+  assert.deepEqual((await projection()).production_measures.filter(x=>x.fact_id===irrigation.fact_id).map(unchangedShape),beforeInspection.filter(x=>x.fact_id===irrigation.fact_id));
+  const linkedCounts=await page.evaluate(()=>window.__exactLinkedObserveCounter);
+  assert.deepEqual(linkedCounts,{note_input_events:0,source_change_events:1,save_click_events:1});
+  console.log('PASS_EXACT_LINKED_OBSERVE_REUSE',JSON.stringify({linked_inspection_id_matches:true,...linkedCounts,posted_source_ref:true,missing_link_requires_note:true,unknown_source_rejected:true,revoked_source_read_rejected:true,action_authority:false}));
   await sendReview(irrigationCard,{action:'DEFER',note:'第一次暂缓原灌溉安排'});
   if(process.env.GEOX_FOP_STATUS_VIEW==='1'&&process.env.GEOX_FOP_ONLY_RELOGIN_CHECK!=='1')await expect(irrigationCard.getByLabel('工作业务状态')).toHaveText('已暂缓');
   const hold1Res=await readReview(irrigation.fact_id);assert.equal(hold1Res.state.status,'DEFERRED');assert(hold1Res.state.pause_id);

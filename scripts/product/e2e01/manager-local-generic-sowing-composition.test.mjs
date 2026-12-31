@@ -106,6 +106,15 @@ test('normal source notification rejects a superseded observation and wakes the 
  console.log('TEST_ONLY_SOWING_SOURCE_NOTIFICATION_TRANSITION',JSON.stringify({passes,notified,stale_notifications:0,actual_work_claims:0}));
 });
 
+test('notification defers a busy original asset instead of queueing source lanes and resumes on next idle pass',async()=>{
+ let busy=true,flip=false;const calls=[],source={latestObservationRef:()=>'original-source'},asset={async refreshResourceState(){calls.push('seed');if(flip)busy=true;return 'seed-stock';}};
+ const band={async refreshResourceState(){calls.push('n');return {capability:{fact_id:'n'}};}},pAsset={async refreshResourceState(){calls.push('p');return {capability:{fact_id:'p'}};}};
+ const run=()=>refreshCurrentSowingObservationNotificationV1({source,asset,band,pAsset,refreshBandAdmission:async()=>calls.push('n-admission'),refreshP:async()=>calls.push('p-admission'),current:()=>true,announce:()=>calls.push('announce'),deferRefresh:()=>busy});
+ assert.equal(await run(),null);assert.deepEqual(calls,[]);
+ busy=false;flip=true;assert.equal(await run(),null);assert.deepEqual(calls,['seed']);
+ busy=false;flip=false;assert.equal((await run()).ref,'original-source');assert.deepEqual(calls,['seed','seed','n-admission','n','p-admission','p','announce']);
+});
+
 test('one native composed check retains a fresh final exact grant after live source policy; no duplicate third full read',async t=>{
  const {readFileSync,writeFileSync}=await import('node:fs'),d=await mkdtemp(join(tmpdir(),'geox-composed-read-'));t.after(()=>rm(d,{recursive:true,force:true}));
  const bytes=Buffer.alloc(128*1024,7),sha=b=>createHash('sha256').update(b).digest('hex'),hash=sha(bytes),paths=Array.from({length:6},(_,i)=>join(d,'source-'+i));for(const p of paths)writeFileSync(p,bytes);
@@ -211,4 +220,31 @@ test('normal coupled installed P pin refresh rereads independent source exactly 
  serviceLive=false;assert.equal(await host.compareP(first.admission),false);serviceLive=true;
  live=false;assert.equal(await host.refreshP(),null);assert.equal(await host.compareP(first.admission),false);
  }finally{await db.close();}
+});
+
+test('normal notification retries failed scope binding and reopened simulation manifest retains original custody',{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE},async t=>{
+ const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite();t.after(()=>db.close());
+ const {createCompletionScopeBindingV1:bind}=await import('./manager-local-isolated-sowing-work.mjs');
+ const {retainExactCompletionManifestV1:retain}=await import('../../../apps/server/test/fixtures/manager_registered_a_full_model_workspace_v1.mjs');
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ await db.exec('CREATE TABLE facts(fact_id text primary key,occurred_at timestamptz,source text,record_json jsonb)');
+ const now=Date.now(),consent={scope,actor_id:'test-actor',owner_ref:'test-owner',approval_ref:'test-consent',generic_capability_set_approval_ref:'test-set',created_at_ms:now,valid_until_ms:now+30000};
+ const body={scope,actor_id:consent.actor_id,owner_ref:consent.owner_ref,consent_ref:consent.approval_ref,capability_set_approval_ref:'test-set',status:'ACTIVE',approved_at_ms:now,valid_until_ms:consent.valid_until_ms,test_only:true,production_hold:true,action_authority:false,physical_execution:false,formal_eligible:false};
+ const record={type:'modeled_complete_grain_scope_manifest_v1',payload:{...body,content_sha256:digest(body)}},fact_id='modeled-complete-grain-scope-'+digest(body);
+ let writes=0,tries=0,live=true,service=true,first;
+ const context={consent,current:()=>live,readAdmission:()=>({modeled_work:{}}),readerPool:db,writerPool:{query(...args){writes++;return db.query(...args);}}};
+ const provider={kind:'INDEPENDENT_COMPLETE_MODELED_SCOPE',mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,supportsPolicy:()=>true,async bindConsent(v){
+  if(++tries===1)return false;
+  const pin=await retain({...v,record,fact_id});assert(pin);first??=pin;assert.deepEqual(pin,first);return true;
+ }};
+ const open=()=>bind(provider,context,async()=>service);
+ const run=open();await run();service=false;await run();service=true;assert.equal(tries,1);
+ await run();await run();assert.equal(tries,2);assert.equal(writes,1);assert(first);
+ await new Promise(resolve=>setTimeout(resolve,10));
+ const again=await retain({...context,record,fact_id});assert.deepEqual(again,first);assert.equal(writes,1);
+ await open()();assert.equal(tries,3);assert.equal(writes,1);
+ await db.exec("UPDATE facts SET occurred_at=occurred_at+interval '1 day'");assert.equal(await retain({...context,record,fact_id}),null);
+ await db.query("UPDATE facts SET occurred_at=$1,source='foreign'",[first.actual_retained_at]);assert.equal(await retain({...context,record,fact_id}),null);
+ await db.exec('DELETE FROM facts');assert.equal(await retain({...context,record,fact_id,prior:first}),null);
+ live=false;await open()();assert.equal(tries,3);assert.equal(writes,1);
 });

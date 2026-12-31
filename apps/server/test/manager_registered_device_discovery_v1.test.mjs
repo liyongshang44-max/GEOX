@@ -6,16 +6,20 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {registerSkillRulesV1Routes} from '../src/routes/skills_rules_v1.ts';
 import {registerDevicesV1PrimaryRoutes} from '../src/routes/devices_v1.ts';
-import {registerManagerFieldResourcesV1} from '../src/routes/manager_field_resources_v1.ts';
+import {registerManagerLocalCustomerHostV1,localCustomerRouteDenialV1} from '../../../scripts/product/e2e01/manager-local-customer-host.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,issuer} from '../../../scripts/product/e2e01/contract.mjs';
 import {createManagerRegisteredDeviceDiscoveryV1} from '../src/routes/manager_registered_device_discovery_v1.ts';
 import {appendSkillDefinitionFact} from '../src/domain/skill_registry/facts.ts';
 import {projectSkillRegistryReadV1} from '../src/projections/skill_registry_read_v1.ts';
 import {readAuthorizedDeereEquipmentCatalogV1,deereEquipmentEndpointV1} from '../src/adapters/external_operations/john_deere/deere_equipment_catalog_v1.ts';
 import {createManagerDeereEquipmentFieldDirectoryV1} from '../src/adapters/external_operations/john_deere/deere_equipment_field_projection_v1.ts';
+import {checkedRegisteredDeviceDiscovery} from '../../web/src/api/managerWorkspaceV1.ts';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,sha=x=>createHash('sha256').update(x).digest('hex');
 test('independent authorized directory identities and field mapping consume original real-template registry read only; unknown/conflict/revoke never bind',{skip:!pg},async t=>{
  const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify(),managerApp=Fastify();
- const scope={tenant_id:'test-tenant',project_id:'test-project',group_id:'test-group'},fieldScope={...scope,field_id:'A',actor_id:'ordinary-manager'},now=Date.now(),until=now+120000;
+ const now=Date.now(),until=now+120000,subject='55555555-5555-5555-5555-555555555555';
+ let owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY ordinary discovery',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-discovery-owner',expires_at:new Date(until).toISOString(),field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_RESOURCES']};
+ const readPolicy=()=>owner,customer=customerWorkspaceProfile(owner,subject),scope=customer.scope,field=customer.field_id,fieldScope={...scope,field_id:field,actor_id:'fdw_'+subject};
  const previous=process.env.GEOX_TOKENS_JSON,runtime=process.env.GEOX_RUNTIME_ENV;
  process.env.GEOX_RUNTIME_ENV='development';process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token:'TEST_ONLY-installer',token_id:'TEST_ONLY-installer-id',actor_id:'TEST_ONLY-installer',role:'admin',scopes:['devices.write','skill.binding.write','skill.definition.write'],revoked:false}]});
  t.after(async()=>{if(previous===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=previous;if(runtime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=runtime;await app.close();await managerApp.close();await db.close();});
@@ -25,7 +29,8 @@ test('independent authorized directory identities and field mapping consume orig
  CREATE TABLE device_credential_index_v1(tenant_id text,device_id text,credential_id text,credential_hash text,status text,issued_ts_ms bigint,revoked_ts_ms bigint,PRIMARY KEY(tenant_id,device_id,credential_id));
  CREATE TABLE device_binding_index_v1(tenant_id text,field_id text,device_id text,bound_ts_ms bigint);
  CREATE TABLE device_capability(tenant_id text,device_id text,capabilities jsonb,updated_ts_ms bigint);
- INSERT INTO field_index_v1 VALUES('test-tenant','test-project','test-group','A'),('test-tenant','test-project','test-group','B');`);
+ `);
+ await db.query('INSERT INTO field_index_v1 VALUES($1,$2,$3,$4),($1,$2,$3,$5)',[scope.tenant_id,scope.project_id,scope.group_id,field,'B']);
  await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
  const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
  const pool={query,connect:async()=>({query,release(){}})};
@@ -41,7 +46,8 @@ test('independent authorized directory identities and field mapping consume orig
   const rows=(await db.query("SELECT fact_id,record_json->>'type' AS kind FROM facts WHERE source='control' AND record_json#>>'{entity,device_id}'=$1 AND record_json->>'type' IN ('device_registered_v1','device_credential_issued_v1')",[device_id])).rows;
   admitted.push({native_device_id:device_id,template_code:device_template,native_registration_fact_id:rows.find(x=>x.kind==='device_registered_v1').fact_id,native_credential_fact_id:rows.find(x=>x.kind==='device_credential_issued_v1').fact_id});
  }
- const authority={async authorize(_t,field,action){assert.equal(action,'READ_FIELD_RESOURCES');return {...fieldScope,field_id:field,action,credential_ref:'manager-credential',mapping_version:'1',valid_until_ms:until,grant_source_ref:{issuer:'TEST_ONLY',id:'manager-field-permit',version:'1'}};},assertCurrent(a,field,action){assert.equal(a.field_id,field);assert.equal(action,'READ_FIELD_RESOURCES');}};
+ const identity={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(credential,tenant){assert.equal(credential,'TEST_ONLY-manager');assert.deepEqual(tenant,customer.tenantRef);return credential;},authorize(){return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:customer.tenantRef,membership_ref:customer.membershipRef,membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:sha('TEST_ONLY-manager'),valid_until:new Date(until).toISOString()};},authorizeResource(){throw Error('unexpected create');},invalidate(){}};
+ const grants=customerWorkspaceDirectory(readPolicy,customer,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,f])).rows.length===1);
  // Original Deere bounded GET parser and original exact retained
  // field-directory projection. Transport is a pure independently opted-in
  // fixture; no network, current vendor credentials or actual equipment.
@@ -65,16 +71,21 @@ test('independent authorized directory identities and field mapping consume orig
   {readDirectory(a){const r=deere.read(a);if(!r?.assertCurrent())return null;assert.equal(r.view.equipment[0].actual_available_quantity,null);return {...deereSource,retrieved_at_ms:r.view.retrieved_at_ms,valid_until_ms:r.view.valid_until_ms,source_version:r.view.source_version,devices:r.view.equipment.map(x=>({provider_device_id:x.provider_equipment_id,display_name:x.display_name,metrics:null}))};},readMapping:()=>activeDeere?deereMapping:null},
   {readDirectory(){if(revokeOnRead&&++reads>=2)return null;return platformCurrent?platformDirectory:null;},readMapping:()=>platformCurrent?platformMapping:null}
  ]});
- registerManagerFieldResourcesV1(managerApp,pool,authority,deere,undefined,discovery);
- const get=async(field='A')=>{const r=await managerApp.inject({url:'/api/v1/manager/fields/'+field+'/resources',headers:{authorization:'Bearer TEST_ONLY-manager'}});assert.equal(r.statusCode,200,JSON.stringify({error:r.json().error??null}));return r.json();};
+ // A real-provider read cannot be supplied to the isolated simulator host.
+ assert.throws(()=>registerManagerLocalCustomerHostV1(managerApp,pool,{customer,readPolicy,subject,identity,grants,autonomousProductTrial:{mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true},productPorts:{registeredDeviceDiscovery:discovery}}),/REGISTERED_DEVICE_DISCOVERY_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED/);
+ let revokeManager=false;
+ managerApp.addHook('onRequest',async(req,reply)=>{const denial=localCustomerRouteDenialV1({method:req.method,path:req.raw.url,customer,readPolicy});if(denial)return reply.code(403).send({ok:false,error:denial});});
+ registerManagerLocalCustomerHostV1(managerApp,pool,{customer,readPolicy,subject,identity,grants,productPorts:{deereEquipmentDirectory:deere,registeredDeviceDiscovery:{mode:'TEST_ONLY',async read(a){const result=await discovery.read(a);if(revokeManager)owner={...owner,field_grants:['READ_FIELD_GEOMETRY'],revision:2};return result;}}}});
+ const get=async(target=field,status=200)=>{const r=await managerApp.inject({url:'/api/v1/manager/fields/'+target+'/resources',headers:{authorization:'Bearer TEST_ONLY-manager'}});assert.equal(r.statusCode,status,JSON.stringify({error:r.json().error??null}));return r.json();};
  const count=async()=>Number((await db.query('SELECT count(*) n FROM facts')).rows[0].n),initialCount=await count();
  let view=(await get()).registered_device_discovery;
+ assert.equal(checkedRegisteredDeviceDiscovery(view,field,Date.now()),view);assert.equal(checkedRegisteredDeviceDiscovery(view,'B',Date.now()),null);assert.equal(checkedRegisteredDeviceDiscovery(view,field,view.connection_proposal.valid_until_ms),null);assert.equal(checkedRegisteredDeviceDiscovery({...view,binding_authority:true},field,Date.now()),null);
  assert.equal(view.status,'PARTIAL');assert.equal(view.connection_proposal.binding_authority,false);
  assert.deepEqual(view.connection_proposal.devices.map(x=>x.provider_device_id).sort(),['123','serial:node-22']);
  assert(view.connection_proposal.devices.every(x=>x.status==='AVAILABLE_TO_REVIEW'&&x.actual_availability===null&&x.provider_observation_status==='NOT_ESTABLISHED'&&x.action_authority===false&&x.skill_refs.every(s=>s.definition_fact_id)));
  assert(view.connection_proposal.devices.find(x=>x.provider_device_id==='serial:node-22').metrics.some(x=>x.metric==='water_pressure'&&x.unit==='kPa'));
- assert.equal(view.issues[0].reason,'FIELD_OR_IDENTITY_UNRESOLVED');
- assert.equal((await get('B')).registered_device_discovery.status,'SOURCE_UNAVAILABLE');
+ assert.equal(view.issues[0].reason,'FIELD_OR_IDENTITY_UNRESOLVED');assert(!JSON.stringify(view).includes('native_credential_fact_id'));assert(!JSON.stringify(view).includes('mapping_approval_ref'));assert(!JSON.stringify(view).includes('credential_hash'));
+ assert.equal((await get('B',403)).ok,false);
  assert.equal(await count(),initialCount);assert.equal(transportCalls,1); // original fixture catalog acquisition only
  // Duplicate native identity or role across providers excludes both.
  const originalPlatform=structuredClone(platformMapping);
@@ -100,6 +111,7 @@ test('independent authorized directory identities and field mapping consume orig
  const afterOperator=await count();assert(afterOperator>initialCount);
  view=(await get()).registered_device_discovery;assert.equal(view.connection_proposal.devices.length,1);assert(view.issues.some(x=>x.provider_device_id==='serial:node-22'&&x.reason==='NATIVE_REGISTRATION_OR_SKILL_UNRESOLVED'));
  revokeOnRead=true;reads=0;assert.equal((await get()).registered_device_discovery,null);revokeOnRead=false;
+ revokeManager=true;assert.equal((await get(field,403)).ok,false);revokeManager=false;owner={...owner,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_RESOURCES'],revision:3};
  activeDeere=false;platformCurrent=false;view=(await get()).registered_device_discovery;assert.equal(view.status,'SOURCE_UNAVAILABLE');assert.equal(view.connection_proposal,null);
  assert.equal(await count(),afterOperator);assert.equal(transportCalls,1);assert.equal(Number((await db.query('SELECT count(*) n FROM device_binding_index_v1')).rows[0].n),0);
  console.log('PASS_REGISTERED_DEVICE_DISCOVERY_READ_ONLY_TEST_ONLY',{provider_identity_shapes:2,native_template_types:2,exact_registered_skill:true,unknown_role_units_conflict_rejected:true,native_credential_and_skill_withdrawn:true,withdrawal_during_read_rejected:true,real_provider_calls:0,new_binding_facts:0,actual_availability:false,action_authority:false});

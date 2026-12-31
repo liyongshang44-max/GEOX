@@ -6,7 +6,7 @@ set -euo pipefail
 umask 077
 test "${GITHUB_REPOSITORY:-}" = 'liyongshang44-max/GEOX'
 test "${GITHUB_EVENT_NAME:-}" = push
-test "${GITHUB_REF:-}" = refs/heads/work/geox-full-season-d102-test-only
+test "${GITHUB_REF:-}" = refs/heads/work/geox-core-normal-short-test-only
 test "${GITHUB_RUN_ATTEMPT:-}" = 1
 test "${RUNNER_OS:-}" = Linux
 test "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}"
@@ -27,8 +27,8 @@ mkdir -m 700 "$originals"
 # explicitly pinned public source originals BEFORE any manager host starts.
 unset DATABASE_URL MCFT_I1_READ_DATABASE_URL PGPASSWORD PGHOST PGPORT PGUSER PGDATABASE PGSSLMODE PGSERVICE PGSERVICEFILE
 unset GEOX_TOKENS_JSON GEOX_TOKENS_FILE GEOX_TOKEN_SSOT_PATH GH_TOKEN GITHUB_TOKEN GEOX_CUSTOMER_WEATHER_API_KEY WEATHER_API_KEY OPEN_METEO_API_KEY OPENMETEO_API_KEY
-unset GEOX_TEST_A_REGISTRATION_PREFLIGHT_ONLY GEOX_TEST_A_LABEL_EDITION
-export NODE_ENV=test MCFT_I1_TEST_ONLY=1 GEOX_TEST_A_REGIONAL_MODE=FULL_SETTLED_SEASON
+unset GEOX_TEST_A_REGISTRATION_PREFLIGHT_ONLY GEOX_TEST_A_LABEL_EDITION GEOX_TEST_A_OPERATING_CONTRACT_MODE GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY
+export NODE_ENV=test MCFT_I1_TEST_ONLY=1 GEOX_TEST_A_REGIONAL_MODE=JOINT_SOWING_SIDE_BAND_P GEOX_TEST_A_CORE_NORMAL_BACKGROUND_ONLY=1
 fetch_exact() {
   local name="$1" url="$2" expected="$3" actual
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 180 --max-filesize 33554432 "$url" -o "$originals/$name"
@@ -44,11 +44,7 @@ fetch_exact nutrient.html 'https://www.gov.mb.ca/agriculture/crops/crop-manageme
 fetch_exact nutrient-method.html 'https://www.gov.mb.ca/agriculture/crops/soil-fertility/soil-fertility-guide/fertilizer-recommendation-guidelines.html' 5970a8bc650a24ad2ad3947687be45a24e76e4e6059549576f5aa6b800f0c9ed
 fetch_exact manitoba-copyright.html 'https://gov.mb.ca/legal/copyright.html' bce75d2d4fb17083a77615b102c23881adfc0dd080071a6b3bee93277dc00902
 fetch_exact OpenMB-Information-Data-Use-Licence.pdf 'https://www.gov.mb.ca/asset_library/en/legal/OpenMB-Information-Data-Use-Licence.pdf' 50ca4d7aa0ff9d2a8eebfe6acd1fb4faaca4c4225c78ff3c0a7dbfcd159f5bae
-fetch_exact manitoba-harvest.html 'https://gov.mb.ca/agriculture/crops/crop-management/grain-corn/corn-harvesting-and-storage.html' 944d090e02ca175481e3e7690b193b6233eea4be0d156660fe6fe1211e634002
-fetch_exact growth.html 'https://www.gov.mb.ca/agriculture/crops/crop-management/grain-corn/how-a-corn-plant-grows.html' d97f99709fa5db8c6b2b49f1420c9b8d57de4af9aed677576b61ba84edaa99e2
-fetch_exact CD6621EN.pdf 'https://openknowledge.fao.org/server/api/core/bitstreams/adb9d711-428b-42da-a47f-db6f8b804848/content' 85c5657fa6b8519e2111ea8cdb1b39cbe440bd710a9cd154aed7dd57edc5e64d
-export GEOX_MB_SOWING_ORIGINAL_DIR="$originals" GEOX_TEST_A_HARVEST_ORIGINAL_DIR="$originals"
-export GEOX_TEST_A_MB_GROWTH_ORIGINAL="$originals/growth.html" GEOX_TEST_A_FAO_REV2025_ORIGINAL="$originals/CD6621EN.pdf"
+export GEOX_MB_SOWING_ORIGINAL_DIR="$originals"
 export GEOX_TEST_A_REGIONAL_EVIDENCE="$output/evidence.json"
 
 # Original D95 actual bootstrap. No customer business facts, no existing DB.
@@ -107,19 +103,19 @@ grep -q '^D23_ISOLATED_PG_BOOTSTRAP_OK ' "$output/bootstrap-status.txt"
 unset GEOX_CI_ADMIN_PASSWORD_FILE
 cd "$root"
 # No time acceleration, shortened step, observer bypass or fallback. The
-# original driver owns the 4-hour lease, real H and actual work duration.
+# original existing short mode owns its original 25-minute lease and
+# independent source/work duration; no scheduled work is supplied by this observer.
 node --import tsx --test apps/server/test/manager_local_registered_a_sowing_startup_v1.test.mjs 2>&1 \
  | sed -uE 's/ticket=[a-f0-9]{64}/ticket=REDACTED/g' | tee "$output/run.log"
 # A skipped node:test must never look like completion.
 node --input-type=module <<'NODE'
 import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
 const e=JSON.parse(await readFile(process.env.GEOX_TEST_A_REGIONAL_EVIDENCE,'utf8'));
-if(process.env.GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY==='1'){
- assert.equal(e.status,'PASS_ONE_NORMAL_A_SAME_PLAN_IRRIGATION_ADJACENT_TEST_ONLY_NOT_COMPLETE_SEASON');
- assert.equal(e.connected.device_count,18);assert.equal(e.original_counts.WORK_CLAIM,2);assert.equal(e.original_counts.WORK_RECEIPT,2);assert.equal(e.work_model.effect_refs.length,3);
- assert.equal(e.original_counts.CLAIM,1);assert.equal(e.original_counts.RECEIPT,1);assert.equal(e.model_water.receipts.length,1);assert(e.adjacent_native_root_pair&&e.adjacent_native_root_pair.receipt_id===e.model_water.receipts[0]);assert.equal(e.adjacent_stop.state,'STOPPED');assert.equal(e.adjacent_stop.stop_requested,true);assert.equal(e.adjacent_stop_terminal.reason,'AUTHORITY_REVOKED');
-}else assert.equal(e.status,'PASS_ONE_NORMAL_A_SAME_PLAN_COMPLETE_MODELED_SCOPE_TEST_ONLY_NOT_REAL_PRODUCTION');
-for(const key of ['one_farm','one_field','one_season','one_plan','one_consent','production_hold'])assert.equal(e[key],true);
+assert.equal(e.status,'PASS_NORMAL_A_TWO_AUTONOMOUS_WORKS_BACKGROUND_ONLY_TEST_ONLY');
+for(const key of ['one_farm','one_field','one_season','one_plan','one_consent','production_hold','browser_closed','session_logged_out'])assert.equal(e[key],true);
+assert.equal(e.connected.device_count,3);
+assert.equal(e.original_counts.WORK_CLAIM,2);assert.equal(e.original_counts.WORK_RECEIPT,2);assert.equal(e.independent_effects.length,3);
+assert.deepEqual(e.settled_candidate_ids,['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE']);
 assert.equal(e.physical_execution,false);assert.equal(e.actual_business_complete,false);
 assert.equal(e.background_isolated_server_api_mutations,0);
 NODE
