@@ -28,7 +28,7 @@ mkdir -m 700 "$originals"
 unset DATABASE_URL MCFT_I1_READ_DATABASE_URL PGPASSWORD PGHOST PGPORT PGUSER PGDATABASE PGSSLMODE PGSERVICE PGSERVICEFILE
 unset GEOX_TOKENS_JSON GEOX_TOKENS_FILE GEOX_TOKEN_SSOT_PATH GH_TOKEN GITHUB_TOKEN GEOX_CUSTOMER_WEATHER_API_KEY WEATHER_API_KEY OPEN_METEO_API_KEY OPENMETEO_API_KEY
 unset GEOX_TEST_A_REGISTRATION_PREFLIGHT_ONLY GEOX_TEST_A_LABEL_EDITION GEOX_TEST_A_OPERATING_CONTRACT_MODE GEOX_TEST_A_IRRIGATION_ADJACENT_ONLY
-export NODE_ENV=test MCFT_I1_TEST_ONLY=1 GEOX_TEST_A_REGIONAL_MODE=JOINT_SOWING_SIDE_BAND_P GEOX_TEST_A_CORE_NORMAL_BACKGROUND_ONLY=1
+export NODE_ENV=test MCFT_I1_TEST_ONLY=1 GEOX_TEST_A_REGIONAL_MODE=JOINT_SOWING_SIDE_BAND_P GEOX_TEST_A_CORE_NORMAL_BACKGROUND_ONLY=1 GEOX_TEST_A_CORE_COLD_AFTER_N=1
 fetch_exact() {
   local name="$1" url="$2" expected="$3" actual
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 180 --max-filesize 33554432 "$url" -o "$originals/$name"
@@ -118,4 +118,5 @@ assert.equal(e.original_counts.WORK_CLAIM,2);assert.equal(e.original_counts.WORK
 assert.deepEqual(e.settled_candidate_ids,['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE']);
 assert.equal(e.physical_execution,false);assert.equal(e.actual_business_complete,false);
 assert.equal(e.background_isolated_server_api_mutations,0);
+assert.equal(e.cold_recovery.actual_process_restart,true);assert.equal(e.cold_recovery.one_original_consent,true);assert.equal(e.cold_recovery.unknown_work_replayed,false);assert.equal(e.cold_recovery.unchanged_device_identities,true);
 NODE

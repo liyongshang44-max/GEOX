@@ -13,6 +13,8 @@ import {TEST_ONLY_MB_DATED_SEED_LABEL_PNG} from '../../../scripts/product/e2e01/
 const datedLabel=process.env.GEOX_TEST_A_LABEL_EDITION==='DATED',seedOriginal=datedLabel?TEST_ONLY_MB_DATED_SEED_LABEL_PNG:TEST_ONLY_MB_SEED_LABEL_PNG;
 const mode=process.env.GEOX_TEST_A_REGIONAL_MODE,fullMode=mode==='FULL_SETTLED_SEASON',jointMode=mode==='JOINT_SOWING_SIDE_BAND_P'||fullMode,bandMode=mode==='SPRING_BAND_N'||jointMode,modeled=mode==='SOWING_HOLD'||bandMode,withNutrients=mode==='NUTRIENT_REFERENCE'||modeled,pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,originals=process.env.GEOX_MB_SOWING_ORIGINAL_DIR,output=process.env.GEOX_TEST_A_REGIONAL_EVIDENCE;
 const coreBackgroundOnly=process.env.GEOX_TEST_A_CORE_NORMAL_BACKGROUND_ONLY==='1';
+const coreColdAfterN=process.env.GEOX_TEST_A_CORE_COLD_AFTER_N==='1';
+assert(!coreColdAfterN||coreBackgroundOnly,'CORE_COLD_AFTER_N_REQUIRES_BACKGROUND_ONLY');
 assert(!coreBackgroundOnly||jointMode&&!fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','CORE_BACKGROUND_ONLY_REQUIRES_EXACT_ISOLATED_JOINT_MODE');
 const operatingContractMode=process.env.GEOX_TEST_A_OPERATING_CONTRACT_MODE,operatingMode=operatingContractMode==='INDEPENDENT_MODEL_BUYER_TEST_ONLY';
 assert(operatingContractMode===undefined||operatingMode&&fullMode&&process.env.NODE_ENV==='test'&&process.env.MCFT_I1_TEST_ONLY==='1','A_BUYER_OPT_IN_REQUIRES_EXPLICIT_FULL_TEST_ONLY_SCENARIO');
@@ -220,28 +222,70 @@ if(process.argv.includes('--A-registered-provider-host')){
   phase='CORE_NORMAL_BACKGROUND_ONLY';
   const conn=JSON.parse(privateBytes(connection,4096));assert.equal(conn.database,'geox_pv02_i1_test');assert.equal(conn.host,'127.0.0.1');assert.equal(conn.port,55480);
   const observer=new Pool({host:conn.host,port:conn.port,database:conn.database,user:'geox_i1_isolated_reader_v1',password:conn.secrets.geox_i1_isolated_reader_v1,max:1});
-  const workSource='fop/autonomous/product-model/test-only/v1',consentSource='fop/autonomous/product-consent/test-only/v1',nSource='test-only/independent-modeled-spring-band-n-effect/v1',seedSource='test-only/independent-modeled-sowing-effect/v1',pSource='test-only/independent-modeled-joint-side-band-p-effect/v1';
+  const workSource='fop/autonomous/product-model/test-only/v1',consentSource='fop/autonomous/product-consent/test-only/v1',epochSource='fop/autonomous/product-host-epoch/test-only/v1',nSource='test-only/independent-modeled-spring-band-n-effect/v1',seedSource='test-only/independent-modeled-sowing-effect/v1',pSource='test-only/independent-modeled-joint-side-band-p-effect/v1';
   const scopeKeys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'];
   const payload=z=>z.record_json.payload,event=z=>payload(z).body?.event,kind=z=>payload(z).kind;
-  let last='',result=null;
+  let last='',result=null,activeHost=child,recoveredChild=null,coldProof=null;
+  t.after(async()=>{if(recoveredChild&&recoveredChild.exitCode===null&&recoveredChild.signalCode===null){const stopped=once(recoveredChild,'exit');recoveredChild.kill('SIGTERM');await Promise.race([stopped,delay(5000)]);if(recoveredChild.exitCode===null&&recoveredChild.signalCode===null){const killed=once(recoveredChild,'exit');recoveredChild.kill('SIGKILL');await Promise.race([killed,delay(2000)]);}}});
   try{
    const db=await observer.connect();try{
     const role=(await db.query('SELECT current_database() db,session_user principal')).rows[0];assert.deepEqual(role,{db:'geox_pv02_i1_test',principal:'geox_i1_isolated_reader_v1'});
-    while(Date.now()<now+1440000){
-     assert.equal(child.exitCode,null);
+    const readRows=async()=>{
      await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-     let rows;try{
-      rows=(await db.query(`SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE
+     try{
+      const rows=(await db.query(`SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE
        (source=ANY($1::text[]) AND record_json#>>'{payload,program_fact_id}'=$2) OR
        (source=ANY($3::text[]) AND record_json#>>'{payload,scope,program_fact_id}'=$2)
-       ORDER BY occurred_at,fact_id`,[[workSource,consentSource],p.fact_id,[nSource,seedSource,pSource]])).rows;
-      await db.query('COMMIT');
+       ORDER BY occurred_at,fact_id`,[[workSource,consentSource,epochSource],p.fact_id,[nSource,seedSource,pSource]])).rows;
+      await db.query('COMMIT');return rows;
      }catch(e){await db.query('ROLLBACK');throw e;}
+    };
+    const latestEpoch=(rows,c)=>{
+     const ep=rows.filter(z=>z.source===epochSource).map(z=>payload(z)).sort((a,b)=>a.body.ordinal-b.body.ordinal).at(-1);
+     assert(ep&&ep.body_sha256===digest(ep.body)&&ep.body.approval_ref===c.approval_ref&&scopeKeys.every(k=>ep.body.scope[k]===c.scope[k]));
+     return ep.body;
+    };
+    const deviceIdentities=async c=>{await db.query('BEGIN READ ONLY');try{const r=(await db.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 ORDER BY device_id',[c.scope.tenant_id])).rows.map(v=>v.device_id);await db.query('COMMIT');return r;}catch(e){await db.query('ROLLBACK');throw e;}};
+    while(Date.now()<now+1440000){
+     assert.equal(activeHost.exitCode,null);assert.equal(activeHost.signalCode,null);
+     const rows=await readRows();
      const consents=rows.filter(z=>z.source===consentSource&&payload(z).event==='CONSENT'),claims=rows.filter(z=>z.source===workSource&&kind(z)==='WORK_CLAIM'),receipts=rows.filter(z=>z.source===workSource&&kind(z)==='WORK_RECEIPT'),effects=rows.filter(z=>[nSource,seedSource,pSource].includes(z.source)),cps=rows.filter(z=>z.source===workSource&&kind(z)==='CHECKPOINT'),cp=event(cps.at(-1)??{record_json:{payload:{}}})?.checkpoint;
      const snapshot={CHECKPOINT:cps.length,WORK_CLAIM:claims.length,WORK_RECEIPT:receipts.length,independent_effect_count:effects.length,settled_candidate_ids:cp?.plan_review?.settled_candidate_ids??[],state:cp?.state??null,reason:cp?.reason??null,plan_lines:cp?.plan_review?.lines.map(l=>({candidate_id:l.candidate_id,status:l.status,reason:l.reason,quantity:l.required_quantity,available:l.resource_available_quantity}))??[]};
      const key=JSON.stringify(snapshot);
      if(last!==key){last=key;partial.core_background=snapshot;console.log('CORE_NORMAL_BACKGROUND_OBSERVED',key);if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase,actual_business_complete:false},null,2),{mode:0o600});}
      assert(consents.length<=1&&claims.length<=2&&receipts.length<=2&&effects.length<=3,'CORE_BACKGROUND_DUPLICATE_OR_UNSCOPED_ACTIVITY');
+     // Only the externally observed known N receipt/effect triggers this
+     // isolated fault injection. The observer never replays an unknown
+     // operation; if another claim won the race, it fails without restart.
+     if(coreColdAfterN&&!coldProof&&receipts.length===1&&effects.length===1&&claims.length===1){
+      const n=event(receipts[0]).receipt,ef=effects[0],e=payload(ef),c=payload(consents[0]).body.consent;
+      assert.equal(n.prepared.candidate_id,'N_BASE_REFERENCE');assert.equal(ef.source,nSource);assert.equal(e.receipt_id,n.receipt_id);assert.equal(e.receipt_sha256,digest(n));assert.equal(digest(event(claims[0]).prepared),digest(n.prepared));assert.equal(c.scope.program_fact_id,p.fact_id);
+      assert(scopeKeys.every(k=>e.scope[k]===c.scope[k])&&e.physical_execution===false&&e.action_authority===false);
+      const beforeDevices=await deviceIdentities(c);assert.equal(beforeDevices.length,3);
+      phase='KNOWN_N_EFFECT_PROCESS_INTERRUPTION';
+      const exited=once(activeHost,'exit');assert(activeHost.kill('SIGKILL'));await Promise.race([exited,delay(5000)]);
+      assert.equal(activeHost.signalCode,'SIGKILL','ORIGINAL_PROCESS_EXIT_NOT_CONFIRMED');
+      const stoppedRows=await readRows(),stoppedClaims=stoppedRows.filter(z=>z.source===workSource&&kind(z)==='WORK_CLAIM'),stoppedReceipts=stoppedRows.filter(z=>z.source===workSource&&kind(z)==='WORK_RECEIPT'),stoppedEffects=stoppedRows.filter(z=>[nSource,seedSource,pSource].includes(z.source));
+      assert.equal(stoppedClaims.length,1,'UNKNOWN_OR_NEW_WORK_AFTER_INTERRUPTION_DO_NOT_RESTART');assert.equal(stoppedReceipts.length,1);assert.equal(stoppedEffects.length,1);assert.equal(digest(event(stoppedReceipts[0]).receipt),digest(n));assert.equal(stoppedEffects[0].fact_id,ef.fact_id);
+      assert.equal(stoppedRows.filter(z=>z.source===consentSource&&payload(z).event==='TERMINAL').length,0);
+      const oldEpoch=latestEpoch(stoppedRows,c);
+      partial.cold_recovery={stage:'ORIGINAL_PROCESS_SIGKILL_CONFIRMED',original_pid:activeHost.pid,original_host_epoch_id:oldEpoch.host_epoch_id,original_lease_until_ms:oldEpoch.lease_until_ms,retained_n_receipt_id:n.receipt_id,retained_effect_ref:ef.fact_id,work_claim_count:1,work_receipt_count:1,device_count:3};
+      console.log('CORE_COLD_RECOVERY_OBSERVED',JSON.stringify(partial.cold_recovery));if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase,actual_business_complete:false},null,2),{mode:0o600});
+      await delay(Math.max(0,oldEpoch.lease_until_ms-Date.now()+25));assert(Date.now()<c.valid_until_ms&&Date.now()<now+1440000,'ORIGINAL_RECOVERY_WINDOW_ENDED');
+      phase='ORIGINAL_NORMAL_HOST_COLD_REOPEN';
+      recoveredChild=spawn(process.execPath,['--import','tsx',new URL(import.meta.url).pathname,'--A-registered-provider-host'],{cwd:process.cwd(),env:{...process.env,GEOX_TEST_A_PRIVATE_DIR:dir,NODE_ENV:'test',MCFT_I1_TEST_ONLY:'1',GEOX_TEST_A_STARTUP_DIAGNOSTIC:'1',GEOX_TEST_ISOLATED_MANAGER_EPHEMERAL_PORT:'1'},stdio:['ignore','pipe','pipe']});
+      activeHost=recoveredChild;
+      await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('ORIGINAL_COLD_HOST_NOT_READY')),60000);let text='';const seen=b=>{const z=b.toString();text+=z;log+=z;if(/LOGIN_URL=http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64}/.test(text)){clearTimeout(timer);log=redact(log);resolve();}};activeHost.stdout.on('data',seen);activeHost.stderr.on('data',seen);activeHost.once('exit',(code,signal)=>{clearTimeout(timer);reject(Error('ORIGINAL_COLD_HOST_EXIT_'+code+'_'+signal));});});
+      const afterRows=await readRows(),afterEpoch=latestEpoch(afterRows,c),afterDevices=await deviceIdentities(c);
+      assert.notEqual(afterEpoch.host_epoch_id,oldEpoch.host_epoch_id);assert(afterEpoch.ordinal>oldEpoch.ordinal&&afterEpoch.acquired_at_ms>=oldEpoch.lease_until_ms);assert.deepEqual(afterDevices,beforeDevices);
+      assert.equal(afterRows.filter(z=>z.source===consentSource&&payload(z).event==='CONSENT').length,1);
+      assert(afterRows.some(z=>z.source===workSource&&kind(z)==='WORK_RECEIPT'&&digest(event(z).receipt)===digest(n)));
+      assert(afterRows.some(z=>z.fact_id===ef.fact_id&&digest(z.record_json)===digest(ef.record_json)));
+      coldProof={...partial.cold_recovery,stage:'ORIGINAL_NORMAL_HOST_RECOVERED',recovered_pid:activeHost.pid,recovered_host_epoch_id:afterEpoch.host_epoch_id,recovered_acquired_at_ms:afterEpoch.acquired_at_ms,actual_process_restart:true,unchanged_device_identities:true,one_original_consent:true,retained_n_receipt_and_effect:true,unknown_work_replayed:false};
+      assert.notEqual(coldProof.original_pid,coldProof.recovered_pid);partial.cold_recovery=coldProof;
+      console.log('CORE_COLD_RECOVERY_OBSERVED',JSON.stringify(coldProof));phase='CORE_NORMAL_BACKGROUND_AFTER_COLD_RESTART';if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase,actual_business_complete:false},null,2),{mode:0o600});
+      continue;
+     }
      if(receipts.length===2&&effects.length===3&&['N_BASE_REFERENCE','SOWING_REFERENCE','P_BASE_REFERENCE'].every(id=>snapshot.settled_candidate_ids.includes(id))){
       assert.equal(consents.length,1);assert.equal(claims.length,2);
       const c=payload(consents[0]).body.consent;assert.equal(c.scope.program_fact_id,p.fact_id);for(const k of scopeKeys.slice(0,6))assert.equal(c.scope[k],p.payload[k]);assert.equal(c.test_only,true);assert.equal(c.physical_execution,false);
@@ -255,8 +299,9 @@ if(process.argv.includes('--A-registered-provider-host')){
       assert.equal(new Set(independent_effects.map(e=>e.source)).size,3);
       const ne=payload(effects.find(z=>z.source===nSource));assert(Math.abs(ne.stock_before-ne.stock_after-n.simulated_observed_quantity)<1e-6);
       const nEffect=effects.find(z=>z.source===nSource),sClaim=claims.find(z=>event(z).prepared.receipt_id===s.receipt_id);assert(new Date(sClaim.occurred_at).getTime()>new Date(nEffect.occurred_at).getTime());
+      if(coreColdAfterN){assert(coldProof&&coldProof.actual_process_restart===true);assert.equal(coldProof.retained_n_receipt_id,n.receipt_id);assert(new Date(sClaim.occurred_at).getTime()>=coldProof.recovered_acquired_at_ms);}
       assert(new Date(cps.at(-1).occurred_at).getTime()>Math.max(...effects.map(z=>new Date(z.occurred_at).getTime())));
-      result={status:'PASS_NORMAL_A_TWO_AUTONOMOUS_WORKS_BACKGROUND_ONLY_TEST_ONLY',one_farm:true,one_field:true,one_season:true,one_plan:true,one_consent:true,browser_closed:true,session_logged_out:true,original_counts:snapshot,independent_effects,settled_candidate_ids:snapshot.settled_candidate_ids,work_results:r.map(x=>({candidate_id:x.prepared.candidate_id,receipt_id:x.receipt_id,quantity:x.simulated_observed_quantity,quantity_unit:x.quantity_unit,actual_consumption:false,...(x.joint_side_band_p?{joint_side_band_p_quantity:x.joint_side_band_p.quantity}:{})})),actual_business_complete:false,production_hold:true,physical_execution:false};
+      result={status:'PASS_NORMAL_A_TWO_AUTONOMOUS_WORKS_BACKGROUND_ONLY_TEST_ONLY',...(coreColdAfterN?{cold_recovery:coldProof}:{}),one_farm:true,one_field:true,one_season:true,one_plan:true,one_consent:true,browser_closed:true,session_logged_out:true,original_counts:snapshot,independent_effects,settled_candidate_ids:snapshot.settled_candidate_ids,work_results:r.map(x=>({candidate_id:x.prepared.candidate_id,receipt_id:x.receipt_id,quantity:x.simulated_observed_quantity,quantity_unit:x.quantity_unit,actual_consumption:false,...(x.joint_side_band_p?{joint_side_band_p_quantity:x.joint_side_band_p.quantity}:{})})),actual_business_complete:false,production_hold:true,physical_execution:false};
       break;
      }
      await delay(5000);

@@ -10,6 +10,7 @@ const keys=['tenant_id','project_id','group_id','field_id','season_id','program_
 const seal=b=>({...b,content_sha256:digest(b)}),same=(a,b,k=keys)=>k.every(v=>typeof a?.[v]==='string'&&a[v]===b?.[v]),ms=x=>Number.isSafeInteger(x)&&x>0,at=x=>new Date(x).getTime();
 const cpSource='fop/autonomous/product-model/test-only/v1';
 const effectSource='test-only/independent-modeled-spring-band-n-effect/v1';
+const priorSource='test-only/independent-modeled-coupled-prior/v1',priorType='modeled_coupled_original_plan_science_v1';
 // The pure coupled evaluator requires exactly one current seed and P row.
 // Do not re-read expensive independently retained sources for an impossible
 // partial resource snapshot. Recheck all existing authority and source
@@ -50,24 +51,59 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   if(!z?.site||!z.seed_quality||z.conditions?.length!==1||!n||s?.sowing_readiness!=='CONDITIONAL_WINDOW_AVAILABLE'||l?.length!==1||l[0].status!=='CONDITIONAL_SCHEDULE_REFERENCE'||l[0].science_window_ref!==z.conditions[0].fact_id||z.conditions[0].evidence_kind==='CURRENT_OBSERVED_TEST_ONLY'||x.source_input_sha256!==plan.source_science_sha256)return null;
   return {...x,science:x.aggregate,site:z.site,condition:z.conditions[0],seed_quality:z.seed_quality};
  }
+ // Keep exactly the business science consumed by the N-before-sowing Plan,
+ // not the caller's broader evidence or a new decision/authority. A cold
+ // process may only reopen it against the actual retained checkpoint.
+ const priorId=plan=>'model-coupled-prior-'+digest([full,c.approval_ref,digest(plan)]);
+ const recoveryPrior=x=>{
+  const candidate=originalPrior(x),n=candidate?.plan?.lines?.filter(l=>l.candidate_id==='N_BASE_REFERENCE');
+  if(!candidate||n?.length!==1||n[0].status!=='CONDITIONAL_SCHEDULE_REFERENCE'||!n[0].modeled_spring_band_n||!candidate.nitrogen||!same({...candidate.program?.payload,program_fact_id:candidate.program?.fact_id},full))return null;
+  const {result_sha256,...body}=candidate.aggregate??{};
+  if(typeof result_sha256!=='string'||result_sha256!==digest(body))return null;
+  return structuredClone({program:candidate.program,plan:candidate.plan,source_input_sha256:candidate.source_input_sha256,aggregate:candidate.aggregate,nitrogen:candidate.nitrogen,sowing:candidate.sowing});
+ };
+ async function persistPrior(candidate){
+  const prior=recoveryPrior(candidate);if(!prior||!writerPool||!live()||!await serviceCurrent())return;
+  const fact_id=priorId(prior.plan),record_json={type:priorType,payload:seal({...safe,scope:full,consent_ref:c.approval_ref,plan_sha256:digest(prior.plan),prior})};
+  // Every exact Plan has one immutable prior. Never overwrite it or refresh
+  // its custody time. If it conflicts the cold reader will fail closed.
+  let row=await readFact(pool,fact_id);
+  if(!row){const now=Date.now();if(!live()||!await serviceCurrent())return;
+   await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[fact_id,new Date(now).toISOString(),priorSource,JSON.stringify(record_json)]);
+   row=await readFact(pool,fact_id);
+  }
+  return !!row&&row.source===priorSource&&eq(row.record_json,record_json)&&live();
+ }
+ async function readPersistedPrior(tx,cp,receipt){
+  const row=await readFact(tx,priorId(cp.plan_review)),v=row?.record_json?.payload;
+  if(!row||row.source!==priorSource||row.record_json.type!==priorType||!v||v.consent_ref!==c.approval_ref||!eq(v.scope,full)||v.plan_sha256!==digest(cp.plan_review)||!eq(v.prior?.plan,cp.plan_review)||!Object.entries(safe).every(([k,x])=>v[k]===x)||!ms(at(row.occurred_at))||at(row.occurred_at)>Date.now()||receipt&&(!ms(receipt.prepared?.prepared_at_ms)||at(row.occurred_at)>receipt.prepared.prepared_at_ms))return null;
+  const {content_sha256,...body}=v,prior=recoveryPrior(v.prior);
+  if(content_sha256!==digest(body)||!prior||!eq(prior,v.prior)||!await serviceCurrent()||!live())return null;
+  return originalPrior(prior);
+ }
  async function captureOriginalWorkScience(sc,p,_preview,_resources,exact){
   if(!live()||p!==program_fact_id||!eq(sc,scope)||!same({...exact?.program?.payload,program_fact_id:exact?.program?.fact_id},full))return;
   const candidate=originalPrior(exact);
-  if(candidate){observed.set(candidate.plan.semantic_sha256,structuredClone(candidate));while(observed.size>128)observed.delete(observed.keys().next().value);}
+  if(candidate){observed.set(candidate.plan.semantic_sha256,structuredClone(candidate));while(observed.size>128)observed.delete(observed.keys().next().value);try{await persistPrior(candidate);}catch{/* existing live Plan unaffected; recovery requires original custody */}}
   if(issuedRelease&&exact.plan.lines?.some(l=>l.candidate_id==='SOWING_REFERENCE'&&l.current_coupled_sowing_release?.reference_sha256===issuedRelease.result.coupled_reference.reference_sha256))issuedRelease.final=structuredClone(exact);
  }
  const checkpointCurrent=async pin=>{
   if(!pin||!live())return false;
   const cp=await journal.readRetainedCheckpoint(pin.revision,pin.checkpoint_sha256);
-  return !!cp&&eq(cp.plan_review,pin.prior.plan)&&digest(cp)===pin.checkpoint_sha256&&live();
+  if(!cp||!eq(cp.plan_review,pin.prior.plan)||digest(cp)!==pin.checkpoint_sha256||!live())return false;
+  if(pin.reopened&&!eq(await readPersistedPrior(pool,cp,pin.receipt),pin.prior))return false;
+  return live();
  };
  async function readPrior(tx,program,receipt=null){
-  if(!live()||!same({...program.payload,program_fact_id:program.fact_id},full))return null;
-  if(priorPin&&(!receipt||receipt.prepared.plan_semantic_sha256===priorPin.prior.plan.semantic_sha256)&&await checkpointCurrent(priorPin))return priorPin.prior;
-  const state=await journal.readWorkReceiptState(),settled=receipt??state?.work_receipts?.find(v=>v.prepared?.candidate_id==='N_BASE_REFERENCE'),target=settled?.prepared?.plan_semantic_sha256??state?.checkpoint?.plan_review?.semantic_sha256,prior=observed.get(target);
-  if(!prior)return null;
+  if(!live()||(program?!same({...program.payload,program_fact_id:program.fact_id},full):receipt?.prepared?.program_fact_id!==program_fact_id))return null;
+  if(priorPin&&(!receipt||receipt.prepared.plan_semantic_sha256===priorPin.prior.plan.semantic_sha256&&(!receipt.prepared.science_sha256||receipt.prepared.science_sha256===priorPin.prior.plan.source_science_sha256))&&await checkpointCurrent(priorPin))return priorPin.prior;
+  const state=await journal.readWorkReceiptState(),settled=receipt??state?.work_receipts?.find(v=>v.prepared?.candidate_id==='N_BASE_REFERENCE'),target=settled?.prepared?.plan_semantic_sha256??state?.checkpoint?.plan_review?.semantic_sha256,memory=observed.get(target);
+  if(!target)return null;
   const rows=(await tx.query("SELECT record_json FROM public.facts WHERE source=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='CHECKPOINT' AND record_json#>>'{payload,body,event,checkpoint,plan_review,semantic_sha256}'=$3 ORDER BY occurred_at DESC LIMIT 32",[cpSource,program_fact_id,target])).rows;
-  for(const row of rows){const cp=row.record_json?.payload?.body?.event?.checkpoint;if(!cp||cp.approval_ref!==c.approval_ref||!eq(cp.scope,scope)||!eq(cp.plan_review,prior.plan))continue;const pin={prior,revision:cp.revision,checkpoint_sha256:digest(cp)};if(await checkpointCurrent(pin)){priorPin=pin;return prior;}}
+  for(const row of rows){const cp=row.record_json?.payload?.body?.event?.checkpoint;if(!cp?.plan_review||cp.approval_ref!==c.approval_ref||!eq(cp.scope,scope)||settled?.prepared?.science_sha256&&settled.prepared.science_sha256!==cp.plan_review.source_science_sha256)continue;
+   const reopened=!(memory&&eq(cp.plan_review,memory.plan)),prior=reopened?await readPersistedPrior(tx,cp,settled):memory;
+   if(!prior||!eq(cp.plan_review,prior.plan))continue;
+   const pin={prior,revision:cp.revision,checkpoint_sha256:digest(cp),...(reopened?{reopened:true,receipt:settled??null}:{})};if(await checkpointCurrent(pin)){priorPin=pin;return prior;}}
   return null;
  }
  async function readNReceiptAndEffect(receipt,expected,settling=false){
@@ -75,6 +111,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   const rows=(await pool.query("SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE source=$1 AND record_json#>>'{payload,scope,program_fact_id}'=$2 AND record_json#>>'{payload,receipt_id}'=$3 LIMIT 2",[effectSource,program_fact_id,receipt.receipt_id])).rows;
   const state=await journal.readWorkReceiptState(),e=rows[0];
   return (!settling||state?.work_pending===false)&&rows.length===1&&e.record_json.type==='modeled_spring_band_n_effect_v1'&&e.record_json.payload.receipt_sha256===digest(receipt)&&state?.work_receipts?.filter(v=>v.prepared.candidate_id==='N_BASE_REFERENCE'&&eq(v,receipt)).length===1&&(!expected||e.fact_id===expected.fact_id&&eq(e.record_json,expected.record_json))&&await band.fieldWork.readModeledSpringBandNEffectCurrent(receipt)===true&&live()?{...e,occurred_at:new Date(e.occurred_at).toISOString()}:false;
+ }
+ async function verifyRetainedNRecovery(receipt){
+  const effect=await readNReceiptAndEffect(receipt,undefined,true);
+  if(!effect||!await readPrior(pool,null,receipt)||!priorPin)return false;
+  return await checkpointCurrent(priorPin)&&!!await readNReceiptAndEffect(receipt,effect,true)&&live();
  }
  // A committed N effect can outlive a failed nutrient-ledger transaction.
  // Retain only a digest for the next normal poll. Never replay a device call.
@@ -96,7 +137,7 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  async function retainN(receipt){
   const hold=reason=>{console.log('LOCAL_COUPLED_N_SETTLEMENT_HOLD',JSON.stringify({reason,test_only:true,action_authority:false}));return false;};
   const e=await readNReceiptAndEffect(receipt,undefined,true);if(!e||!source?.retainVerifiedNSettlement)return hold('EXACT_N_RECEIPT_EFFECT_OR_LEDGER_SOURCE_UNAVAILABLE');
-  const prior=await readPrior(pool,observed.get(receipt.prepared.plan_semantic_sha256)?.program??{payload:{}},receipt);
+  const prior=await readPrior(pool,observed.get(receipt.prepared.plan_semantic_sha256)?.program??null,receipt);
   if(!prior||!priorPin)return hold('EXACT_RETAINED_N_AND_FUTURE_SOWING_PLAN_UNAVAILABLE');
   const successor=await source.retainVerifiedNSettlement({prior,receipt,effect:e,assertPriorCurrent:async p=>eq(p,priorPin?.prior)&&await checkpointCurrent(priorPin),assertReceiptAndEffectCurrent:async(r,f)=>!!await readNReceiptAndEffect(r,f,true)});
   if(!successor)return hold('VERIFIED_N_LEDGER_SUCCESSOR_NOT_RETAINED');
@@ -147,7 +188,18 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   // bindings and service grant are all re-read; no value is cached between
   // calls. On a miss, re-read before preparing any replacement.
   if(pPins&&await compareP(pPins.admission,(v,d)=>!!refreshInputs(v,d)&&eq(devices(),d)&&v.assertCurrent()===true&&v.nutrition.assertCurrent()===true))return pPins;
-  const v=await source.readCurrentCoupledSources(),d=devices(),inputs=refreshInputs(v,d);if(!inputs)return null;
+  let v=await source.readCurrentCoupledSources();
+  // A restarted process has no pendingLedger pointer. If the original
+  // independent receipt/effect already exists, reconcile that exact ledger
+  // through the same retained Plan, never request another device operation.
+  if(v?.nutrition&&!v.nutrition.settled_n){
+   const state=await journal.readWorkReceiptState(),rows=state?.work_receipts?.filter(r=>r.prepared?.candidate_id==='N_BASE_REFERENCE');
+   if(state?.work_pending===false&&rows?.length===1&&live()&&await band?.fieldWork?.readModeledSpringBandNEffectCurrent(rows[0])===true){
+    if(!await settleN(rows[0])||!live())return null;
+    v=await source.readCurrentCoupledSources();
+   }
+  }
+  const d=devices(),inputs=refreshInputs(v,d);if(!inputs)return null;
   const {x,a,s,lotGrant,lab}=inputs;
   const seedBinding=await installation.readDeviceBinding(d.seed_drill_id),pBinding=await installation.readDeviceBinding(x.device_id),now=Date.now(),valid_until_ms=Math.min(a.valid_until_ms,s.valid_until_ms,lotGrant.valid_until_ms,c.valid_until_ms,d.valid_until_ms,s.window.end_ms,Date.parse(lab.valid_until),Date.parse(v.condition.valid_until));
   if(!seedBinding||!pBinding||seedBinding.device_id===pBinding.device_id||!ms(seedBinding.field_bound_ts_ms)||!ms(pBinding.field_bound_ts_ms)||now<=Math.max(seedBinding.field_bound_ts_ms,pBinding.field_bound_ts_ms)||now< s.window.start_ms||valid_until_ms<=now||!v.assertCurrent()||!v.nutrition.assertCurrent())return null;
@@ -215,5 +267,5 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   issuedProof={proof,jointRow:z.jointRow,plan_sha256:input.plan.semantic_sha256};return assertSowingProofCurrent(proof)?proof:null;
  }
  const assertSowingProofCurrent=q=>pinCurrent()&&!!issuedProof&&eq(q,issuedProof.proof)&&assertJointSourceCurrent(issuedProof.jointRow)&&Date.now()<q.valid_until_ms;
- return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){pendingLedger=null;priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
+ return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){pendingLedger=null;priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,verifyRetainedNRecovery,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
 }

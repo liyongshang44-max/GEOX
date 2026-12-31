@@ -166,6 +166,12 @@ for(const [insufficient,restart] of [[false,false],[true,false],[true,true]])tes
  assert.equal(await canInitializeP(pHistory),false,'N receipt before independent effect must not initialize P');
  const effect=await asset.fieldWork.applyModeledReceipt(result.receipt);assert(effect,'exact durable receipt effect missing');assert.equal(await asset.fieldWork.applyModeledReceipt(result.receipt),effect);assert(await asset.fieldWork.confirmModeledReceiptEffect(result.receipt));
  assert.equal((await journal.readCurrentSpringBandNEffectState({scope:sc,actor_id}))?.modeled_placement_effect_verified,true);
+ const {recoverableCompletedSpringBandNReceiptV1:recover}=await import('../../../apps/server/src/services/manager_autonomous_product_trial_v1.ts');
+ const savedN=await journal.readPort.read({scope:sc,actor_id});
+ assert.deepEqual(recover(consent,savedN),result.receipt,'only the original completed N receipt is admissible for postwork recovery, still requires independent revalidation');
+ for(const x of [{...savedN,work_pending:true},{...savedN,model_pending:true},{...savedN,work_receipts:[result.receipt,result.receipt]},{...savedN,work_receipts:[{...result.receipt,simulated_observed_quantity:result.receipt.simulated_observed_quantity+1}]},{...savedN,approval_ref:'foreign-consent'}])assert.equal(recover(consent,x),null);
+ for(const x of [{...consent,generic_model_approval_ref:'foreign-water'},{...consent,generic_harvest_approval_ref:'foreign-harvest'},{...consent,approval_ref:'foreign-consent'}])assert.equal(recover(x,savedN),null);
+
  assert.equal(await canInitializeP(pHistory),true,'verified same-plan N receipt and effect permits separate unstarted P stock');
  const boundReader=activeReader;activeReader=null;assert.equal(await canInitializeP(pHistory),false,'unbinding current journal cannot authorize P even with retained effect');activeReader=boundReader;
  assert.equal(await canInitializeP({...pHistory,required_n_approval_ref:'foreign'}),false);
