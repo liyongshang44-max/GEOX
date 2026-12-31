@@ -190,6 +190,22 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    assert.deepEqual(await overlap({beforeRelease:()=>query("UPDATE facts SET record_json='{}'::jsonb WHERE fact_id=$1",[original.fact_id])}),[null,null,null]);assert.equal(thermal.assertCurrentSettledThermalHistory(finalRead),false);assert.equal(await rawCounts(),2);
    await query('UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1',[original.fact_id,JSON.stringify(original.record_json)]);
    assert.deepEqual(await thermal.readCurrentSettledThermalHistory(),restored);
+   // The original MCFT settled-source consumer must not start a second
+   // independent read while ADR is still finishing the first read's exact
+   // identity proof. Actual native settled thermal and original adapter are
+   // used here; fixture phenotype identity is NOT a stage or scientific grant.
+   const {readSettledI1DirectEvidenceV1}=await import('./manager-local-registered-settled-i1-environment.mjs');
+   const {readCurrentGenericSettledSourceV1}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+   const target={...full,zone_id:'TEST_ONLY-zone'},H=new Date(Math.ceil(Date.now()/3600000)*3600000).toISOString(),modelPhenotype={scope:target},modelIdentity={scope:target};
+   let identityEntered,identityRelease;const identityArrived=new Promise(ok=>identityEntered=ok),identityWait=new Promise(ok=>identityRelease=ok);
+   const direct=readSettledI1DirectEvidenceV1({request:{scope:target,logical_time:H,program:{fact_id:program_fact_id}},target,live:()=>live,serviceCurrent:()=>true,settledThermalSource:thermal,phenotype:{readCurrentPhenotype:()=>modelPhenotype},getIdentity:async()=>{identityEntered();await identityWait;return modelIdentity;},observedCurrent:r=>thermal.assertCurrentSettledThermalHistory(r.settledSnapshot)&&r.phenotype===modelPhenotype&&r.cropIdentity===modelIdentity});
+   await identityArrived;
+   let secondRelease;const secondWait=new Promise(ok=>secondRelease=ok);proofGate={entered:()=>{},wait:secondWait};let requestedStage=0;
+   const competing=readCurrentGenericSettledSourceV1({scope:target,logical_time:H,target,currentLogicalHour:()=>H,sourceApprovalRef:world.approval_ref,settledThermalSource:thermal,readCurrentSettledStage:async()=>{requestedStage++;await direct;return null;},assertCurrentSettledStage:()=>false,valid:()=>live});
+   await new Promise(ok=>setImmediate(ok));identityRelease();const directResult=await direct;
+   proofGate=null;secondRelease();const competingResult=await competing;
+   console.log('D128_PURE_READER_MCFT_SEAM_REAL_PG',{direct_current:!!directResult,competing_stage_requests:requestedStage,fixture_stage_created:false,retained_days:await rawCounts()});
+   assert(directResult,'same-H MCFT request must not invalidate the exact current native thermal read while ADR finishes');assert.deepEqual(directResult.settledSnapshot,restored);assert.equal(competingResult,null,'no science stage is created by this seam fixture');assert.equal(await rawCounts(),2);
    console.log('POST_SETTLEMENT_NATIVE_MCFT_THERMAL_PASS',{retained_days:restored.days.length,matched_sowing_receipt:true,missing_effect_blocked:true,source_interrupted:true,source_restored:true,duplicate_days:0,test_only:true,physical_execution:false});
   }
  }else {assert.equal(asset.fieldWork.readModeledSowingEffectProof,undefined);assert.equal(Number((await query("SELECT count(*) n FROM facts WHERE source='test-only/independent-modeled-sowing-effect/v1'")).rows[0].n),0);}

@@ -296,8 +296,31 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    crop_water_use_sha256:semanticHashV1(cropWaterUse),world_source_ref:raw.fact_id,world_source_sha256:raw.body.content_sha256};
   return {result,p,grant,raw,cropWaterUse,modeledSource};
  }
+ // Both original direct readers share only an exact same-H derivation
+ // already in flight. A fresh invocation still rereads the original sources;
+ // an intervening clear/revocation or another H must never reuse this proof.
+ async function selectDirectStage(request){
+  let running=stageBusy;const joined=!!running;
+  if(running&&(running.seq!==epoch||running.logical_time!==request.logical_time))return held('I1_SCIENCE_STAGE_READ_IN_PROGRESS');
+  if(!running){
+   const seq=epoch;
+   running={seq,logical_time:request.logical_time,job:null};stageBusy=running;
+   const owned=running;
+   running.job=deriveStage(request).then(stage=>{
+    if(seq!==epoch)return held('I1_SCIENCE_SOURCE_CLEARED');
+    directStage=stage.result?stage:null;if(!directStage)directWater=null;
+    return stage;
+   }).catch(()=>held('I1_SCIENCE_STAGE_SOURCE_UNAVAILABLE')).finally(()=>{if(stageBusy===owned)stageBusy=null;});
+  }
+  const stage=await running.job;
+  if(running.seq!==epoch)return held('I1_SCIENCE_SOURCE_CLEARED');
+  if(stage.result&&request.program&&digest(request.program)!==digest(stage.p))return held('I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');
+  if(joined&&stage.result&&!assertCurrentSettledStage(stage.result,stage.direct.settledSnapshot))return held('I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT');
+  return stage;
+ }
  async function readStageKc(request={}){
   if(request.scope&&!same(request.scope,scope))return held('I1_SCIENCE_WRONG_STAGE_SCOPE');
+  if(directLane){const stage=await selectDirectStage(request);return stage.result?structuredClone(stage.result):stage;}
   if(stageBusy)return held('I1_SCIENCE_STAGE_READ_IN_PROGRESS');
   const seq=epoch,job=deriveStage(request);stageBusy=job;
   try{const stage=await job;if(directLane&&seq===epoch){directStage=stage.result?stage:null;if(!directStage)directWater=null;}return seq===epoch?(stage.result??stage):held('I1_SCIENCE_SOURCE_CLEARED');}
@@ -307,12 +330,16 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  // Science proof is derived within the EXISTING preapproved scope; it
  // cannot create a new permission and is never promoted to production.
  async function refresh({logical_time:H}={}){
-  if(directLane){epoch++;entry=null;}else clear();const seq=epoch;
-  try{
+  if(directLane){
+   entry=null;
    if(!instant(H)||Date.parse(H)>Date.now()||!permit())return held('I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT');
-   const selected=await deriveStage({logical_time:H});if(!selected.result)return selected;
+   if(stageBusy&&(stageBusy.seq!==epoch||stageBusy.logical_time!==H))return held('I1_SCIENCE_STAGE_READ_IN_PROGRESS');
+   if(!stageBusy)epoch++;
+  }else clear();const seq=epoch;
+  try{
+   if(!directLane&&(!instant(H)||Date.parse(H)>Date.now()||!permit()))return held('I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT');
+   const selected=await (directLane?selectDirectStage({logical_time:H}):deriveStage({logical_time:H}));if(!selected.result)return selected;
    const {result,p,grant,raw,cropWaterUse,modeledSource,direct}=selected,w=grant.p.world;
-   if(directLane)directStage=selected;
    const receipt=await readClosedHourSource(scope,H),published=await readPublishedPair(scope,H);
    const sourceId=receipt?.fact_id??published?.source_ref,pair=published?.pair;
    if(!text(sourceId)||published?.source_ref!==sourceId||published?.logical_time!==H||published?.program_fact_id!==p.fact_id||
@@ -408,9 +435,12 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   p?.fact_id===scope.program_fact_id&&p.source==='manager/field-program/v1'&&same(p.payload,scope,[...keys.slice(0,5),'program_id']);}
  return Object.freeze({mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,action_authority:false,
   readStageKc,readModeledThermalCatalog,refresh,clear,clearContext,assertDirectWaterUseCurrent,assertCurrentSettledStage,
-  async readCurrentSettledStage(request){const begin=performance.now(),r=await readStageKc(request),checked=performance.now(),current=r?.status==='STAGE_KC_READY'&&assertCurrentSettledStage(r,request.source_snapshot),end=performance.now();
+  async readCurrentSettledStage(request){
+   const include=request?.include_source_snapshot===true;
+   if(include&&(!directLane||request.source_snapshot!==undefined||!same(request.scope,scope)))return null;
+   const begin=performance.now(),selected=include?await selectDirectStage(request):null,r=include?(selected.result??selected):await readStageKc(request),snapshot=include?selected.direct?.settledSnapshot:request.source_snapshot,checked=performance.now(),current=r?.status==='STAGE_KC_READY'&&assertCurrentSettledStage(r,snapshot),end=performance.now();
    const elapsed=Math.ceil(end-begin);if(elapsed>=1000)console.log('LOCAL_ADR_SETTLED_STAGE_READ_TIMING',JSON.stringify({scope,program_fact_id:scope.program_fact_id,logical_time:request.logical_time,observed_at_ms:Date.now(),status:current?'STAGE_KC_READY':r?.status==='STAGE_KC_READY'?'I1_SCIENCE_CURRENT_SETTLED_STAGE_PROOF_NOT_CURRENT':r?.reason??'UNAVAILABLE',elapsed_ms:elapsed,phases_ms:{derive_read:Math.floor(checked-begin),final_proof:Math.floor(end-checked)},test_only:true,action_authority:false}));
-   return current?r:null;},
+   return current?(include?{snapshot:structuredClone(snapshot),stage:structuredClone(r)}:r):null;},
   readAdmissions(a,p){return auth(a,p)?[structuredClone(entry.row)]:[];},
   readContext(hash){return active()&&hash===entry.row.context_sha256?Buffer.from(entry.bytes):null;},
   assertCurrentAdmission(a,p,row){return auth(a,p)&&digest(row)===digest(entry.row);}});

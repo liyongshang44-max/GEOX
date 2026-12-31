@@ -74,6 +74,19 @@ export function retainedWaterEffectConfirmationCycleV1({receipt_id,latest_effect
  if(generic&&previous_cycle?.effect?.receipt_id===receipt_id&&Number.isSafeInteger(logical_hour_ms)&&Date.parse(previous_cycle.logical_time)<logical_hour_ms)return 'HISTORICAL';
  return null;
 }
+export async function readCurrentGenericSettledSourceV1({scope,logical_time,target,currentLogicalHour,sourceApprovalRef,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark}){
+ if(!valid()||!same(scope,target)||logical_time!==currentLogicalHour())return null;
+ // The original direct ADR derivation independently reads this thermal
+ // provider (including the standard climate recheck). Ask it for the
+ // exact snapshot from the current invocation, not an earlier cache, so
+ // a competing same-H consumer cannot start another read before it joins.
+ const proof=await readCurrentSettledStage({scope:target,logical_time,include_source_snapshot:true});if(typeof mark==='function')mark('stage_kc');
+ const snapshot=proof?.snapshot,stage=proof?.stage;
+ if(!snapshot||!same(snapshot.anchor?.scope,target,keys.filter(k=>k!=='zone_id'))||snapshot.anchor?.source_approval_ref!==sourceApprovalRef||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
+ if(typeof mark==='function')mark('thermal_snapshot');
+ if(!stage||stage.status!=='STAGE_KC_READY'||!same(stage.scope,target)||stage.program_fact_id!==target.program_fact_id||stage.logical_time!==logical_time||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid()||logical_time!==currentLogicalHour())return null;
+ return {snapshot,stage};
+}
 export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readStageKc,readDeviceBinding,worldAdmission,calendarSource,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage}){
  const w=structuredClone(worldAdmission),target=Object.freeze({...scope}),base=Object.fromEntries(keys.slice(0,6).map(k=>[k,target[k]]));
  if(!same(target,target)||!id(approval_ref)||!id(w?.approval_ref)||w.approval_ref===approval_ref||!id(w.installation_ref)||!id(w.device_id)||
@@ -119,12 +132,8 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  }
  const sourceAdmission={scope:base,program_fact_id:target.program_fact_id,approval_ref:w.approval_ref,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport};
  async function readCurrentGenericSettledSource(s,h,mark=null){
-  if(!settled||!valid()||!same(s,target)||h!==logical)return null;
-  const snapshot=await settledThermalSource.readCurrentSettledThermalHistory();if(typeof mark==='function')mark('thermal_snapshot');
-  if(!snapshot||snapshot.anchor?.source_approval_ref!==w.generic_settled_source_approval_ref||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
-  const stage=await readCurrentSettledStage({scope:target,logical_time:h,source_snapshot:structuredClone(snapshot)});if(typeof mark==='function')mark('stage_kc');
-  if(!stage||stage.status!=='STAGE_KC_READY'||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid())return null;
-  return {snapshot,stage};
+  if(!settled)return null;
+  return readCurrentGenericSettledSourceV1({scope:s,logical_time:h,target,currentLogicalHour:()=>logical,sourceApprovalRef:w.generic_settled_source_approval_ref,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark});
  }
  const proofCurrent=(proof,stage)=>!settled||!!proof&&!!stage&&settledThermalSource.assertCurrentSettledThermalHistory(proof.source_snapshot)===true&&assertCurrentSettledStage(stage,proof.source_snapshot)===true;
  const readClosedHourSource=async(s,h)=>{
