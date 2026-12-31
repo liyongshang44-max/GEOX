@@ -60,7 +60,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   if(!candidate||n?.length!==1||n[0].status!=='CONDITIONAL_SCHEDULE_REFERENCE'||!n[0].modeled_spring_band_n||!candidate.nitrogen||!same({...candidate.program?.payload,program_fact_id:candidate.program?.fact_id},full))return null;
   const {result_sha256,...body}=candidate.aggregate??{};
   if(typeof result_sha256!=='string'||result_sha256!==digest(body))return null;
-  return structuredClone({program:candidate.program,plan:candidate.plan,source_input_sha256:candidate.source_input_sha256,aggregate:candidate.aggregate,nitrogen:candidate.nitrogen,sowing:candidate.sowing});
+  // The next normal science read binds the original seed intake fact. Keep
+  // its exact minimal identity, not the rest of the evidence or a new intake.
+  const seasonal=candidate.evidence?.seasonal_ref;
+  const intake=typeof seasonal?.fact_id==='string'&&seasonal.fact_id&&typeof seasonal.original_sha256==='string'&&/^[a-f0-9]{64}$/.test(seasonal.original_sha256)?{evidence:{seasonal_ref:{fact_id:seasonal.fact_id,original_sha256:seasonal.original_sha256}}}:{};
+  return structuredClone({program:candidate.program,plan:candidate.plan,source_input_sha256:candidate.source_input_sha256,aggregate:candidate.aggregate,nitrogen:candidate.nitrogen,sowing:candidate.sowing,...intake});
  };
  async function persistPrior(candidate){
   const prior=recoveryPrior(candidate);if(!prior||!writerPool||!live()||!await serviceCurrent())return;
@@ -115,7 +119,11 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
  async function verifyRetainedNRecovery(receipt){
   const effect=await readNReceiptAndEffect(receipt,undefined,true);
   if(!effect||!await readPrior(pool,null,receipt)||!priorPin)return false;
-  return await checkpointCurrent(priorPin)&&!!await readNReceiptAndEffect(receipt,effect,true)&&live();
+  if(!await checkpointCurrent(priorPin)||!await readNReceiptAndEffect(receipt,effect,true)||!live())return false;
+  // Re-arm the existing ledger-only retry before the first future coupled
+  // field source arrives. No write or device operation during admission.
+  const hash=digest(receipt);if(pendingLedger&&pendingLedger.hash!==hash)return false;
+  pendingLedger={hash};return true;
  }
  // A committed N effect can outlive a failed nutrient-ledger transaction.
  // Retain only a digest for the next normal poll. Never replay a device call.
