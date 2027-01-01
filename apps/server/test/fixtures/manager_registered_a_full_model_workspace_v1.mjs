@@ -14,6 +14,24 @@ const four=(profile)=>Object.fromEntries(nativeScope.map(k=>[k,k==='field_id'?pr
 const originalRef=(kind)=>kind==='MB_PHENOLOGY'?process.env.GEOX_TEST_A_MB_GROWTH_ORIGINAL:kind==='FAO56_2025'?process.env.GEOX_TEST_A_FAO_REV2025_ORIGINAL:kind==='CAP09_MAPPING'?join(process.cwd(),'docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-EA9A-THERMAL-LANDMARK-TO-WATER-USE-STAGE-MAPPING-V1.json'):null;
 const readReferenceOriginal=kind=>{const path=originalRef(kind);return path?readFileSync(path):null;};
 const readHarvestOriginals=async()=>{const dir=process.env.GEOX_TEST_A_HARVEST_ORIGINAL_DIR;assert(dir);return {source:readFileSync(join(dir,'manitoba-harvest.html')),copyright:readFileSync(join(dir,'manitoba-copyright.html')),rights:readFileSync(join(dir,'OpenMB-Information-Data-Use-Licence.pdf')),growth:readReferenceOriginal('MB_PHENOLOGY')};};
+// Read the exact independent original sow date. The optional normal-host
+// pair was freshly verified by the same original settlement reader; the
+// original before/after date and P-effect checks remain independent.
+export async function readRegisteredAOriginalSowingDayV1(ctx){try{
+ const {receipt,proof,consent,current,serviceCurrent,readCurrentSowingReceipt,readCurrentSowingSettlement,readModeledJointPEffectCurrent,readModeledSowingEffectProof,readCurrentThermalIdentity,infrastructure}=ctx;
+ const matched=async()=>{
+  if(!current())return false;
+  if(typeof readCurrentSowingSettlement==='function'){
+   const pair=await readCurrentSowingSettlement();
+   return !!pair&&eq(receipt,pair.receipt)&&eq(proof,pair.proof)&&await readModeledJointPEffectCurrent(receipt)===true&&current();
+  }
+  return eq(receipt,await readCurrentSowingReceipt())&&eq(proof,await readModeledSowingEffectProof(receipt))&&await readModeledJointPEffectCurrent(receipt)===true&&current();
+ };
+ if(!infrastructure?.readerPool||!current()||!await serviceCurrent()||!await matched())return null;
+ const db=infrastructure.readerPool,identity=await readCurrentThermalIdentity(),native={receipt,sowing_effect_ref:proof.sowing_effect_ref,sowing_effect_sha256:proof.sowing_effect_sha256,sowing_effect_retained_at_ms:proof.sowing_effect_retained_at_ms,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:true,test_only:true,physical_execution:false};
+ const settle=async t=>await matched()?readRegisteredAOriginFromNativeV1(t,{native,consent,grantCurrent:current}):null;
+ const settlement=await settle(db);if(!settlement||!identity)return null;const date=await readRegisteredASettledSowingDateV1(db,{settlement,consent,identity,grantCurrent:current,readCurrentSettlement:settle});return date?.modeled_sowing_day??null;
+}catch{return null;}}
 export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,originals,registeredSowingProvider,readPrivateJson,readPrivateBytes}){
  assert(process.env.NODE_ENV!=='production'&&process.env.MCFT_I1_TEST_ONLY==='1'&&id(readPrivateJson(join(path,'owner.json'))?.approval_ref));
  // Each check still reads actual private file bytes and verifies exact
@@ -72,13 +90,7 @@ export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,origin
   const hReg=registeredAHarvestFixtureV1({readPrivateJson:readBig,readProductOwnerAdmission:currentOwner,readRetainedOriginals:readHarvestOriginals,createHarvestCapability:createManagerLocalRegisteredAHarvestCapabilityV1});
   // Independently re-read original SOW+P and exact retained preclaim
   // regional physical/calendar source, never infer modeled sow day.
-  const originalSowingDay=async ctx=>{try{
-   const {receipt,proof,consent,current,serviceCurrent,readCurrentSowingReceipt,readModeledJointPEffectCurrent,readModeledSowingEffectProof,readCurrentThermalIdentity,infrastructure}=ctx;
-   if(!infrastructure?.readerPool||!current()||!await serviceCurrent()||!eq(receipt,await readCurrentSowingReceipt())||!eq(proof,await readModeledSowingEffectProof(receipt))||await readModeledJointPEffectCurrent(receipt)!==true)return null;
-   const db=infrastructure.readerPool,identity=await readCurrentThermalIdentity(),native={receipt,sowing_effect_ref:proof.sowing_effect_ref,sowing_effect_sha256:proof.sowing_effect_sha256,sowing_effect_retained_at_ms:proof.sowing_effect_retained_at_ms,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:true,test_only:true,physical_execution:false};
-   const settle=async t=>current()&&eq(receipt,await readCurrentSowingReceipt())&&eq(proof,await readModeledSowingEffectProof(receipt))&&await readModeledJointPEffectCurrent(receipt)===true?readRegisteredAOriginFromNativeV1(t,{native,consent,grantCurrent:current}):null;
-   const settlement=await settle(db);if(!settlement||!identity)return null;const date=await readRegisteredASettledSowingDateV1(db,{settlement,consent,identity,grantCurrent:current,readCurrentSettlement:settle});return date?.modeled_sowing_day??null;
-  }catch{return null;}};
+  const originalSowingDay=readRegisteredAOriginalSowingDayV1;
   const transactionContext=async ctx=>{try{
    const {tx,request,consent,current,readCurrentThermalIdentity,readCurrentOriginalHarvestOrigin,installation,weather_device_id}=ctx;if(!tx?.query||!request||!current()||typeof readCurrentOriginalHarvestOrigin!=='function')return null;
    const native=await readCurrentOriginalHarvestOrigin(tx),identity=await readCurrentThermalIdentity(tx);if(!native||!identity||native.prior_operations_verified!==true)return null;

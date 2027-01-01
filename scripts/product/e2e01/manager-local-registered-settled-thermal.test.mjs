@@ -12,3 +12,15 @@ test('registration permits independently admitted harvest-only raw source; missi
  assert.equal(await reg.prepareSource(base),null);pEffect=true;sourceDay='2035-01-02';assert.equal(await reg.prepareSource(base),null);
  live=false;assert.equal(await reg.prepareSource(base),null);assert.equal(sourceReads,3);
 });
+
+test('registered thermal joins receipt and proof from one fresh settlement without legacy fallback',async()=>{
+ let pair=null,pairReads=0,legacyReads=0,dateReads=0,pCurrent=true,live=true;
+ const reg=registered({supportsIndependentPolicy:()=>live,readWorldAdmission:()=>({scope,model_start_day:'2035-01-01'}),assertWorldAdmissionCurrent:()=>true,readOriginalModeledSowingDay:()=>{dateReads++;return null;},readCurrentTransactionContext:()=>null});
+ const r={receipt_id:'r'},proof={sowing_receipt_id:'r',sowing_effect_ref:'effect'};
+ const base={profile:{scope,subject:'owner'},consent,current:()=>live,serviceCurrent:()=>live,readAdmission:()=>({modeled_work:consent}),installation:{readDeviceBinding:()=>null},readCurrentSowingReceipt:()=>{legacyReads++;return r;},readModeledSowingEffectProof:()=>{legacyReads++;return proof;},readCurrentSowingSettlement:()=>{pairReads++;return pair;},readModeledJointPEffectCurrent:()=>pCurrent,readCurrentThermalIdentity:()=>null};
+ assert.equal(await reg.prepareSource(base),null);assert.equal(legacyReads,0);assert.equal(pairReads,1);assert.equal(dateReads,0);
+ pair={receipt:r,proof:{...proof,sowing_receipt_id:'foreign'}};assert.equal(await reg.prepareSource(base),null);assert.equal(dateReads,0);
+ pair={receipt:r,proof};pCurrent=false;assert.equal(await reg.prepareSource(base),null);assert.equal(dateReads,0);pCurrent=true;
+ assert.equal(await reg.prepareSource(base),null);assert.equal(dateReads,1);assert.equal(legacyReads,0);assert.equal(pairReads,4);
+ live=false;assert.equal(await reg.prepareSource(base),null);assert.equal(pairReads,4);
+});

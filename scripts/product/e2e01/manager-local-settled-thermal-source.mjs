@@ -68,7 +68,7 @@ export async function readSettledModeledThermalDayV1({db,scope,world,context_sha
   return {status:'RETAINED',record:r};
  }catch{return {status:'HOLD'};}
 }
-export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool,scope,consent,current,sourceCurrent,readCurrentSowingReceipt,readModeledSowingEffectProof,readDeviceBinding,readCurrentThermalIdentity,readOriginalModeledSowingDay,readModeledJointPEffectCurrent,readCurrentTransactionContext,worldAdmission}){
+export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool,scope,consent,current,sourceCurrent,readCurrentSowingReceipt,readCurrentSowingSettlement,readModeledSowingEffectProof,readDeviceBinding,readCurrentThermalIdentity,readOriginalModeledSowingDay,readModeledJointPEffectCurrent,readCurrentTransactionContext,worldAdmission}){
  const s=structuredClone(scope),c=structuredClone(consent),w=structuredClone(worldAdmission),until=Math.min(c?.valid_until_ms??0,w?.valid_until_ms??0);
  if(!writerPool||!readerPool||writerPool===readerPool||!same(s,c.scope)||!id(c.generic_capability_set_approval_ref)||!id(c.generic_sowing_approval_ref)||(!id(c.generic_model_approval_ref)&&!id(c.generic_harvest_approval_ref))||!id(c.approval_ref)||c.test_only!==true||c.production_hold!==true||c.physical_execution!==false||!whole(c.created_at_ms)||!whole(c.valid_until_ms)||
   !validWorld(w,s,c,Date.now())||![current,sourceCurrent,readCurrentSowingReceipt,readModeledSowingEffectProof,readDeviceBinding,readCurrentThermalIdentity].every(x=>typeof x==='function'))throw Error('SETTLED_THERMAL_INDEPENDENT_SOURCE_ADMISSION_REQUIRED');
@@ -88,9 +88,14 @@ export function prepareManagerLocalSettledThermalSourceV1({writerPool,readerPool
   // to another connection or to a writer inside that transaction.
   const ctxTx=tx&&typeof readCurrentTransactionContext==='function'?await readCurrentTransactionContext(db,request):null;
   if(tx&&!ctxTx)return null;
-  const receipt=tx?ctxTx.receipt:await readCurrentSowingReceipt(),p=receipt?.prepared;
+  const paired=!tx&&typeof readCurrentSowingSettlement==='function';
+  // Registered normal-host settlement already independently verifies seed
+  // placement and returns the exact proof from that same fresh call. No
+  // cross-call cache; transaction readers and legacy providers are unchanged.
+  const verified=paired?await readCurrentSowingSettlement():null;
+  const receipt=tx?ctxTx.receipt:paired?verified?.receipt:await readCurrentSowingReceipt(),p=receipt?.prepared;
   if(!receipt||!validateObservedSimulatedMeasureReceiptIntegrityV1(receipt)||p.kind!=='SOWING'||p.candidate_id!=='SOWING_REFERENCE'||p.program_fact_id!==s.program_fact_id||!same(p.scope,s,field)||p.approval_ref!==c.approval_ref||p.model_sowing_proof?.model_sowing_approval_ref!==c.generic_sowing_approval_ref||!receipt.model_sowing_run)return null;
-  const proof=tx?ctxTx.proof:await readModeledSowingEffectProof(receipt);
+  const proof=tx?ctxTx.proof:paired?verified?.proof:await readModeledSowingEffectProof(receipt);
   if(!proof||proof.sowing_receipt_id!==receipt.receipt_id||!id(proof.sowing_effect_ref)||!hex(proof.sowing_effect_sha256)||!whole(proof.sowing_effect_retained_at_ms)||proof.sowing_effect_retained_at_ms<receipt.simulated_observed_at_ms||proof.sowing_effect_retained_at_ms>Date.now()||proof.sowing_effect_retained_at_ms<c.created_at_ms)return null;
   const rows=(await db.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[proof.sowing_effect_ref])).rows,r=rows[0],e=r?.record_json?.payload;
   if(rows.length!==1||r.source!=='test-only/independent-modeled-sowing-effect/v1'||r.record_json.type!=='modeled_sowing_effect_proof_v1'||!exactHash(e)||r.fact_id!=='model-sowing-effect-'+e.content_sha256||e.content_sha256!==proof.sowing_effect_sha256||

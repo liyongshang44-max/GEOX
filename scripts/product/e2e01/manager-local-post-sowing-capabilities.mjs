@@ -203,7 +203,7 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
  // all existing original current scope/owner/source gates.
  const active=k=>{try{return !!workers[k]&&settledCurrent&&!!settled&&live()&&registration(registry,k,profile,readAdmission()?.modeled_work)&&(!registry[k].requiresSettledThermalSource||thermalLive())&&workers[k].current()===true?workers[k]:null;}catch{return null;}};
  const settledNow=()=>!!settled&&live();
- const historicalCurrent=async()=>{
+ const historicalSettlement=async()=>{
   if(!live())return null;
   // Seed settlement is independent of the harvest-only prior-operation gate.
   // Using the latter here would revoke a water grant during its own pending
@@ -212,12 +212,17 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
   if(!v||v.test_only!==true||v.physical_execution!==false||v.modeled_seed_placement_effect_verified!==true||!v.receipt?.prepared||v.receipt.prepared.program_fact_id!==scope.program_fact_id||v.receipt.prepared.approval_ref!==consent.approval_ref||consent.generic_joint_side_band_p_approval_ref&&v.modeled_p_placement_effect_verified!==true||!await serviceCurrent())return null;
   const seed=await readModeledSowingEffectProof(v.receipt);
   if(!seed||seed.sowing_receipt_id!==v.receipt.receipt_id||seed.sowing_effect_ref!==v.sowing_effect_ref||seed.sowing_effect_sha256!==v.sowing_effect_sha256||consent.generic_joint_side_band_p_approval_ref&&await readModeledJointPEffectCurrent(v.receipt)!==true||!live())return null;
-  return v;
+  // The fresh receipt and the independently verified exact seed proof
+  // belong to this invocation only. A typed consumer may reuse the pair
+  // without immediately requesting the identical expensive proof again.
+  return {origin:v,receipt:v.receipt,proof:seed};
  };
+ const historicalCurrent=async()=>(await historicalSettlement())?.origin??null;
+ const readCurrentSowingSettlement=async()=>{const x=await historicalSettlement();return x&&live()?{receipt:structuredClone(x.receipt),proof:structuredClone(x.proof)}:null;};
  async function refreshThermal(){
   if(!live()||!settledCurrent||!thermalRegistration(registry,profile,readAdmission()?.modeled_work))return;
   if(!thermal&&Date.now()-thermalAttempt>=15000){thermalAttempt=Date.now();let x;try{
-    x=await registry.SETTLED_THERMAL.prepareSource({infrastructure,profile,consent:structuredClone(consent),current:live,serviceCurrent,readPolicy,readAdmission,installation,service,readCurrentProgram,readCurrentThermalIdentity,readCurrentHarvestIdentity,readCurrentPhenologyCropIdentity,readCurrentSnapshot,readCurrentSeasonJournal,readCurrentOriginalHarvestOrigin:(...a)=>originReader?.(...a)??deny(),readCurrentSowingReceipt:async()=>(await historicalCurrent())?.receipt??null,readModeledSowingEffectProof,readModeledJointPEffectCurrent});
+    x=await registry.SETTLED_THERMAL.prepareSource({infrastructure,profile,consent:structuredClone(consent),current:live,serviceCurrent,readPolicy,readAdmission,installation,service,readCurrentProgram,readCurrentThermalIdentity,readCurrentHarvestIdentity,readCurrentPhenologyCropIdentity,readCurrentSnapshot,readCurrentSeasonJournal,readCurrentOriginalHarvestOrigin:(...a)=>originReader?.(...a)??deny(),readCurrentSowingReceipt:async()=>(await historicalCurrent())?.receipt??null,readCurrentSowingSettlement,readModeledSowingEffectProof,readModeledJointPEffectCurrent});
     if(!thermalInput(x)||!eq(x.scope,scope)||x.approval_ref!==consent.approval_ref||!live()||!await historicalCurrent()){await x?.close?.();return;}
     thermal=x;
    }catch{await x?.close?.();return;}}

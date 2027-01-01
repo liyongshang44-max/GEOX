@@ -212,9 +212,13 @@ export function prepareManagerLocalGenericSowingAssetV1({pool,writerPool,install
   if(!item||item.work_pending||item.work_receipts.length!==(band?2:1)||!eq(item.work_receipts.at(-1),receipt)||!await priorBandCurrent(item.work_receipts.slice(0,-1))||!commit||!b||b.field_bound_ts_ms!==work.device_bound_at_ms||!start||!await retainedModeledSowingProofV1(pool,receipt.model_sowing_run)||!await retainedModeledSowingProofV1(pool,work.model_sowing_proof))return null;
   const before=await raw('stock_quantity',true,start.stock_before_at_ms),q=receipt.simulated_observed_quantity;
   if(!before||before.absent||before.ref!==start.stock_before_ref||before.unit!=='seed'||before.value!==start.stock_before||before.max!==start.stock_before_at_ms||before.max>work.prepared_at_ms||!whole(q)||before.value<q)return null;
-  const after=await raw('stock_quantity',!!e,e?.observed_at_ms??null),time=after?.max;
+  // Once the original effect is retained, all three raw observations belong
+  // to its exact timestamp. Read them in one fresh statement with the
+  // original per-metric uniqueness and integrity validation.
+  const exact=e?await readManagerLocalSimulatedRawBatchV1(pool,field,device,['stock_quantity','placement_receipt_token','modeled_placed_seed_count'],true,e.observed_at_ms):null;
+  const after=e?exact?.[0]:await raw('stock_quantity'),time=after?.max;
   if(!after||after.absent||after.unit!=='seed'||!whole(after.value)||after.value!==before.value-q||!whole(time)||time<commit.committed_at_ms||time<receipt.simulated_observed_at_ms||time>Date.now())return null;
-  const marker=await raw('placement_receipt_token',true,time),placed=await raw('modeled_placed_seed_count',true,time);
+  const [marker,placed]=e?(exact?.slice(1)??[]):(await readManagerLocalSimulatedRawBatchV1(pool,field,device,['placement_receipt_token','modeled_placed_seed_count'],true,time)??[]);
   if(!marker||marker.absent||marker.unit!=='sha256'||marker.value!==digest(receipt)||marker.max!==time||!placed||placed.absent||placed.unit!=='seed'||placed.value!==q||placed.max!==time)return null;
   const placement=await normalizedRef('modeled_placed_seed_count','seed',q,time,placed.ref);
   if(!placement||!eq(await readBinding(),b)||!await authorized())return null;

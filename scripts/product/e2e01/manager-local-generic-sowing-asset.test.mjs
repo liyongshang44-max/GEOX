@@ -174,6 +174,23 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    assert.equal(snapshot.sowing_effect_proof.sowing_effect_sha256,proof.sowing_effect_sha256);
    assert.equal(await rawCounts(),2);
    assert(snapshot.days.every(x=>x.actual_observed_at_ms>settle));
+   // Repeat the actual retained history through the normal host composition:
+   // its receipt reader already reads the independent seed proof. The
+   // combined same-call port removes precisely the second identical check.
+   let pairInvalid=false;
+   const freshPair=async()=>{const receipt=await currentReceipt(),proof=receipt&&await readProof(receipt);return receipt&&proof?{receipt,proof:pairInvalid?{...proof,sowing_receipt_id:'foreign'}:proof}:null;};
+   const hostReceipt=async()=>(await freshPair())?.receipt??null;
+   const legacy=await registry.prepareSource({...thermalOptions,readCurrentSowingReceipt:hostReceipt}),paired=await registry.prepareSource({...thermalOptions,readCurrentSowingReceipt:hostReceipt,readCurrentSowingSettlement:freshPair});
+   assert(legacy);assert(paired);
+   t.after(()=>{legacy.close();paired.close();});
+   proofReads=0;const legacyStart=performance.now(),legacyResult=await legacy.readCurrentSettledThermalHistory(),legacyProfile={proof_reads:proofReads,elapsed_ms:Math.ceil(performance.now()-legacyStart)};
+   proofReads=0;const pairedStart=performance.now(),pairedResult=await paired.readCurrentSettledThermalHistory(),pairedProfile={proof_reads:proofReads,elapsed_ms:Math.ceil(performance.now()-pairedStart)};
+   assert.deepEqual(legacyResult,snapshot);assert.deepEqual(pairedResult,snapshot);assert.equal(await rawCounts(),2);
+   console.log('MCFT_FRESH_SETTLEMENT_PAIR_REAL_PG_PROFILE',{legacy:legacyProfile,paired:pairedProfile});
+   assert.equal(legacyProfile.proof_reads,6);assert.equal(pairedProfile.proof_reads,4);
+   pairInvalid=true;assert.equal(await paired.readCurrentSettledThermalHistory(),null);assert.equal(await rawCounts(),2);pairInvalid=false;
+   assert.deepEqual(await paired.readCurrentSettledThermalHistory(),snapshot);legacy.close();paired.close();
+
    dateCurrent=false;assert.equal(await thermal.refresh(),null);assert.equal(await rawCounts(),2);dateCurrent=true;
    revokeWithinDate=true;assert.equal(await thermal.refresh(),null);assert.equal(await rawCounts(),2);assert.equal(thermal.assertCurrentSettledThermalHistory(snapshot),false);revokeWithinDate=false;weatherCurrent=true;
    weatherCurrent=false;assert.equal(await thermal.refresh(),null);assert.equal(thermal.assertCurrentSettledThermalHistory(snapshot),false);

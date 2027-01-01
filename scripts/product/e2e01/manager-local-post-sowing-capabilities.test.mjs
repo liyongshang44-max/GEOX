@@ -48,14 +48,18 @@ test('harvest prior-work gate does not revoke water during its own pending claim
 });
 
 test('both authorized settled workers share exactly one independent thermal source, never a new clock or writer',async()=>{
- let count=0,closeCount=0,refreshCount=0,thermalAllowed=true,actual=origin,views=[];
+ let count=0,closeCount=0,refreshCount=0,thermalAllowed=true,actual=origin,views=[],currentSettlement,proofReads=0,proofResult=proof,pCurrent=true;
  const thermal={...flags,kind:'SETTLED_THERMAL',status:'PREPARED_READER_ONLY',scope,approval_ref:c.approval_ref,current:()=>thermalAllowed,refresh:async()=>{refreshCount++;},close:async()=>{closeCount++;},readCurrentSettledThermalHistory:async(...a)=>a[0],assertCurrentSettledThermalHistory:()=>thermalAllowed};
  const mk=kind=>({...flags,kind,requiresSettledThermalSource:true,supportsPolicy:()=>true,preparePorts:async({settledThermalSource})=>{views.push(settledThermalSource);return null;}});
- const registry={IRRIGATION:mk('IRRIGATION'),HARVEST:mk('HARVEST'),SETTLED_THERMAL:{...flags,kind:'SETTLED_THERMAL',supportsPolicy:()=>true,prepareSource:async()=>{count++;return thermal;}}};
+ const registry={IRRIGATION:mk('IRRIGATION'),HARVEST:mk('HARVEST'),SETTLED_THERMAL:{...flags,kind:'SETTLED_THERMAL',supportsPolicy:()=>true,prepareSource:async({readCurrentSowingSettlement})=>{count++;currentSettlement=readCurrentSowingSettlement;return thermal;}}};
  assert(!registeredPostSowingCapabilityAdmissionV1({IRRIGATION:registry.IRRIGATION,HARVEST:registry.HARVEST},{profile,policy}));
  assert(registeredPostSowingCapabilityAdmissionV1(registry,{profile,policy}));
- const p=createManagerLocalPostSowingCapabilityPortsV1({registry,infrastructure:{readerPool:{query:async()=>({rows:[]})}},profile,consent:c,current:()=>true,serviceCurrent:async()=>true,readAdmission:()=>({modeled_work:policy}),installation:{},service:{},readSettledSowingOrigin:async()=>actual,readCurrentProgram:waitOnly,readCurrentThermalIdentity:waitOnly,readCurrentSnapshot:waitOnly,readModeledSowingEffectProof:async()=>proof,readModeledJointPEffectCurrent:async()=>true});
+ const p=createManagerLocalPostSowingCapabilityPortsV1({registry,infrastructure:{readerPool:{query:async()=>({rows:[]})}},profile,consent:c,current:()=>true,serviceCurrent:async()=>true,readAdmission:()=>({modeled_work:policy}),installation:{},service:{},readSettledSowingOrigin:async()=>actual,readCurrentProgram:waitOnly,readCurrentThermalIdentity:waitOnly,readCurrentSnapshot:waitOnly,readModeledSowingEffectProof:async()=>{proofReads++;return proofResult;},readModeledJointPEffectCurrent:async()=>pCurrent});
  await p.refresh();await p.refresh();assert.equal(count,1);assert.equal(refreshCount,2);assert.equal(views.length,2);assert.equal(views[0],views[1]);assert.equal(views[0].close,undefined);assert.equal(views[0].refresh,undefined);const tx={query:async()=>{}};assert.equal(await views[0].readCurrentSettledThermalHistory(tx),tx);
+ proofReads=0;assert.deepEqual(await currentSettlement(),{receipt,proof});assert.equal(proofReads,1);
+ const fresh=await currentSettlement();assert.equal(proofReads,2);fresh.proof.sowing_effect_ref='foreign';assert.deepEqual(await currentSettlement(),{receipt,proof});assert.equal(proofReads,3);
+ proofResult={...proof,sowing_effect_sha256:'b'.repeat(64)};assert.equal(await currentSettlement(),null);proofResult=proof;pCurrent=false;assert.equal(await currentSettlement(),null);pCurrent=true;
+ actual={...origin,receipt:{...receipt,prepared:{...receipt.prepared,program_fact_id:'foreign'}}};assert.equal(await currentSettlement(),null);actual=origin;
  thermalAllowed=false;assert.equal(await views[0].readCurrentSettledThermalHistory(tx),null);assert.equal(views[0].assertCurrentSettledThermalHistory({}),false);await p.close();assert.equal(closeCount,1);
 });
 
