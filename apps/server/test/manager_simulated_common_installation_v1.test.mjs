@@ -7,7 +7,7 @@ import {createManagerAuthorizerV1} from '../src/auth/manager_authority_v1.ts';
 import {registerManagerSimulatedDeviceConnectionV1} from '../src/routes/fields_v1.ts';
 import {createManagerSimulatedDeviceConnectionFixtureV1} from './manager_simulated_device_connection_fixture.mjs';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../src/domain/skill_registry/facts.ts';
-import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_ROLES_V1} from '../src/services/manager_simulated_device_resource_reader_v1.ts';
+import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1,SIMULATED_REVIEW_SOURCE_ROLES_V1,createManagerConnectedSimulatedResourcePlanningPortV1} from '../src/services/manager_simulated_device_resource_reader_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {validManagerLocalGenericSowingDeviceAdmissionV1,validManagerLocalCommonInstallationAdmissionV1,resolveManagerLocalCommonInstallationV1,prepareManagerLocalCommonDevicesV1,currentManagerLocalCommonInstallationStateV1,createNativeSimulatedDeviceBindingReaderV1} from '../../../scripts/product/e2e01/manager-local-simulated-devices.mjs';
 import {createManagerLocalRegisteredCommonDeviceProviderV1} from '../../../scripts/product/e2e01/manager-local-post-sowing-capabilities.mjs';
@@ -99,6 +99,50 @@ for(const variant of ['HARVEST','HARVEST_A'])test('exact full common plan native
  console.log('D93_SHARED_NATIVE_OWNER_PROOF_READS',{one_device:2,eleven_roles:2,after_read_revocation_rejected:true,physical_execution:false});
  const phen=await native.readDeviceBinding(id('IRRIGATION_PHENOLOGY'));assert(phen&&phen.role==='IRRIGATION_PHENOLOGY'&&phen.native_binding_sha256);const harvest=await native.readDeviceBindings(roleSets[variant].map(id));assert.equal(harvest.length,11);assert.equal((await native.readDeviceBinding(id('SEED_STOCK')))?.role,'SEED_STOCK');for(const role of ['ROOTZONE_PROBE','WEATHER_STATION','WATER_RESERVOIR'])assert.equal((await native.readDeviceBinding(id(role)))?.role,role);
  if(variant==='HARVEST_A'){
+  // Original full common 18-role native onboarding, then read-only stock
+  // evidence through the existing planning port; no claim or scenario schedule.
+  const stockIds=['SEED_STOCK','P_STOCK'].map(id), stockBindings=await native.readDeviceBindings(stockIds);
+  assert.equal(stockBindings.length,2);
+  while(Date.now()<=Math.max(...stockBindings.map(x=>x.field_bound_ts_ms)))await new Promise(r=>setTimeout(r,2));
+  const stockAt=Date.now();
+  for(const [device_id,unit,value] of [[stockIds[0],'seed',150000],[stockIds[1],'kg',150]])await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id,metric:'stock_quantity',unit,value,ts_ms:stockAt},{source:'device_simulator_v1',...scope,quality_flags:['OK','SIMULATED_DEV_ONLY'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});
+  const resourceScope={...scope,season_id:'TEST_ONLY-season',program_id:'TEST_ONLY-program'},program_fact_id='TEST_ONLY-program-fact';
+  const roles={SEED_STOCK:{resource_ref:'test-seed-stock',max_age_ms:90000,duration_ms:20000,windows:[{start_ms:stockAt,end_ms:Date.parse(a.expires_at)}]},P_STOCK:{resource_ref:'test-p-stock',max_age_ms:90000,duration_ms:20000,windows:[{start_ms:stockAt,end_ms:Date.parse(a.expires_at)}]}};
+  let serviceLive=true,requestedIds=plan.grant.device_ids;
+  const request={scope:resourceScope,program_fact_id,candidate_ids:['SOWING_REFERENCE','P_BASE_REFERENCE']};
+  let reads=0,bindReads=0,historyReads=0,grantReads=0;
+  const nativeResource=createManagerConnectedSimulatedResourcePlanningPortV1({db:{query:async(sql,args)=>{reads++;if(sql.includes('FROM public.device_binding_index_v1'))bindReads++;if(sql.includes("record_json->>'type'='device_bound_to_field_v1'"))historyReads++;return query(sql,args);}},scope:resourceScope,program_fact_id,actor_id,consent_valid_until_ms:Date.parse(a.expires_at),grantCurrent:()=>serviceLive,readConnectionGrant:()=>{grantReads++;return current();},readResourceAdmission:()=>({actor_id,admission:{scope:resourceScope,program_fact_id,source:'device_simulator_v1',valid_until_ms:Date.parse(a.expires_at),roles,readCurrentDeviceIds:()=>requestedIds}}),now_ms:()=>stockAt+1});
+  const profileRead=async (ids,candidates=request.candidate_ids)=>{requestedIds=ids;reads=bindReads=historyReads=grantReads=0;const t=performance.now(),v=await nativeResource.readSimulatedResources({...request,candidate_ids:candidates});assert(v);const out={device_ids:ids.length,queries:reads,binding_queries:bindReads,binding_history_queries:historyReads,common_grant_reads:grantReads,elapsed_ms:performance.now()-t};assert.deepEqual(v.rows.map(r=>[r.candidate_id,r.available_quantity]),[['P_BASE_REFERENCE',150],['SOWING_REFERENCE',150000]].filter(([candidate])=>candidates.includes(candidate)));return {v,out};};
+  const full=await profileRead(plan.grant.device_ids),scoped=await profileRead(stockIds);
+  assert.deepEqual(full.v,scoped.v);
+  // Four resource-capability roles may reach the original native proof;
+  // the fourteen review-only roles do not need per-device history reads.
+  assert.equal(full.out.binding_history_queries,12);assert.equal(scoped.out.binding_history_queries,6);
+  assert.equal(full.out.common_grant_reads,scoped.out.common_grant_reads);assert(full.out.queries<100);
+  console.log('FULL_18_NATIVE_RESOURCE_READ_PROFILE',JSON.stringify({full:full.out,scoped:scoped.out,actual_authority_grant_devices:plan.grant.device_ids.length,resource_only:true}));
+  const fullTrials=[],scopedTrials=[];
+  for(let i=0;i<7;i++){
+   const pair=i%2?[await profileRead(stockIds),await profileRead(plan.grant.device_ids)]:[await profileRead(plan.grant.device_ids),await profileRead(stockIds)];
+   const f=pair.find(x=>x.out.device_ids===18),q=pair.find(x=>x.out.device_ids===2);
+   assert.deepEqual(f.v,full.v);assert.deepEqual(q.v,scoped.v);
+   fullTrials.push(f.out.elapsed_ms);scopedTrials.push(q.out.elapsed_ms);
+  }
+  const median=values=>[...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
+  console.log('FULL_18_NATIVE_RESOURCE_REPEAT_PROFILE',JSON.stringify({trials:7,full_ms:fullTrials,scoped_ms:scopedTrials,full_median_ms:median(fullTrials),scoped_median_ms:median(scopedTrials),resource_only:true}));
+  // Individual independently allowed seed/P resource lanes use the same
+  // full 18-role connection grant but one resource device per discovery.
+  const singleTrials={seed:[],p:[]};let firstSeed,firstP;
+  for(let i=0;i<7;i++){
+   const seed=await profileRead([stockIds[0]],['SOWING_REFERENCE']),p=await profileRead([stockIds[1]],['P_BASE_REFERENCE']);
+   if(i===0){firstSeed=seed;firstP=p;}else{assert.deepEqual(seed.v,firstSeed.v);assert.deepEqual(p.v,firstP.v);}
+   singleTrials.seed.push(seed.out.elapsed_ms);singleTrials.p.push(p.out.elapsed_ms);
+  }
+  assert.equal(firstSeed.out.common_grant_reads,full.out.common_grant_reads);assert.equal(firstP.out.common_grant_reads,full.out.common_grant_reads);assert.equal(firstSeed.out.queries,21);assert.equal(firstP.out.queries,21);assert.equal(firstSeed.out.binding_history_queries,3);assert.equal(firstP.out.binding_history_queries,3);
+  console.log('FULL_18_NATIVE_SINGLE_LANE_PROFILE',JSON.stringify({seed:firstSeed.out,p:firstP.out,seed_trials_ms:singleTrials.seed,p_trials_ms:singleTrials.p,seed_median_ms:median(singleTrials.seed),p_median_ms:median(singleTrials.p),connection_grant_devices:18,resource_only:true}));
+
+
+  serviceLive=false;assert.equal(await nativeResource.readSimulatedResources(request),null);serviceLive=true;
+  requestedIds=plan.grant.device_ids;
   const ph=id('HARVEST_PHENOLOGY_A'),bound=await native.readDeviceBinding(ph);assert.equal(bound.role,'HARVEST_PHENOLOGY_A');
   const descriptors=SIMULATED_REVIEW_SOURCE_ROLES_V1.HARVEST_PHENOLOGY_A.map(([metric,unit])=>[metric,unit]);assert.deepEqual((await call('GET',path,200)).devices.find(d=>d.device_id===ph).metrics.map(({metric,unit})=>[metric,unit]),descriptors);
   while(Date.now()<=bound.field_bound_ts_ms)await new Promise(r=>setTimeout(r,2));

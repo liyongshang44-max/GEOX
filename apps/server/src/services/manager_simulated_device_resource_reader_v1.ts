@@ -323,28 +323,45 @@ export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,
   const defs=registry.rows.filter(r=>r.record_json?.type==='skill_definition_v1'&&sameTriple(r.record_json.payload,scope));
   const bindings=registry.rows.filter(r=>r.record_json?.type==='skill_binding_v1'&&sameTriple(r.record_json.payload,scope));
   const found:{role:Role;device:string;refs:string[];since:number;connectionBoundMs?:number}[]=[];
+  // A device without any resource-capability definition for its existing
+  // Skill bindings cannot reach the original per-device proof below. Skip
+  // native binding/history reads only in that negative case. Keep the full
+  // independently granted device set in the returned config; every possible
+  // resource (including historical/disabled, duplicate or changed definitions)
+  // still follows the original current validation and subsequent rediscovery.
+  const possibleSkills=new Set(defs.map(r=>r.record_json.payload.skill_id).filter(id));
   for(const device of devIds){
+   const applicable=bindings.filter(r=>r.record_json.payload.bind_target===device);
+   const skills=[...new Set(applicable.map(r=>r.record_json.payload.skill_id).filter(id))].filter(skillId=>possibleSkills.has(skillId));
+   if(!skills.length)continue;
    // A permission allow-list can contain an approved installation still
    // waiting to connect (or connected elsewhere). It must not create a
    // false collision with a current same-field resource.
-   const bindingsNow=await db.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device]);
-   const bound=bindingsNow.rows[0],boundMs=typeof bound?.bound_ts_ms==='number'||typeof bound?.bound_ts_ms==='string'&&/^\d+$/.test(bound.bound_ts_ms)?Number(bound.bound_ts_ms):null;
-   if(bindingsNow.rows.length!==1||bound.field_id!==scope.field_id||!ms(boundMs)||boundMs>now)continue;
+   // Each original connected resource needs both current native binding
+   // and append-only binding history. Read the two bounded row sets in the
+   // same statement/snapshot; preserve every exact row and ambiguity check.
+   // No grant or later rediscovery is reused. The non-connected reader keeps
+   // the original direct binding-only statement.
+   let bounds:any[],historyRows:any[]=[];
+   if(connection_evidence){
+    const pair=await db.query(`SELECT
+      (SELECT COALESCE(jsonb_agg(to_jsonb(b)),'[]'::jsonb) FROM (SELECT field_id,bound_ts_ms::text AS bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2) b) AS bounds,
+      (SELECT COALESCE(jsonb_agg(to_jsonb(h) ORDER BY h.occurred_at DESC),'[]'::jsonb) FROM (SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1'
+       AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2) h) AS history`,[scope.tenant_id,device]);
+    if(pair.rows.length!==1||!Array.isArray(pair.rows[0].bounds)||!Array.isArray(pair.rows[0].history))return null;
+    bounds=pair.rows[0].bounds;historyRows=pair.rows[0].history;
+   }else bounds=(await db.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device])).rows;
+   const bound=bounds[0],boundMs=typeof bound?.bound_ts_ms==='number'||typeof bound?.bound_ts_ms==='string'&&/^\d+$/.test(bound.bound_ts_ms)?Number(bound.bound_ts_ms):null;
+   if(bounds.length!==1||bound.field_id!==scope.field_id||!ms(boundMs)||boundMs>now)continue;
    let connectionRef:string|undefined;
    if(connection_evidence){
-    // A manager connection proof comes from the existing append-only
-    // native field writer, not a synthetic current-index insert. Reject an
-    // old/foreign/non-qualified binding or an ambiguous history.
-    const history=await db.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1'
-    AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
-    const h=history.rows[0],j=h?.record_json,p=j?.payload;
-    if(history.rows.length!==1||!id(h.fact_id)||h.source!=='control'||j.entity?.tenant_id!==scope.tenant_id||j.entity?.device_id!==device||j.entity?.field_id!==scope.field_id||
+    const h=historyRows[0],j=h?.record_json,p=j?.payload;
+    if(historyRows.length!==1||!id(h.fact_id)||h.source!=='control'||j.entity?.tenant_id!==scope.tenant_id||j.entity?.device_id!==device||j.entity?.field_id!==scope.field_id||
        timestamp(h.occurred_at)!==boundMs||p?.bound_ts_ms!==boundMs||p.actor_id!==connection_evidence.actor_id||p.approval_ref!==connection_evidence.approval_ref||
        p.source_lane!=='SIMULATED_DEV_ONLY'||p.test_only!==true||p.action_authority!==false||h.fact_id!=='bind_'+sha(['device_bound_to_field_v1',scope.tenant_id,device,scope.field_id].join('|')))continue;
     connectionRef=h.fact_id;
    }
-   const applicable=bindings.filter(r=>r.record_json.payload.bind_target===device);
-   for(const skillId of new Set(applicable.map(r=>r.record_json.payload.skill_id).filter(id))){
+   for(const skillId of skills){
     // Any latest disable, version change or same-time conflict invalidates the
     // prior active binding; never fall back to an older skill version.
     const br=latestUnique(applicable.filter(r=>r.record_json.payload.skill_id===skillId));
@@ -353,7 +370,6 @@ export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,
     // The complete definition history of this skill/version is read below,
     // including a later definition that drops the capability. This avoids
     // interpreting a filtered historic ACTIVE as current.
-    if(!defs.some(r=>r.record_json.payload.skill_id===skillId))continue;
     const all=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1'
      AND record_json->>'type'='skill_definition_v1' AND record_json#>>'{payload,tenant_id}'=$1
      AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3

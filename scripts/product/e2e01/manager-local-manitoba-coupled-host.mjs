@@ -177,6 +177,17 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   const [v,[s,p],retained]=await Promise.all([source.readCurrentCoupledSources(),readPair(),readExactCoupledRetainedPinsV1(pool,[currentPins.lot,currentPins.path,currentPins.support])]);
   return !!v&&eq(v.condition,currentPins.context.condition)&&eq(v.syncRaw,currentPins.context.syncRaw)&&eq(v.lotRaw,currentPins.context.lotRaw)&&eq(s,currentPins.seedBinding)&&eq(p,currentPins.pBinding)&&retained&&pPins===currentPins&&pinCurrent()&&(!currentRefreshInputs||currentRefreshInputs(v,d))&&await serviceCurrent();
  };
+ // The P comparator already rereads the same original coupled source in
+ // its own repeatable-read snapshot. Use that exact event for the source
+ // assertion rather than opening a second identical source transaction.
+ // Recheck the actual event and its live pins after the service grant read.
+ const assertPAndCoupledSourceCurrent=async(a,ref)=>{
+  if(!ref||source?.latestObservationRef?.()!==ref)return false;
+  let checked=null;
+  const exact=v=>!!v&&v.source_event_ref===ref&&source.latestObservationRef()===ref&&v.assertCurrent()===true&&v.nutrition?.assertCurrent()===true;
+  if(!await compareP(a,v=>{if(!exact(v))return false;checked=v;return true;}))return false;
+  return pinCurrent()&&eq(a,pPins.admission)&&exact(checked);
+ };
  const refreshInputs=(v,d)=>{
   const x=d?.side_band_p,a=v?.admission,s=a?.synchronized_model,lotGrant=a?.p_lot,lab=v?.nutrition?.inputs?.phosphorus_potassium?.p_fertilizer;
   if(!x||!v?.nutrition?.settled_n||!v.syncRaw||!v.lotRaw||!lab||!s||!lotGrant?.label||!d.seed||s.seed_device_id!==d.seed_drill_id||s.p_device_id!==x.device_id||s.seed_original_sha256!==d.seed.source_original_sha256||s.p_original_sha256!==x.source_original_sha256||lotGrant.label.product_label!==lab.product_label||!['n_mass_pct','p2o5_mass_pct','k2o_mass_pct','s_mass_pct'].every(k=>lotGrant.label[k]===lab[k]))return null;
@@ -259,7 +270,7 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   const actual=input?.consent,seedLimit=c.work_limits.find(z=>z.candidate_id==='SOWING_REFERENCE'),pLimit=c.work_limits.find(z=>z.candidate_id==='P_BASE_REFERENCE');
   if(!live()||!actual||!eq(actual.scope,scope)||actual.program_fact_id!==program_fact_id||actual.approval_ref!==c.approval_ref||actual.candidate_id!=='SOWING_REFERENCE'||actual.kind!=='SOWING'||actual.quantity_unit!=='SEEDS'||actual.model_sowing_approval_ref!==c.generic_sowing_approval_ref||actual.model_joint_side_band_p_approval_ref!==c.generic_joint_side_band_p_approval_ref||actual.max_quantity!==seedLimit?.max_quantity||actual.joint_p_max_quantity!==pLimit?.max_quantity||actual.joint_p_max_cost!==pLimit?.max_cost||actual.joint_p_currency!==pLimit?.currency||actual.valid_until_ms!==c.valid_until_ms||actual.test_only!==true||actual.production_hold!==true||actual.physical_execution!==false||actual.action_authority!==false)return null;
   const z=issuedRelease,line=input.plan?.lines?.find(l=>l.candidate_id==='SOWING_REFERENCE'),pLine=input.plan?.lines?.find(l=>l.candidate_id==='P_BASE_REFERENCE'),dep=input.plan?.work_dependency_references?.find(l=>l.candidate_id==='P_BASE_REFERENCE'&&l.anchor_candidate_id==='SOWING_REFERENCE');
-  if(!z?.final||!line||!pLine||!dep||input.plan.semantic_sha256!==z.final.plan.semantic_sha256||input.plan.source_science_sha256!==z.exact.source_input_sha256||input.source_event_ref!==z.context.source_event_ref||line.current_coupled_sowing_release?.reference_sha256!==z.result.coupled_reference.reference_sha256||!assertJointSourceCurrent(z.jointRow)||!await compareP(pPins.admission)||!await source.fieldSource.assertSourceCurrent(input.source_event_ref))return null;
+  if(!z?.final||!line||!pLine||!dep||input.plan.semantic_sha256!==z.final.plan.semantic_sha256||input.plan.source_science_sha256!==z.exact.source_input_sha256||input.source_event_ref!==z.context.source_event_ref||line.current_coupled_sowing_release?.reference_sha256!==z.result.coupled_reference.reference_sha256||!assertJointSourceCurrent(z.jointRow)||!await assertPAndCoupledSourceCurrent(pPins.admission,input.source_event_ref)||!assertJointSourceCurrent(z.jointRow))return null;
   if(issuedProof?.plan_sha256===input.plan.semantic_sha256&&assertSowingProofCurrent(issuedProof.proof))return issuedProof.proof;
   const r=z.result.coupled_reference,ss=z.seed.capability.record_json.payload,pc=z.p.capability.record_json.payload,now=Date.now();
   if(line.quantity_unit!=='SEEDS'||line.required_quantity!==r.sowing_quantity||pLine.quantity_unit!=='KG_PRODUCT'||pLine.required_quantity!==r.p_quantity||dep.relation!=='SAME_OPERATION'||dep.source_result_sha256!==r.p_source_result_sha256||digest(line.measure)!==digest(r.sowing_measure)||digest(pLine.measure)!==digest(r.p_measure)||line.resource_ref!==r.seed_resource_ref||pLine.resource_ref!==r.p_resource_ref||input.plan.resource_source_ref!==r.resource_source_ref||now+r.minimum_joint_execution_budget_ms>=r.window.end_ms)return null;
@@ -275,5 +286,5 @@ export function createManagerLocalManitobaCoupledHostV1({pool,writerPool,install
   issuedProof={proof,jointRow:z.jointRow,plan_sha256:input.plan.semantic_sha256};return assertSowingProofCurrent(proof)?proof:null;
  }
  const assertSowingProofCurrent=q=>pinCurrent()&&!!issuedProof&&eq(q,issuedProof.proof)&&assertJointSourceCurrent(issuedProof.jointRow)&&Date.now()<q.valid_until_ms;
- return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){pendingLedger=null;priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,verifyRetainedNRecovery,settleN,refreshP,readPAdmission,compareP,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
+ return {setSource(v){source=v;},setAssets(v){({seedAsset,band,pAsset}=v);},bindJournal(v){journal=v??null;if(!journal){pendingLedger=null;priorPin=null;issuedRelease=null;issuedProof=null;pPins=null;}},readPrior,captureOriginalWorkScience,verifyRetainedNRecovery,settleN,refreshP,readPAdmission,compareP,assertPAndCoupledSourceCurrent,assertPBandPinCurrent,assertSeedPathPinCurrent,assertSeedPathCurrent,assertPBandAndSeedPathCurrent,assertJointSourceCurrent,assertSowingProofCurrent,readCurrentCoupledRelease,readCurrentModeledSowingProof};
 }
