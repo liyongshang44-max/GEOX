@@ -54,3 +54,35 @@ test('independent settled modeled season period uses its original dates, never t
  assert.equal(validPeriod(source,{...season,end_date:'2027-07-19'}),false);
  assert.equal(validPeriod(source,{...season,end_date:'2027-07-20'}),true);
 });
+
+test('direct scientific consumption joins the same in-flight source, preserving complete later native proof read',async()=>{
+ const {readDirectI1PublishedInputsV1:read}=await import('./manager-local-i1-scientific-source.mjs');
+ const {readCurrentGenericSettledSourceV1:currentSource}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const logical_time=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString(),exactStage={...stage,logical_time};
+ const run=async(parallel,withdraw=false)=>{
+  let launches=0,reads=0,current=true,active=null;
+  const derive=()=>{reads++;if(active)return active;launches++;
+   active=new Promise(resolve=>setTimeout(()=>{if(withdraw)current=false;resolve(current?{snapshot,stage:exactStage}:null);},15)).finally(()=>active=null);
+   return active;
+  };
+  const check=()=>currentSource({scope,logical_time,target:scope,currentLogicalHour:()=>logical_time,sourceApprovalRef:source_approval_ref,
+    settledThermalSource:{assertCurrentSettledThermalHistory:x=>current&&digest(x)===digest(snapshot)},readCurrentSettledStage:derive,
+    assertCurrentSettledStage:(x,y)=>current&&digest(x)===digest(exactStage)&&digest(y)===digest(snapshot),valid:()=>current});
+  // The pair port still performs two fresh native preparation boundaries;
+  // only the initial source stage can share the already in-flight proof.
+  const ports={selectStage:check,readSource:check,readPair:async()=>{const a=await check();if(!a)return null;const b=await check();return b&&digest(a)===digest(b)?b:null;}};
+  const result=parallel?await read(ports):[await ports.selectStage(),await ports.readSource(),await ports.readPair()];
+  return {result,launches,reads};
+ };
+ const baseline=await run(false),next=await run(true);
+ assert.equal(baseline.launches,4);assert.equal(next.launches,2);assert.equal(baseline.reads,4);assert.equal(next.reads,4);
+ assert.deepEqual(next.result,baseline.result);assert(next.result.every(Boolean));
+ const denied=await run(true,true);assert.deepEqual(denied.result,[null,null,null]);
+ console.log('DIRECT_I1_SAME_H_SOURCE_JOIN_PROFILE',JSON.stringify({old_full_launches:baseline.launches,new_full_launches:next.launches,unchanged_checks:next.reads,revoked_denied:true,scope:'LOCAL_PORT_COMPARISON_NOT_ACTUAL_NATIVE_PUBLICATION'}));
+});
+test('published settled hour does not republish on idle timer, but reopens original next-hour or exceptional window',async()=>{
+ const {settledNativePairPollNeededV1:needed}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const H=Math.floor(Date.now()/3600000)*3600000,p={settled:true,published:true,valid:true,lastEffect:null,effectPending:false,now:H+10000,logicalHour:H};
+ assert.equal(needed(p),false);
+ for(const x of [{settled:false},{published:false},{valid:false},{lastEffect:{receipt_id:'r'}},{effectPending:true},{now:H+55*60000}])assert.equal(needed({...p,...x}),true);
+});

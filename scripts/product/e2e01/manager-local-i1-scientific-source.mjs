@@ -25,6 +25,15 @@ const held=reason=>({status:'HOLD',reason,...flags});
 const seal=b=>({...b,content_sha256:semanticHashV1(b)});
 const fieldScope=s=>Object.fromEntries(keys.map(k=>[k,s[k]]));
 
+// One direct closed-hour evaluation reads the three independent ports
+// together. Each still performs its original proof/DB and live rechecks.
+// The same-H stage coordinator can now join existing work instead of deriving
+// it serially for the scientific stage, source custody and native pair.
+export function readDirectI1PublishedInputsV1({selectStage,readSource,readPair}){
+ return Promise.all([selectStage(),readSource(),readPair()]);
+}
+
+
 // Explicitly approved world inputs, no chosen stage or decision. Exact
 // scope, actor and approval references are independently set by the caller.
 export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile,readPolicy,consent,current,scope:suppliedScope,
@@ -339,9 +348,17 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   }else clear();const seq=epoch;
   try{
    if(!directLane&&(!instant(H)||Date.parse(H)>Date.now()||!permit()))return held('I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT');
-   const selected=await (directLane?selectDirectStage({logical_time:H}):deriveStage({logical_time:H}));if(!selected.result)return selected;
+   let selected,receipt,published;
+   if(directLane){
+    [selected,receipt,published]=await readDirectI1PublishedInputsV1({
+     selectStage:()=>selectDirectStage({logical_time:H}),
+     readSource:()=>readClosedHourSource(scope,H),readPair:()=>readPublishedPair(scope,H)});
+   }else{
+    selected=await deriveStage({logical_time:H});if(!selected.result)return selected;
+    receipt=await readClosedHourSource(scope,H);published=await readPublishedPair(scope,H);
+   }
+   if(!selected.result)return selected;
    const {result,p,grant,raw,cropWaterUse,modeledSource,direct}=selected,w=grant.p.world;
-   const receipt=await readClosedHourSource(scope,H),published=await readPublishedPair(scope,H);
    const sourceId=receipt?.fact_id??published?.source_ref,pair=published?.pair;
    if(!text(sourceId)||published?.source_ref!==sourceId||published?.logical_time!==H||published?.program_fact_id!==p.fact_id||
     !pair||!same(pair.request_scope,base,keys)||seq!==epoch||!permitCurrent(grant.hash))return held('I1_SCIENCE_EXACT_PUBLISHED_PAIR_REQUIRED');

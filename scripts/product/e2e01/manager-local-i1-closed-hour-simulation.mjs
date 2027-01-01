@@ -74,6 +74,13 @@ export function retainedWaterEffectConfirmationCycleV1({receipt_id,latest_effect
  if(generic&&previous_cycle?.effect?.receipt_id===receipt_id&&Number.isSafeInteger(logical_hour_ms)&&Date.parse(previous_cycle.logical_time)<logical_hour_ms)return 'HISTORICAL';
  return null;
 }
+// Poll only the independent sample/publication window. After a settled
+// closed hour has been published, consumer reads still use refresh() and
+// perform the original complete native/source verification. A timer must
+// not launch another identical publication merely because five seconds pass.
+export function settledNativePairPollNeededV1({settled,published,valid,lastEffect,effectPending,now,logicalHour}){
+ return !settled||!published||!valid||!!lastEffect||!!effectPending||now>=logicalHour+hour-5*60000;
+}
 export async function readCurrentGenericSettledSourceV1({scope,logical_time,target,currentLogicalHour,sourceApprovalRef,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark}){
  if(!valid()||!same(scope,target)||logical_time!==currentLogicalHour())return null;
  // The original direct ADR derivation independently reads this thermal
@@ -351,6 +358,8 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   return effectPromise;
  }
  // Independent actual-clock polling remains active with no browser/session.
- if(!calendarSource){timer=setInterval(()=>{void refresh();},5000);timer.unref?.();void refresh();}
+ if(!calendarSource){timer=setInterval(()=>{
+  if(settledNativePairPollNeededV1({settled,published:!!published,valid:valid(),lastEffect,effectPending:!!effectPromise,now:Date.now(),logicalHour:H}))void refresh();
+ },5000);timer.unref?.();void refresh();}
  return {refresh,sourceCurrent:valid,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readCurrentLogicalHour,readCycleProof,latestObservationRef:()=>lastObs,subscribeRaw(fn){listeners.add(fn);if(lastObs)fn(lastObs);return()=>listeners.delete(fn);},applyWaterEffect,confirmWaterEffect,confirmModeledReceiptEffect:confirmWaterEffect,close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastResult};
 }
