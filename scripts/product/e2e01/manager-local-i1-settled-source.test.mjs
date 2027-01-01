@@ -86,3 +86,20 @@ test('published settled hour does not republish on idle timer, but reopens origi
  assert.equal(needed(p),false);
  for(const x of [{settled:false},{published:false},{valid:false},{lastEffect:{receipt_id:'r'}},{effectPending:true},{now:H+55*60000}])assert.equal(needed({...p,...x}),true);
 });
+
+test('the precommit boundary gate reports the actual first hold without additional current reads',async()=>{
+ const {readI1PrecommitBoundaryHoldV1:check}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const run=({boundaryRows=1,closed=false,expires=100,H=90,host=true,source=true,times=[20,20]}={})=>{
+  const reads=[];let index=0;
+  const reason=check({boundaryRows,closed,expires,H,current:()=>{reads.push('host');return host;},sourceCurrent:()=>{reads.push('source');return source;},clock:()=>{reads.push('clock');return times[index++];}});
+  return {reason,reads};
+ };
+ assert.deepEqual(run(),{reason:null,reads:['clock','host','source','clock']});
+ assert.deepEqual(run({boundaryRows:0,host:false}),{reason:'MCFT_I1_EXACT_BOUNDARY_UNAVAILABLE',reads:[]});
+ assert.deepEqual(run({boundaryRows:2}),{reason:'MCFT_I1_EXACT_BOUNDARY_UNAVAILABLE',reads:[]});
+ assert.deepEqual(run({closed:true}),{reason:'MCFT_I1_SOURCE_CLOSED',reads:[]});
+ assert.deepEqual(run({times:[100]}),{reason:'MCFT_I1_SOURCE_AUTHORIZATION_WINDOW_ENDED',reads:['clock']});
+ assert.deepEqual(run({host:false}),{reason:'MCFT_I1_HOST_NOT_CURRENT',reads:['clock','host']});
+ assert.deepEqual(run({source:false}),{reason:'MCFT_I1_ROOT_SOURCE_NOT_CURRENT',reads:['clock','host','source']});
+ assert.deepEqual(run({times:[20,90]}),{reason:'MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED',reads:['clock','host','source','clock']});
+});

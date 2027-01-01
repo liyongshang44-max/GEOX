@@ -40,6 +40,15 @@ test('scoped root retain timing distinguishes pre-emit HOLD from diagnostic prec
  const x=view([retain(passed),retain(late),retain(late)]);assert.equal(x.rootzone_retain_timing.attempt_count,2);const last=x.rootzone_retain_timing.latest;assert.equal(last.reason,'MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED');assert.equal(last.remaining_ms,0);assert.equal(last.phases.stage_kc,70000);assert.equal(last.root_ack,null);assert.equal(last.independent_fact_proof,false);assert.equal(x.rootzone_precommit.distinct_hours,0);assert.equal(x.native_pair.distinct_hours,0);
  const y=view([retain(passed)]);assert.equal(y.rootzone_retain_timing.latest.outcome,'PRECOMMIT_RETURNED');assert.deepEqual(y.rootzone_retain_timing.latest.root_ack,{observed_at_ms:h-200000,commit_ack_at_ms:h-197000});assert.equal(y.rootzone_precommit.distinct_hours,0);assert(!JSON.stringify(y).includes('PRIVATE'));assert(!JSON.stringify(y).includes(plan));
 });
+test('exact boundary/host/source precommit hold remains scoped in the existing evidence field',()=>{
+ for(const reason of ['MCFT_I1_EXACT_BOUNDARY_UNAVAILABLE','MCFT_I1_SOURCE_CLOSED','MCFT_I1_SOURCE_AUTHORIZATION_WINDOW_ENDED','MCFT_I1_HOST_NOT_CURRENT','MCFT_I1_ROOT_SOURCE_NOT_CURRENT']){
+  const x=view([row(4,status({reason})),retain(timing({reason}))]);
+  assert.equal(x.rootzone_retain_timing.latest.reason,reason);
+  assert.equal(x.source_status_unscoped.reason,reason);
+  assert.equal(x.rootzone_precommit.distinct_hours,0);
+  assert.equal(x.rootzone_retain_timing.latest.independent_fact_proof,false);
+ }
+});
 test('root retain timing excludes foreign scope, illegal phases/reasons/windows and malformed acknowledgment, dedups/conflict flags',()=>{
  const bad=[timing({program_fact_id:'foreign'}),timing({test_only:false}),timing({logical:'PRIVATE-INVALID'}),timing({started_at_ms:h-300001}),timing({started_at_ms:h}),timing({remaining_ms:33}),timing({phases:{SECRET:10}}),timing({phases:{program:-1}}),timing({phases:{program:120999,binding:20}}),timing({elapsed_ms:Infinity}),timing({reason:'MCFT_I1_PRIVATE_REASON'}),timing({root_ack:{observed_at_ms:h-10,commit_ack_at_ms:h+2000}}),timing({source_ack_at_ms:h}),timing({outcome:'PRECOMMIT_RETURNED',reason:'MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR'})];
  const x=view(bad.map(retain));assert.deepEqual(x.rootzone_retain_timing,{attempt_count:0,latest:null});assert.equal(x.rootzone_precommit.distinct_hours,0);

@@ -72,3 +72,69 @@ test('a corrupt retained consent on one field cannot suppress recovery of anothe
   const claims=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}' IN ('CLAIM','WORK_CLAIM','HARVEST_MODEL_CLAIM')")).rows[0].n;assert.equal(claims,0);
  }finally{await trial.close();}
 });
+
+// An ordinary long read can return the previous epoch rows after the
+// independent same-host renewal has already committed. Reprove the exact
+// original consent and current epoch in a new read-only transaction once.
+// No clock/lease/approval is changed, and a real expired or replaced host
+// or terminal consent never becomes current.
+test('mixed host stale read after committed same-host renewal does not terminate valid original consent', {skip:!pg&&!process.env.GEOX_I1_REAL_CONNECTION_FILE},async t=>{
+ const {readMixedProductHostConsentCurrentV1}=await import('../src/services/manager_autonomous_product_trial_v1.ts');
+ const {assertDurableProductConsentV1}=await import('../src/services/manager_autonomous_product_host_epoch_v1.ts');
+ let pool,query;
+ const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE;
+ if(connection){
+  const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+  const i=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:connection});t.after(()=>i.close());pool=i.pool;query=(...a)=>pool.query(...a);
+ }else{
+  const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+  await db.exec('CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);');
+  query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+  pool={connect:async()=>({query,release(){}})};
+ }
+ const outcomes={};
+ for(const mode of ['old','renewed','expired','replaced','terminal','owner_revoked','other_failure']){
+  const scope={tenant_id:'TEST_ONLY-stale-lease',project_id:'p',group_id:'g',field_id:'field-'+mode,season_id:'s',program_id:'pr',program_fact_id:'prf'},approval_ref='approval-'+mode,actor_id='owner',valid_until_ms=120000;
+  let now=1000,local=true,checks=0,first=true;
+  await query('INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id) VALUES($1,$2,$3,$4)',[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);
+  const consent={scope,actor_id,approval_ref,owner_ref:'owner-policy',created_at_ms:now,valid_until_ms,interval_ms:5000,max_model_operations:0,max_model_water_m3:0,test_only:true,production_hold:true,physical_execution:false};
+  const put=async(event,reason)=>{const body={consent,event,reason};await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',['fop_product_trial_'+digest([scope,approval_ref,event]),'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref,event,body,body_sha256:digest(body)}})]);};
+  await put('CONSENT',null);
+  const opts={pool,scope,approval_ref,actor_id,valid_until_ms,lease_duration_ms:30000,clock:()=>now,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
+  const epoch=createProductHostEpochV1(opts),other=createProductHostEpochV1(opts);assert(await epoch.claim());now=18000;
+  // For native PG the check uses the same real read-only transaction as
+  // the controller, with a separate original renewal transaction. PGlite
+  // has one DB turn; its test exercises the same stale-result boundary
+  // without trying to nest SQL BEGIN in a one-connection engine.
+  const check=async()=>{
+   checks++;if(mode==='other_failure')throw Error('PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+   const client=await pool.connect();
+   try{
+    if(connection)await client.query('BEGIN READ ONLY');
+    const slow={query:async(sql,args)=>{
+     const result=await client.query(sql,args);
+     if(first&&sql.includes("ORDER BY (record_json#>>'{payload,body,ordinal}')")){
+      first=false;
+      if(['old','renewed','terminal','owner_revoked'].includes(mode))assert(await epoch.renew());
+      now=32000;
+      if(mode==='replaced')assert(await other.claim());
+      if(mode==='terminal')await put('TERMINAL','AUTHORITY_REVOKED');
+      if(mode==='owner_revoked')local=false;
+     }
+     return result;
+    }};
+    const exact=async()=>{const c=await assertDurableProductConsentV1(slow,{scope,approval_ref,actor_id,valid_until_ms,now_ms:now});assert.deepEqual(c,consent);};
+    await exact();await epoch.assertCurrent(slow);await exact();await epoch.assertCurrent(slow);
+    if(connection)await client.query('COMMIT');return local;
+   }catch(e){if(connection)await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+  };
+  if(mode==='old'){await assert.rejects(check(),/PRODUCT_HOST_EPOCH_NOT_CURRENT/);assert.equal(checks,1);outcomes[mode]='FALSE_OLD_READ';}
+  else {
+   const ok=await readMixedProductHostConsentCurrentV1(check,()=>local);
+   assert.equal(ok,mode==='renewed',mode);assert.equal(checks,['other_failure','owner_revoked'].includes(mode)?1:2,mode);outcomes[mode]=ok?'CURRENT':'HOLD';
+  }
+  const count=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-host-epoch/test-only/v1' AND record_json#>>'{payload,approval_ref}'=$1",[approval_ref])).rows[0].n;
+  assert.equal(count,['old','renewed','terminal','owner_revoked','replaced'].includes(mode)?2:1,'read retries must never renew or write');
+ }
+ console.log('PASS_MIXED_EPOCH_STALE_READ_RECHECK',JSON.stringify({native_pg:!!connection,outcomes,original_lease_ms:30000,read_recheck_writes:0,test_only:true}));
+});

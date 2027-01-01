@@ -48,6 +48,16 @@ test('absent combined harvest worker short-circuits unrelated consent and settle
  calls.length=0;assert.equal(await harvestScope(()=>true,async()=>{calls.push('consent');return false;}),false);assert.deepEqual(calls,['consent']);
 });
 
+test('independent current immaturity skips only needless positive qualification reads',async()=>{
+ const calls:string[]=[];let prepared=true,consent=true,immature:boolean|'ERROR'=true;
+ const run=()=>harvestScope(()=>{calls.push('prepared');return prepared;},async()=>{calls.push('consent');return consent;},async()=>{calls.push('origin');return {retained:true};},async()=>{calls.push('immature');if(immature==='ERROR')throw Error('unknown');return immature;});
+ assert.equal(await run(),false);assert.deepEqual(calls,['prepared','consent','immature','consent']);
+ calls.length=0;immature=false;assert.equal(await run(),true);assert.deepEqual(calls,['prepared','consent','immature','origin']);
+ calls.length=0;immature='ERROR';assert.equal(await run(),true);assert.deepEqual(calls,['prepared','consent','immature','origin']);
+ calls.length=0;consent=false;assert.equal(await run(),false);assert.deepEqual(calls,['prepared','consent']);
+ calls.length=0;prepared=false;assert.equal(await run(),false);assert.deepEqual(calls,['prepared']);
+});
+
 test('empty engineering provider preserves consent lifecycle check but omits only the final origin read',async()=>{
  const calls:string[]=[];let consent=true,origin:unknown={retained:true};
  const run=(rows:unknown,mixed=true)=>returnedScope(rows,async()=>{calls.push('consent');return consent;},mixed?async()=>{calls.push('origin');return origin;}:undefined);

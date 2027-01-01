@@ -65,6 +65,7 @@ export type GenericHarvestModelPortV1={
  bindCurrentSettledSowingOriginReader?:(reader:(tx?:Pick<PoolClient,'query'>)=>ReturnType<Journal['readCurrentSettledSowingOrigin']>)=>void;
  seasonCompletionEvidence?:ModeledSeasonCompletionPortsV1;
  readCurrentHarvestCompletionState?:(scope:Omit<Scope,'program_fact_id'>,program:string)=>Promise<ModeledHarvestExhaustionV1|null>;
+ readCurrentQualificationBlockedByImmaturity?:(scope:Omit<Scope,'program_fact_id'>,program:string)=>Promise<boolean>;
  readCurrentQualifications:(scope:Omit<Scope,'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>;
  readCurrentSelection:(checkpoint:Parameters<NonNullable<HostConfig['ports']['processScheduledWork']>>[0])=>Promise<Parameters<Journal['claimHarvest']>[0]|null>;
  current:HarvestModelCurrentPortsV1;observationCurrent:()=>boolean;
@@ -180,8 +181,14 @@ export async function readScheduledModeledWorkSourceHoldV1(requiresCoupledReleas
 // Absence of a prepared current harvest worker is only a negative hint.
 // Never read unrelated durable consent/origin if it cannot supply any
 // reference. A positive hint retains the original independent read checks.
-export async function readPreparedHarvestReferenceScopeCurrentV1(prepared:()=>boolean,readConsent:()=>Promise<boolean>,readSettledOrigin?:()=>Promise<unknown>):Promise<boolean>{
- return prepared()&&await readConsent()&&(!readSettledOrigin||!!await readSettledOrigin());
+export async function readPreparedHarvestReferenceScopeCurrentV1(prepared:()=>boolean,readConsent:()=>Promise<boolean>,readSettledOrigin?:()=>Promise<unknown>,knownImmature?:()=>Promise<boolean>):Promise<boolean>{
+ if(!prepared()||!await readConsent())return false;
+ // A separately current negative-only source cannot authorize any work.
+ // Avoid a complete harvest-native settlement read solely to return no
+ // qualification. Keep the original consent lifecycle recheck; positive
+ // and unknown source cases still traverse every original gate.
+ if(knownImmature){let negative=false;try{negative=await knownImmature()===true;}catch{/* unknown */}if(negative){await readConsent();return false;}}
+ return !readSettledOrigin||!!await readSettledOrigin();
 }
 // Empty results cannot supply a qualification. Keep the actual consent
 // read (it also owns lifecycle fail-closed state), and omit only the
@@ -190,6 +197,16 @@ export async function readReturnedEngineeringReferenceScopeCurrentV1(rows:unknow
  if(!await readConsent())return false;
  if(Array.isArray(rows)&&rows.length===0)return false;
  return !readSettledOrigin||!!await readSettledOrigin();
+}
+// A read-only query may return an old same-host epoch while its independent
+// renewal committed before that lease expired. Recheck the exact original
+// durable consent and epoch in a fresh read transaction once, never renew,
+// reacquire or accept the expired snapshot. All other denials stay terminal.
+export async function readMixedProductHostConsentCurrentV1(check:()=>Promise<boolean>,current:()=>boolean):Promise<boolean>{
+ try{return await check()&&current();}catch(e){
+  if(!(e instanceof Error)||e.message!=='PRODUCT_HOST_EPOCH_NOT_CURRENT'||!current())return false;
+  try{return await check()&&current();}catch{return false;}
+ }
 }
 export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAutonomousProductTrialCompositionV1,clock=Date.now){
  if(config.mode!=='TEST_ONLY'||config.source_lane!=='SIMULATED_DEV_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||typeof config.resolve!=='function'||typeof config.prepare!=='function'||process.env.NODE_ENV==='production')throw Error('PRODUCT_TRIAL_ISOLATION_REQUIRED');
@@ -239,7 +256,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  const readUnderConsent=async(l:Live)=>{
   if(!l.consent.generic_capability_set_approval_ref||!l.epochMaintenance)return liveUnderConsent(l);
   if(!current(l)||!l.epoch)return false;
-  try{return await connected(async db=>{
+  if(await readMixedProductHostConsentCurrentV1(()=>connected(async db=>{
    try{
     await db.query('BEGIN READ ONLY');
     const sameConsent=async()=>{const r=await latest(db,l.consent.scope);return r?.event==='CONSENT'&&digest(r.consent)===digest(l.consent)&&current(l);};
@@ -250,7 +267,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     await db.query('COMMIT');
     return current(l);
    }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}
-  });}catch{/* fail closed */}
+  }),()=>current(l)))return true;
   l.current=false;if(l.state==='RUNNING')l.state='STOPPING';return false;
  };
  const maintainEpoch=(l:Live)=>{
@@ -306,7 +323,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    const scopedEngineering:NonNullable<typeof readEngineering>=async(scope,program)=>{
     if(c.n_top_work_approval_ref&&!nutritionCurrent()||!qualificationLimits.length&&!harvestModel||!readEngineering||!same({...scope,program_fact_id:program},c.scope))return [];
     const mixedHarvest=!!c.generic_harvest_approval_ref&&!!c.generic_capability_set_approval_ref;
-    if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
+    if(!await readPreparedHarvestReferenceScopeCurrentV1(()=>!mixedHarvest||harvestModel?.current.grantCurrent()===true,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined,mixedHarvest&&harvestModel?.readCurrentQualificationBlockedByImmaturity?()=>harvestModel.readCurrentQualificationBlockedByImmaturity!(scope,program):undefined))return [];
     const rows=await readEngineering(scope,program);
     if(!await readReturnedEngineeringReferenceScopeCurrentV1(rows,()=>readUnderConsent(l),mixedHarvest?()=>journal.readCurrentSettledSowingOrigin({scope:c.scope,actor_id:c.actor_id}):undefined))return [];
     return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));

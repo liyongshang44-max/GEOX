@@ -19,6 +19,18 @@ export function nextIndependentActualClosedHourV1(now,currentHour){
  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(currentHour)||currentHour%hour!==0||now<currentHour)return null;
  return Math.floor(now/hour)*hour+hour;
 }
+// Preserve the original predicate order and short-circuit checks. The
+// boundary gate returns the first exact failed condition, with no extra
+// source/authority reads or logging. A HOLD never authorizes work.
+export function readI1PrecommitBoundaryHoldV1({boundaryRows,closed,expires,current,sourceCurrent,H,clock=Date.now}){
+ if(boundaryRows!==1)return 'MCFT_I1_EXACT_BOUNDARY_UNAVAILABLE';
+ if(closed)return 'MCFT_I1_SOURCE_CLOSED';
+ if(clock()>=expires)return 'MCFT_I1_SOURCE_AUTHORIZATION_WINDOW_ENDED';
+ if(current()!==true)return 'MCFT_I1_HOST_NOT_CURRENT';
+ if(sourceCurrent()!==true)return 'MCFT_I1_ROOT_SOURCE_NOT_CURRENT';
+ if(clock()>=H)return 'MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED';
+ return null;
+}
 const hold=reason=>({status:'HOLD',reason,test_only:true,production_hold:true,physical_execution:false,action_authority:false});
 // Same existing independent receipt/effect verification for both the just
 // completed cycle and immutable historical predecessor. This is a read only
@@ -212,7 +224,7 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   mark('source_proof_pin');if(Date.now()>=H||!valid()){mark('pre_emit_gate');return stop('MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED');}mark('pre_emit_gate');
   observation=observation??await emit(vwc,b);mark('root_observation_emit_ack');if(timing&&observation)timing.root_ack={observed_at_ms:Date.parse(observation.observed_at),commit_ack_at_ms:Date.parse(observation.actual_commit_ack_at)};if(!observation||Date.parse(observation.actual_commit_ack_at)>=H)return stop('MCFT_I1_CURRENT_RAW_OBSERVATION_UNAVAILABLE');
   const bs=(await db.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON f.tenant_id=p.tenant_id AND f.field_id=p.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,[target.tenant_id,target.project_id,target.group_id,target.field_id])).rows;
-  mark('boundary');if(bs.length!==1||!valid()||Date.now()>=H)return stop('MCFT_I1_BOUNDARY_OR_WINDOW_UNAVAILABLE');
+  mark('boundary');const boundaryHold=readI1PrecommitBoundaryHoldV1({boundaryRows:bs.length,closed,expires,current,sourceCurrent,H});if(boundaryHold)return stop(boundaryHold);
   const sourceId='test-source-'+hash({scope:target,logical,approval:w.approval_ref}).slice(7,39);
   const param=(n,definition)=>({value:decimal(n),definition,source_ref:'test:'+w.installation_ref+':'+definition});
   const config={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope:base,effective_from:iso(H-hour),effective_until:iso(H+75*hour),crop_stage_code:stage.crop_stage_code,crop_context_ref:stage.stage_ref.ref,kc_decimal:stage.kc_decimal,

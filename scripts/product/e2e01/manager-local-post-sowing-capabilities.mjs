@@ -305,6 +305,7 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
    // the original active worker may read or assert a current voucher.
    get operatingVoucher(){return workers.HARVEST?.harvestModel.seasonCompletionEvidence?.operatingVoucher?{readCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.operatingVoucher?.readCurrent(...a)??deny(),assertCurrent:(...a)=>active('HARVEST')?.harvestModel.seasonCompletionEvidence?.operatingVoucher?.assertCurrent(...a)??Promise.resolve(false)}:undefined;}},
   readCurrentHarvestCompletionState:(...a)=>active('HARVEST')?.harvestModel.readCurrentHarvestCompletionState?.(...a)??deny(),
+  readCurrentQualificationBlockedByImmaturity:(...a)=>active('HARVEST')?.harvestModel.readCurrentQualificationBlockedByImmaturity?.(...a)??Promise.resolve(false),
   readCurrentQualifications:(...a)=>active('HARVEST')?.harvestModel.readCurrentQualifications(...a)??Promise.resolve([]),
   readCurrentSelection:(...a)=>active('HARVEST')?.harvestModel.readCurrentSelection(...a)??deny(),
   current:{grantCurrent:()=>active('HARVEST')?.harvestModel.current.grantCurrent()===true,windowCurrent:(...a)=>active('HARVEST')?.harvestModel.current.windowCurrent(...a)??Promise.resolve(false),stateCurrent:(...a)=>active('HARVEST')?.harvestModel.current.stateCurrent(...a)??Promise.resolve(false),runCurrent:(...a)=>active('HARVEST')?.harvestModel.current.runCurrent(...a)??Promise.resolve(false),minimumExecutionBudgetMs:(...a)=>active('HARVEST')?.harvestModel.current.minimumExecutionBudgetMs?.(...a)??deny()},

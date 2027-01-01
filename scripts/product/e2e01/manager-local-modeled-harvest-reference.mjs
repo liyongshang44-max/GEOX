@@ -443,22 +443,23 @@ export async function prepareManagerLocalGenericHarvestProviderV1(config){
  let refreshing=null;
  async function refresh(){if(refreshing)return refreshing;refreshing=(async()=>{const prior=pin;if(prior&&await pinCurrent(readerPool,prior))return prior;const a=await select();if(!a){pin=null;return null;}pin=a;if(a.source_event_ref!==lastAnnounced&&listener){lastAnnounced=a.source_event_ref;listener(a.source_event_ref);}return a;})();try{return await refreshing;}finally{refreshing=null;}}
  const pinCurrent=async(db,a)=>!!a&&clock()<a.q.valid_until_ms&&observationCurrent()&&!!await source(db,a.window)&&digest(await world(db))===digest(a.before_state)&&observationCurrent();
+ // Reuse exactly the existing independently verified negative check.
+ // This port is never a maturity or current work qualification. Do not
+ // suppress an active pinned/refreshing work or a reconciliation read.
+ async function readCurrentQualificationBlockedByImmaturity(sc,p){
+  if(!same6(sc,scope)||p!==program_fact_id||typeof readSettledHarvestOrigin!=='function'||typeof readIndependentAImmaturity!=='function'||pin||refreshing||!observationCurrent())return false;
+  let immature=false;try{immature=await readIndependentAImmaturity()===true;}catch{/* unknown falls through */}
+  if(!immature||pin||refreshing||!observationCurrent())return false;
+  try{console.log('LOCAL_A_HARVEST_QUALIFICATION_DIAGNOSTIC',JSON.stringify({reason:'CURRENT_INDEPENDENT_PHENOLOGY_EXPLICITLY_FALSE',current_independent_phenology_false:true,no_pin_or_refresh:true,test_only:true,diagnostic_only:true,independent_work_outcome_proof:false}));}catch{/* no change to decision */}
+  return true;
+ }
  const harvestModel={observation,observationCurrent,...(typeof readSettledHarvestOrigin==='function'?{bindCurrentSettledSowingOriginReader(reader){if(typeof reader!=='function'||settledSowingReader||closed)throw Error('A_SETTLED_SOURCE_READER_BINDING_INVALID');settledSowingReader=reader;}}:{}),...(typeof readCurrentHarvestCompletionState==='function'?{readCurrentHarvestCompletionState,...(seasonCompletionEvidence?{seasonCompletionEvidence}:{})}:{}),current:{grantCurrent:observationCurrent,
   ...(timingEnabled?{async minimumExecutionBudgetMs(_tx,w,v){const a=pin;if(!a||digest(w)!==digest(a.window)||digest(v)!==digest(a.before_state)||!observationCurrent())return null;const timing=executionBudget(w,v);if(!timing)return timingHold('PRECLAIM','INDEPENDENT_RUN_TIMING_NOT_CURRENT');return timing.budget;}}:{}),
   async windowCurrent(tx,w){return observationCurrent()&&!!await source(tx,w);},async stateCurrent(tx,state){const v=await world(tx);return observationCurrent()&&digest(v)===digest(state);},async runCurrent(tx,run){return observationCurrent()&&signOk(run)&&goodFlags(run)&&same6(run.scope,scope)&&run.program_fact_id===program_fact_id&&digest(await readCurrentRun(tx,s,run.claim_sha256))===digest(run);}},
+  readCurrentQualificationBlockedByImmaturity,
   async readCurrentQualifications(sc,p){
    if(!same6(sc,scope)||p!==program_fact_id)return [];
-   // A new qualification only. Never shortcut an existing pin or active
-   // refresh, world/reconciliation, receipt, route, or completion read.
-   if(typeof readSettledHarvestOrigin==='function'&&typeof readIndependentAImmaturity==='function'&&!pin&&!refreshing&&observationCurrent()){
-    let immature=false;try{immature=await readIndependentAImmaturity()===true;}catch{/* unknown falls through to original proof */}
-    if(immature&&!pin&&!refreshing&&observationCurrent()){
-     // Count only existing enumeration invocations; no new timer or
-     // payload. This is not a maturity proof, claim or work outcome.
-     try{console.log('LOCAL_A_HARVEST_QUALIFICATION_DIAGNOSTIC',JSON.stringify({reason:'CURRENT_INDEPENDENT_PHENOLOGY_EXPLICITLY_FALSE',current_independent_phenology_false:true,no_pin_or_refresh:true,test_only:true,diagnostic_only:true,independent_work_outcome_proof:false}));}catch{/* diagnostic cannot change result */}
-     return [];
-    }
-   }
+   if(await readCurrentQualificationBlockedByImmaturity(sc,p))return [];
    const p0=pin;if(p0&&await pinCurrent(readerPool,p0))return [p0.q];const fresh=await refresh();return fresh&&clock()<fresh.q.valid_until_ms&&observationCurrent()?[fresh.q]:[];
   },
   async readCurrentSelection(cp){const a=pin,q=cp?.plan_review?.lines?.find(l=>l.candidate_id==='TEST_ONLY_HARVEST_WORK')?.engineering_qualification;if(!a||!same6(cp?.scope,scope)||cp.program_fact_id!==program_fact_id||cp.approval_ref!==consent.approval_ref||cp.source_event_ref!==a?.source_event_ref||q?.contract_sha256!==a.q.contract_sha256||!await pinCurrent(readerPool,a))return null;return {source_event_ref:a.source_event_ref,window:a.window,before_state:a.before_state};},
