@@ -79,3 +79,5 @@ test('thermal activity projects scoped starts, bounded completion phases and pen
  const y=view([line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,program_fact_id:'foreign'}),line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,day_phases:{attempts:9}}),line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,phases:{PRIVATE:1}}),line('LOCAL_MCFT_THERMAL_SOURCE_END',{...end,day_phases:{attempts:8,completed:8,binding:2000}})]);
  assert.equal(y.thermal_activity.writer.latest_end,null);
 });
+
+test('existing source HOLD status retains precise program and settled-source currentness without extra payload',()=>{for(const reason of ['MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT','MCFT_I1_PROGRAM_NOT_CURRENT','MCFT_I1_FIELD_BOUNDARY_OR_SEASON_NOT_CURRENT','MCFT_I1_SETTLED_STAGE_OR_HISTORY_NOT_CURRENT','MCFT_I1_SETTLED_STAGE_OR_HISTORY_MISMATCH']){const x=view([row(4,status({reason}))]);assert.equal(x.source_status_unscoped.reason,reason);assert.equal(x.source_status_unscoped.scope_confirmed,false);}});

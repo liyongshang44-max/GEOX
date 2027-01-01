@@ -101,9 +101,22 @@ export async function readCurrentGenericSettledSourceV1({scope,logical_time,targ
  // a competing same-H consumer cannot start another read before it joins.
  const proof=await readCurrentSettledStage({scope:target,logical_time,include_source_snapshot:true});if(typeof mark==='function')mark('stage_kc');
  const snapshot=proof?.snapshot,stage=proof?.stage;
- if(!snapshot||!same(snapshot.anchor?.scope,target,keys.filter(k=>k!=='zone_id'))||snapshot.anchor?.source_approval_ref!==sourceApprovalRef||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
+ if(!snapshot||!same(snapshot.anchor?.scope,target,keys.filter(k=>k!=='zone_id'))||snapshot.anchor?.source_approval_ref!==sourceApprovalRef||
+    !stage||stage.status!=='STAGE_KC_READY'||!same(stage.scope,target)||stage.program_fact_id!==target.program_fact_id||stage.logical_time!==logical_time||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||
+    !valid()||logical_time!==currentLogicalHour())return null;
+ // An independent thermal refresh can start immediately after ADR returns
+ // a ready stage. Join the original source read once; only the byte-exact
+ // same snapshot may continue, and all original live stage and source
+ // assertions still run after it. A new observation, next hour, withdrawal
+ // or pending/unknown proof stays HOLD.
+ if(!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)){
+  if(typeof settledThermalSource.readCurrentSettledThermalHistory!=='function')return null;
+  const fresh=await settledThermalSource.readCurrentSettledThermalHistory();
+  if(!fresh||digest(fresh)!==digest(snapshot)||!valid()||logical_time!==currentLogicalHour())return null;
+ }
+ if(!settledThermalSource.assertCurrentSettledThermalHistory(snapshot))return null;
  if(typeof mark==='function')mark('thermal_snapshot');
- if(!stage||stage.status!=='STAGE_KC_READY'||!same(stage.scope,target)||stage.program_fact_id!==target.program_fact_id||stage.logical_time!==logical_time||stage.settled_source_snapshot_sha256!==snapshot.content_sha256||!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid()||logical_time!==currentLogicalHour())return null;
+ if(!assertCurrentSettledStage(stage,snapshot)||!settledThermalSource.assertCurrentSettledThermalHistory(snapshot)||!valid()||logical_time!==currentLogicalHour())return null;
  return {snapshot,stage};
 }
 export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readStageKc,readDeviceBinding,worldAdmission,calendarSource,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage}){

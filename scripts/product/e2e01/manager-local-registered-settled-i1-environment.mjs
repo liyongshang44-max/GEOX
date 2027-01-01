@@ -26,6 +26,22 @@ export function createSettledI1StagePreparationV1({scope,source,science,settledT
   return await science.readCurrentSettledStage({scope,logical_time:H,source_snapshot:snapshot});
  }catch{return null;}};
 }
+// The scientific reader independently performs its original fresh source and
+// exact native-pair checks. If the host already has a current published hour,
+// don't first invoke the full native writer again just to discover that hour.
+// No prior scientific result or publication proof is accepted by this routing.
+export async function refreshCurrentSettledI1ContextV1({source,science,live}){
+ if(!live()){science.clear();return null;}
+ let logical=source.readCurrentLogicalHour();
+ if(!logical){
+  const r=await source.refresh();logical=source.readCurrentLogicalHour();
+  if(r?.status!=='NATIVE_PAIR_RETAINED'||!logical||r.logical_time!==logical){science.clearContext();return null;}
+ }
+ if(!live()){science.clear();return null;}
+ const evaluated=await science.refresh({logical_time:logical});
+ if(live()&&source.readCurrentLogicalHour()===logical&&evaluated?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY')return evaluated;
+ science.clearContext();return null;
+}
 // The native phenotype provider reads thermal history after its DB role checks.
 // Use that exact snapshot even when those checks outlast a separate read.
 // Older providers still require both reads and the same final proof.
@@ -106,9 +122,8 @@ export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsInde
    const prepareStage=createSettledI1StagePreparationV1({scope:target,source,science,settledThermalSource,phenotypeSource:phenotype,live});
    const run=async()=>{
     if(!live()||!await serviceCurrent()){science.clear();return null;}
-    const observed=await phenotype.refresh();await prepareStage(observed);const r=await source.refresh(),logical=source.readCurrentLogicalHour();
-    if(r?.status==='NATIVE_PAIR_RETAINED'&&logical&&r.logical_time===logical){const evaluated=await science.refresh({logical_time:logical});if(evaluated?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY')return evaluated;}
-    science.clearContext();return null;
+    const observed=await phenotype.refresh();await prepareStage(observed);
+    return refreshCurrentSettledI1ContextV1({source,science,live});
    };
    return Object.freeze({...flags,kind:'IRRIGATION_ENVIRONMENT',status:'PREPARED_READER_ONLY',scope:structuredClone(scoped),approval_ref:consent.approval_ref,current:live,sources,
     refresh:()=>active??(active=run().catch(()=>{if(live())science.clearContext();else science.clear();return null;}).finally(()=>active=null)),latestObservationRef:()=>live()?source.latestObservationRef():null,subscribeRaw:source.subscribeRaw,readCycleProof:source.readCycleProof,applyWaterEffect:source.applyWaterEffect,confirmWaterEffect:source.confirmWaterEffect,confirmModeledReceiptEffect:source.confirmModeledReceiptEffect,close});

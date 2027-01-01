@@ -110,19 +110,20 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
  const settled=c.generic_settled_source_approval_ref!==undefined||c.readCurrentGenericSettledSource!==undefined;
  if(settled&&(!generic||!id(c.generic_settled_source_approval_ref)||[approval,s.approval_ref,c.generic_model_approval_ref].includes(c.generic_settled_source_approval_ref)||typeof c.readCurrentGenericSettledSource!=='function'))throw Error('MCFT_I1_GENERIC_SETTLED_SOURCE_ADMISSION_REQUIRED');
  const live=()=>current()===true&&Date.now()<Math.min(until,s.valid_until_ms);
- async function prepare(H:string){
-  if(!live())return null;
+ async function prepare(H:string,onHold:(reason:string)=>void){
+  const hold=(reason:string)=>{onHold(reason);return null;};
+  if(!live())return hold('MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT');
   const h=at(H),args=[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id];
   const p=(await pool.query(`SELECT fact_id,source,occurred_at,record_json FROM facts WHERE record_json->>'type'='field_program_v1'
    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
    AND record_json#>>'{payload,field_id}'=$4 AND record_json#>>'{payload,program_id}'=$5 ORDER BY occurred_at DESC,fact_id DESC LIMIT 2`,[...args,scope.program_id])).rows;
   const pr=p[0],pp=pr?.record_json?.payload;
   if(!pr||pr.fact_id!==scope.program_fact_id||pr.source!=='manager/field-program/v1'||pp?.season_id!==scope.season_id||!['ACTIVE','DRAFT'].includes(pp?.status)||
-    sqlTime(pr.occurred_at)>started||p.length>1&&sqlTime(p[1].occurred_at)===sqlTime(pr.occurred_at))return null;
+    sqlTime(pr.occurred_at)>started||p.length>1&&sqlTime(p[1].occurred_at)===sqlTime(pr.occurred_at))return hold('MCFT_I1_PROGRAM_NOT_CURRENT');
   const b=(await pool.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
    WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,args)).rows;
   const season=(await pool.query('SELECT crop,status,start_date::text,end_date::text FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 LIMIT 2',[scope.tenant_id,scope.field_id,scope.season_id])).rows;
-  if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||season.length!==1||!['ACTIVE','PLANNED'].includes(season[0].status)||season[0].crop!==pp.crop_code||!settled&&(H.slice(0,10)<season[0].start_date||H.slice(0,10)>season[0].end_date))return null;
+  if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||season.length!==1||!['ACTIVE','PLANNED'].includes(season[0].status)||season[0].crop!==pp.crop_code||!settled&&(H.slice(0,10)<season[0].start_date||H.slice(0,10)>season[0].end_date))return hold('MCFT_I1_FIELD_BOUNDARY_OR_SEASON_NOT_CURRENT');
   const receipt=structuredClone(await readCurrentClosedHour(structuredClone(scope),H)),sourceId=receipt?.fact_id;
   if(!receipt||!id(sourceId)||!Number.isFinite(at(receipt.actual_commit_ack_at))||at(receipt.actual_commit_ack_at)>h)return null;
   const records=(await pool.query('SELECT occurred_at,source,record_json FROM facts WHERE fact_id=$1',[sourceId])).rows;
@@ -140,9 +141,11 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
   // The browser/human cannot assert these facts or rewrite the season.
   if(settled){
    const proof=data.generic_settled_season_proof,stage=data.stageKc,actual=await c.readCurrentGenericSettledSource!(structuredClone(scope),H);
+   if(!live())return hold('MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT');
+   if(!actual)return hold('MCFT_I1_SETTLED_STAGE_OR_HISTORY_NOT_CURRENT');
    if(season[0].status!=='PLANNED'||pp.manager_reported_sowing||data.modeled_season_proof!==undefined||!proof||!validGenericSettledI1SourceProofV1({proof,scope,approval_ref:approval,source_approval_ref:c.generic_settled_source_approval_ref!,source_retained_at_ms:at(data.actual_retained_at),stage,current:actual,now:Date.now()})||
     stage.logical_time!==H||stage.stage_ref?.ref!==config.crop_context_ref||stage.crop_stage_code!==config.crop_stage_code||stage.kc_decimal!==config.kc_decimal||data.stage_projection_sha256!==semanticHashV1(stage)||proof.source_snapshot.identity.crop_code!==pp.crop_code||
-    proof.source_snapshot.identity.season_start!==season[0].start_date||proof.source_snapshot.identity.season_end!==season[0].end_date||!validGenericSettledI1ModeledSeasonPeriodV1(proof.source_snapshot,season[0]))return null;
+    proof.source_snapshot.identity.season_start!==season[0].start_date||proof.source_snapshot.identity.season_end!==season[0].end_date||!validGenericSettledI1ModeledSeasonPeriodV1(proof.source_snapshot,season[0]))return hold('MCFT_I1_SETTLED_STAGE_OR_HISTORY_MISMATCH');
    // The source provider already independently re-reads stock and placement.
    // The native writer also checks the exact committed original receipt and
    // settlement fact; an arbitrary hash/reference cannot replace them.
@@ -152,7 +155,8 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
     e.receipt_sha256!==digest(receipt)||e.receipt_id!==receipt.receipt_id||e.consent_ref!==approval||e.model_sowing_approval_ref!==receipt.prepared.model_sowing_proof.model_sowing_approval_ref||
     !['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'].every(k=>e.scope?.[k]===(scope as any)[k])||e.semantics!=='INDEPENDENT_MODELED_SEED_STOCK_AND_PLACEMENT_NOT_ACTUAL'||e.retained_at_ms!==ref.sowing_effect_retained_at_ms||sqlTime(row.occurred_at)!==e.retained_at_ms||e.test_only!==true||e.production_hold!==true||e.physical_execution!==false||e.action_authority!==false)return null;
    const j=(await pool.query(`SELECT occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='WORK_RECEIPT' AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$3 LIMIT 2`,[approval,scope.program_fact_id,receipt.receipt_id])).rows,p=j[0]?.record_json?.payload;
-   if(j.length!==1||!p?.body||p.body_sha256!==digest(p.body)||p.body.event?.kind!=='WORK_RECEIPT'||digest(p.body.event.receipt)!==digest(receipt)||sqlTime(j[0].occurred_at)>e.observed_at_ms||!live())return null;
+   if(!live())return hold('MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT');
+   if(j.length!==1||!p?.body||p.body_sha256!==digest(p.body)||p.body.event?.kind!=='WORK_RECEIPT'||digest(p.body.event.receipt)!==digest(receipt)||sqlTime(j[0].occurred_at)>e.observed_at_ms)return null;
   }else if(data.generic_settled_season_proof!==undefined)return null;
   else if(season[0].status==='PLANNED'||data.modeled_season_proof!==undefined){
    const proof=data.modeled_season_proof,c=proof?.calendar,history=proof?.history,transition=proof?.sowing_transition_proof;
@@ -239,7 +243,12 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
    // database identity. PGlite template1 unit tests never satisfy this gate.
    if(db?.db!=='geox_pv02_i1_test'||db.session_user!=='geox_runtime_v1'||db.current_user!=='geox_runtime_v1'||db.rolsuper!==false||db.schema_create!==false||db.facts_insert!==true)return blocked('MCFT_I1_DEDICATED_WRITER_REQUIRED');
    if(!Number.isFinite(h)||h%hourMs!==0||h<=started||h!==Math.floor(sqlTime(db.now)/hourMs)*hourMs)return blocked('MCFT_I1_ACTUAL_CLOSED_HOUR_REQUIRED');
-   const first=await prepare(logical);if(!first)return blocked('MCFT_I1_RETAINED_EXACT_SOURCE_UNAVAILABLE');
+   // The same existing HOLD result now distinguishes the first program,
+   // boundary, live approval and settled-stage failure; no extra log or
+   // permission. The reason belongs to this one publication invocation.
+   let prepareHold:string|undefined;
+   const prepareCurrent=()=>{prepareHold=undefined;return prepare(logical,reason=>{prepareHold=reason;});};
+   const first=await prepareCurrent();if(!first)return blocked(prepareHold??'MCFT_I1_RETAINED_EXACT_SOURCE_UNAVAILABLE');
    const {sourceId,body,evidence}=first;
    const repo=new PostgresFieldTwinSnapshotRepositoryV1(pool);
    let chain=initialChain,predecessorEvidence:string[]=[];
@@ -309,7 +318,7 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
    const pair=(r:NonNullable<typeof previous>)=>({state_record_ref:String(r.state_record.object_ref),state_record_hash:String(r.state_record.object_hash),forecast_record_ref:String(r.forecast_record.object_ref),forecast_record_hash:String(r.forecast_record.object_hash)});
    if(previous&&previous.state_record.logical_time===logical){
     if(!Array.isArray(previous.selected_evidence_refs)||!refs.every(x=>previous!.selected_evidence_refs instanceof Array&&previous!.selected_evidence_refs.includes(x)))return blocked('MCFT_I1_CLOSED_HOUR_SOURCE_CONFLICT');
-    const checked=await prepare(logical);if(!live()||!checked||semanticHashV1(checked)!==semanticHashV1(first))return blocked('MCFT_I1_SOURCE_CHANGED');
+    const checked=await prepareCurrent(),checkedLive=live();if(!checkedLive||!checked||semanticHashV1(checked)!==semanticHashV1(first))return blocked(!checkedLive?'MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT':prepareHold??'MCFT_I1_SOURCE_CHANGED');
     return {status:'NATIVE_PAIR_RETAINED' as const,reason:null,exact_pair:pair(previous),runtime_chain_id:chain,...flags};
    }
    if(previous&&Date.parse(String(previous.state_record.logical_time))!==h-hourMs)return blocked('MCFT_I1_CONTINUATION_GAP');
@@ -319,13 +328,13 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
     historical:body.historical,future:body.future,synthetic_root_mean:{observation:{test_only:true,scope:base,source_record_id:evidence.source_record_id,binding_id:evidence.support.binding_id,
     observed_at:evidence.observed_at,available_at:evidence.available_at,value_fraction:evidence.value_fraction,quality_status:'PASS',support:evidence.support.support},operator:evidence.support.operator!}});
    if(run.assimilation?.status!=='APPLIED_SYNTHETIC_ROOT_ZONE_MEAN'||run.forecast.points.length!==72)return blocked('MCFT_I1_NUMERICAL_SOURCE_UNAVAILABLE');
-   const currentSource=await prepare(logical);if(!live()||!currentSource||semanticHashV1(first)!==semanticHashV1(currentSource))return blocked('MCFT_I1_SOURCE_CHANGED');
+   const currentSource=await prepareCurrent(),sourceLive=live();if(!sourceLive||!currentSource||semanticHashV1(first)!==semanticHashV1(currentSource))return blocked(!sourceLive?'MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT':prepareHold??'MCFT_I1_SOURCE_CHANGED');
    const w=await persistCustomerNativeRuntimeTestOnlyV1({pool,scope:base,runtime_chain_id:chain,state:run.state,forecast:run.forecast,customer_config:body.customer_config,
     parameter_sources:run.parameter_source_resolution,selected_evidence_refs:[...run.selected_evidence_refs,...refs],previous_state_record_ref:previous?String(previous.state_record.object_ref):null,previous_state_record_hash:previous?String(previous.state_record.object_hash):null});
    const ep={state_record_ref:w.state_record.object_ref,state_record_hash:w.state_record.object_hash,forecast_record_ref:w.forecast_record.object_ref,forecast_record_hash:w.forecast_record.object_hash};
    const read=await repo.withReadOnlyRequestSnapshot(base,ctx=>readCustomerNativeRuntimeSnapshotV1(ctx,chain,ep));
-   const after=await prepare(logical);
-   if(!live()||!after||semanticHashV1(first)!==semanticHashV1(after)||read.status!=='TEST_ONLY_NOT_FOR_OPERATIONAL_USE')return blocked('MCFT_I1_PAIR_OR_SOURCE_NOT_CURRENT');
+   const after=await prepareCurrent(),afterLive=live();
+   if(!afterLive||!after||semanticHashV1(first)!==semanticHashV1(after)||read.status!=='TEST_ONLY_NOT_FOR_OPERATIONAL_USE')return blocked(!afterLive?'MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT':prepareHold??'MCFT_I1_PAIR_OR_SOURCE_NOT_CURRENT');
    return {status:'NATIVE_PAIR_RETAINED' as const,reason:null,exact_pair:ep,runtime_chain_id:chain,...flags};
   }catch{return blocked('MCFT_I1_NATIVE_COMPOSITION_UNAVAILABLE');}
  };

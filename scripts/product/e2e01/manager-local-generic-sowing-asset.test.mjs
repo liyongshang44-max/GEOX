@@ -249,6 +249,22 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    const sameRefresh=await readDuringRefresh();assert.deepEqual(sameRefresh.fresh,restored);assert(sameRefresh.adr,'same exact source refresh cannot permanently lose the current ADR input');assert.deepEqual(sameRefresh.adr.settledSnapshot,restored);assert.equal(await rawCounts(),2);
    const deniedRefresh=await readDuringRefresh(true);assert.equal(deniedRefresh.adr,null);assert.equal(deniedRefresh.fresh,null);weatherCurrent=true;assert.deepEqual(await thermal.refresh(),restored);
    console.log('TEST_ONLY_ADR_DIRECT_CURRENT_DURING_REAL_PG_REFRESH',{same_exact_snapshot:!!sameRefresh.adr,revoked_denied:deniedRefresh.adr===null,retained_days:await rawCounts(),fixture_phenotype:true});
+   // Exercise the second, native-source handoff using the same original PG
+   // thermal provider. This port fixture does not create a scientific stage,
+   // scientific authority, source publication or irrigation result.
+   const handoffStage={status:'STAGE_KC_READY',scope:target,program_fact_id,logical_time:H,settled_source_snapshot_sha256:restored.content_sha256};
+   async function nativeDuringRefresh(revoke){
+    let reached,release;const entered=new Promise(r=>reached=r),gate=new Promise(r=>release=r);
+    proofGate={entered:reached,wait:gate};const refreshing=thermal.refresh();await entered;
+    const pending=readCurrentGenericSettledSourceV1({scope:target,logical_time:H,target,currentLogicalHour:()=>H,sourceApprovalRef:world.approval_ref,settledThermalSource:thermal,
+     readCurrentSettledStage:()=>({snapshot:restored,stage:handoffStage}),
+     assertCurrentSettledStage:(value,snapshot)=>digest(value)===digest(handoffStage)&&thermal.assertCurrentSettledThermalHistory(snapshot),valid:()=>live&&weatherCurrent});
+    if(revoke)weatherCurrent=false;await new Promise(r=>setImmediate(r));release();proofGate=null;
+    const [native,fresh]=await Promise.all([pending,refreshing]);return {native,fresh};
+   }
+   const joinedNative=await nativeDuringRefresh(false);assert.deepEqual(joinedNative.fresh,restored);assert.deepEqual(joinedNative.native?.snapshot,restored);assert.equal(await rawCounts(),2);
+   const deniedNative=await nativeDuringRefresh(true);assert.equal(deniedNative.native,null);assert.equal(deniedNative.fresh,null);weatherCurrent=true;assert.deepEqual(await thermal.refresh(),restored);
+   console.log('TEST_ONLY_NATIVE_SOURCE_HANDOFF_REAL_PG_REFRESH',{same_exact_snapshot:!!joinedNative.native,revoked_denied:deniedNative.native===null,retained_days:await rawCounts(),scientific_stage_fixture_only:true,native_publication:false,physical_execution:false});
    console.log('POST_SETTLEMENT_NATIVE_MCFT_THERMAL_PASS',{retained_days:restored.days.length,matched_sowing_receipt:true,missing_effect_blocked:true,source_interrupted:true,source_restored:true,duplicate_days:0,test_only:true,physical_execution:false});
   }
  }else {assert.equal(asset.fieldWork.readModeledSowingEffectProof,undefined);assert.equal(Number((await query("SELECT count(*) n FROM facts WHERE source='test-only/independent-modeled-sowing-effect/v1'")).rows[0].n),0);}

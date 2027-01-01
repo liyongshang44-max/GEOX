@@ -74,7 +74,25 @@ export function createProductHostEpochV1(cfg:Config){
  const currentIn=async(c:Pick<PoolClient,'query'>)=>{await consent(c);const v=await latest(c),now=cfg.clock();return !!v&&v.host_epoch_id===host_epoch_id&&v.renewed_at_ms<=now&&now<v.lease_until_ms;};
  return Object.freeze({host_epoch_id,
   claim:()=>locked(async c=>{await consent(c);const p=await latest(c),now=cfg.clock();if(!ms(now)||now>=until||p&&p.lease_until_ms>now)return null;return append(c,{...flags,scope,approval_ref:approval,actor_id:cfg.actor_id,host_epoch_id,ordinal:(p?.ordinal??0)+1,acquired_at_ms:now,renewed_at_ms:now,lease_until_ms:Math.min(until,now+cfg.lease_duration_ms),valid_until_ms:until});}),
-  renew:(ownerCurrent?:()=>boolean)=>locked(async c=>{const own=()=>!ownerCurrent||ownerCurrent()===true;if(!own()||!await currentIn(c)||!own())return false;const p=(await latest(c))!,now=cfg.clock(),end=Math.min(until,now+cfg.lease_duration_ms);if(!own())return false;if(end<=p.lease_until_ms||p.lease_until_ms-now>cfg.lease_duration_ms/2)return true;await append(c,{...p,ordinal:p.ordinal+1,renewed_at_ms:now,lease_until_ms:end});need(own(),'PRODUCT_HOST_EPOCH_OWNER_REVOKED');return true;}),
+  renew:(ownerCurrent?:()=>boolean)=>locked(async c=>{
+   const own=()=>!ownerCurrent||ownerCurrent()===true;
+   if(!own())return false;
+   await consent(c);
+   // All changes to this epoch and consent share the original field lock.
+   // Read the exact latest epoch once; recheck its finite lease immediately
+   // before renewal, rather than assuming an earlier validity check holds
+   // across a second potentially slow database read.
+   const p=await latest(c);
+   if(!own())return false;
+   const now=cfg.clock();
+   if(!p||p.host_epoch_id!==host_epoch_id||!ms(now)||p.renewed_at_ms>now||now>=p.lease_until_ms)return false;
+   const end=Math.min(until,now+cfg.lease_duration_ms);
+   if(end<=p.lease_until_ms||p.lease_until_ms-now>cfg.lease_duration_ms/2)return true;
+   await append(c,{...p,ordinal:p.ordinal+1,renewed_at_ms:now,lease_until_ms:end});
+   need(own(),'PRODUCT_HOST_EPOCH_OWNER_REVOKED');
+   need(cfg.clock()<p.lease_until_ms,'PRODUCT_HOST_EPOCH_EXPIRED_DURING_RENEWAL');
+   return true;
+  }),
   assertCurrent:async(c:Pick<PoolClient,'query'>)=>{if(!await currentIn(c))throw Error('PRODUCT_HOST_EPOCH_NOT_CURRENT');},
   assertOwner:async(c:Pick<PoolClient,'query'>)=>{const p=await latest(c);if(!p||p.host_epoch_id!==host_epoch_id)throw Error('PRODUCT_HOST_EPOCH_NOT_OWNER');},
   // Read-only results may continue after a lease expires or consent stops.

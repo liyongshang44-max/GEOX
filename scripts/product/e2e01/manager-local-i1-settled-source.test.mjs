@@ -103,3 +103,31 @@ test('the precommit boundary gate reports the actual first hold without addition
  assert.deepEqual(run({source:false}),{reason:'MCFT_I1_ROOT_SOURCE_NOT_CURRENT',reads:['clock','host','source']});
  assert.deepEqual(run({times:[20,90]}),{reason:'MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED',reads:['clock','host','source','clock']});
 });
+
+test('native source consumption joins one independently refreshing thermal read after a ready same-hour stage, never accepting a changed or revoked snapshot',async()=>{
+ const {readCurrentGenericSettledSourceV1:read}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const H=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString(),exactStage={...stage,logical_time:H};
+ let allowed=true,thermalCurrent=false,reads=0,outcome='same',hour=H,stageCurrent=true;
+ // This is a port/routing fixture only: no scientific proof or native result
+ // is created. The production provider supplies the original independently
+ // validated thermal snapshot and stage assertions.
+ const thermal={assertCurrentSettledThermalHistory:x=>thermalCurrent&&digest(x)===digest(snapshot),async readCurrentSettledThermalHistory(){
+  reads++;await new Promise(r=>setImmediate(r));
+  if(outcome==='revoked')allowed=false;
+  if(outcome==='rolled')hour=new Date(Date.parse(H)+3600000).toISOString();
+  if(outcome==='changed')return {...snapshot,content_sha256:'f'.repeat(64)};
+  thermalCurrent=true;return structuredClone(snapshot);
+ }};
+ const args={scope,logical_time:H,target:scope,currentLogicalHour:()=>hour,sourceApprovalRef:source_approval_ref,settledThermalSource:thermal,
+  readCurrentSettledStage:()=>({snapshot,stage:exactStage}),
+  assertCurrentSettledStage:(x,y)=>allowed&&stageCurrent&&thermalCurrent&&digest(x)===digest(exactStage)&&digest(y)===digest(snapshot),valid:()=>allowed};
+ assert.deepEqual(await read(args),{snapshot,stage:exactStage});assert.equal(reads,1);
+ assert.deepEqual(await read(args),{snapshot,stage:exactStage});assert.equal(reads,1,'already-current proof does not request another thermal read');
+ for(const mode of ['changed','revoked','rolled']){
+  thermalCurrent=false;allowed=true;hour=H;outcome=mode;
+  assert.equal(await read(args),null);assert.equal(reads,['changed','revoked','rolled'].indexOf(mode)+2);
+ }
+ allowed=true;thermalCurrent=false;hour=H;outcome='same';stageCurrent=false;
+ assert.equal(await read(args),null);assert.equal(reads,5);
+ const before=reads;assert.equal(await read({...args,scope:{...scope,field_id:'foreign'}}),null);assert.equal(reads,before);
+});

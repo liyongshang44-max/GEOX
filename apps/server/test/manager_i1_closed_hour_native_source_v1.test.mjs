@@ -45,8 +45,11 @@ test('actual closed wall hour outside a separately modeled PLANNED period reache
   sourceAdmission:{scope:base,program_fact_id,approval_ref:'root-owner',valid_until_ms:until,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport:()=>{throw Error('no evidence can reach support');}},readCurrentClosedHour:(s,H)=>{assert.deepEqual(s,scope);assert.equal(H,iso(h));sourceReads++;return null;}};
  const settled=createManagerI1ClosedHourNativeSourceV1({...config,generic_model_approval_ref:'water-owner',generic_settled_source_approval_ref:'thermal-owner',readCurrentGenericSettledSource:()=>{stageReads++;return null;}});
  const legacy=createManagerI1ClosedHourNativeSourceV1(config);
- assert.equal((await legacy(iso(h))).reason,'MCFT_I1_RETAINED_EXACT_SOURCE_UNAVAILABLE');assert.equal(sourceReads,0);
+ assert.equal((await legacy(iso(h))).reason,'MCFT_I1_FIELD_BOUNDARY_OR_SEASON_NOT_CURRENT');assert.equal(sourceReads,0);
  assert.equal((await settled(iso(h-3600000))).reason,'MCFT_I1_ACTUAL_CLOSED_HOUR_REQUIRED');assert.equal(sourceReads,0);
+ const missingScope={...scope,program_fact_id:'foreign-program-fact'};
+ const wrongProgram=createManagerI1ClosedHourNativeSourceV1({...config,scope:missingScope,sourceAdmission:{...config.sourceAdmission,program_fact_id:missingScope.program_fact_id},generic_model_approval_ref:'water-owner',generic_settled_source_approval_ref:'thermal-owner',readCurrentGenericSettledSource:()=>{throw Error('wrong current program must not read science');}});
+ assert.equal((await wrongProgram(iso(h))).reason,'MCFT_I1_PROGRAM_NOT_CURRENT');assert.equal(sourceReads,0);
  const r=await settled(iso(h));assert.equal(r.reason,'MCFT_I1_RETAINED_EXACT_SOURCE_UNAVAILABLE');assert.equal(r.exact_pair,null);
  console.log('MCFT_MODELED_PERIOD_WALL_H_GUARD',{actual_wall_day:iso(h).slice(0,10),start_date,end_date,sourceReads,stageReads,exact_pair:null,test_only:true});
  assert.equal(sourceReads,1,'settled lane must reach its original independent source even when actual H is outside the modeled season');

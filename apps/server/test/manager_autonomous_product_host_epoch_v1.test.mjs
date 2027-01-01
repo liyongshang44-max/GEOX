@@ -138,3 +138,58 @@ test('mixed host stale read after committed same-host renewal does not terminate
  }
  console.log('PASS_MIXED_EPOCH_STALE_READ_RECHECK',JSON.stringify({native_pg:!!connection,outcomes,original_lease_ms:30000,read_recheck_writes:0,test_only:true}));
 });
+
+for(const real of process.env.GEOX_I1_REAL_CONNECTION_FILE?[false,true]:[false])test('renewal verifies the exact original epoch once under its field lock and cannot revive a lease expiring during the same turn '+(real?'native PostgreSQL':'PGlite'),{skip:!real&&!pg},async t=>{
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='renewal-a',actor='owner',valid_until_ms=18000;
+ let db,pool;
+ if(real){
+  const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+  const infrastructure=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});t.after(()=>infrastructure.close());db=infrastructure.pool;
+  await db.query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,status,created_ts_ms,updated_ts_ms) VALUES ('t','p','g','f','ACTIVE',1000,1000)");
+ }else{
+  const {PGlite}=await import(pg);db=new PGlite();t.after(()=>db.close());
+  await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');");
+ }
+ let wall=1000,epochReads=0,expireAppendAt=null;
+ const instrument=client=>async(sql,values)=>{if(sql.includes("ORDER BY (record_json#>>'{payload,body,ordinal}')"))epochReads++;const r=await client.query(sql,values);if(expireAppendAt!==null&&sql.includes('INSERT INTO public.facts')&&values?.[1]==='fop/autonomous/product-host-epoch/test-only/v1')wall=expireAppendAt;return {...r,rowCount:r.rowCount??(r.rows.length||r.affectedRows||0)};};
+ const query=instrument(db);
+ pool={connect:async()=>{const client=real?await db.connect():db;return {query:instrument(client),release(){if(real)client.release();}};}};
+ const consent={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:wall,valid_until_ms,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+ const body={consent,event:'CONSENT',reason:null};
+ await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',['fop_product_trial_'+digest([scope,approval,'CONSENT']),'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event:'CONSENT',body,body_sha256:digest(body)}})]);
+ const cfg={pool,scope,approval_ref:approval,actor_id:actor,valid_until_ms,lease_duration_ms:4000,clock:()=>wall,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
+ const a=createProductHostEpochV1(cfg),b=createProductHostEpochV1(cfg);
+ const first=await a.claim();assert.equal(first.lease_until_ms,5000);
+ wall=4000;epochReads=0;assert.equal(await a.renew(),true);const reads=epochReads;
+ const renewed=await a.readLatest();assert.equal(renewed.lease_until_ms,8000);assert.equal(renewed.ordinal,2);
+ wall=7900;let checks=0;assert.equal(await a.renew(()=>{if(++checks===2)wall=8000;return true;}),false,'same-host consent must not revive a lease that expired during renewal');
+ const after=await a.readLatest();assert.equal(after.ordinal,2);assert.equal(after.lease_until_ms,8000);
+ assert.equal((await b.claim()).ordinal,3);assert.equal(await a.renew(),false);
+ wall=11900;expireAppendAt=12000;await assert.rejects(b.renew(),/PRODUCT_HOST_EPOCH_EXPIRED_DURING_RENEWAL/);expireAppendAt=null;
+ assert.equal((await b.readLatest()).ordinal,3);assert.equal((await b.readLatest()).lease_until_ms,12000);
+ assert.equal(reads,1,'one independently validated latest epoch read under the original field lock');
+});
+
+test('native PostgreSQL wall-clock renewal survives an independent source read longer than the original 30-second lease and stops on revoke',{skip:!process.env.GEOX_I1_REAL_CONNECTION_FILE,timeout:55000},async t=>{
+ const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+ const {createProductHostEpochMaintenanceV1}=await import('../src/services/manager_autonomous_product_host_epoch_v1.ts');
+ const infrastructure=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});t.after(()=>infrastructure.close());
+ const pool=infrastructure.pool,scope={tenant_id:'heartbeat-t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='heartbeat-a',actor='owner',created=Date.now(),until=created+120000;
+ await pool.query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,status,created_ts_ms,updated_ts_ms) VALUES ($1,$2,$3,$4,'ACTIVE',$5,$5)",[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id,created]);
+ const consent={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:created,valid_until_ms:until,interval_ms:5000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+ const put=async(db,event,reason)=>{const body={consent,event,reason};return db.query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',['fop_product_trial_'+digest([scope,approval,event]),'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event,body,body_sha256:digest(body)}})]);};
+ await put(pool,'CONSENT',null);
+ const cfg={pool,scope,approval_ref:approval,actor_id:actor,valid_until_ms:until,lease_duration_ms:30000,clock:Date.now,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
+ const host=createProductHostEpochV1(cfg),other=createProductHostEpochV1(cfg),initial=await host.claim();assert(initial);
+ let lost=0;const maintenance=createProductHostEpochMaintenanceV1({interval_ms:5000,renewCurrent:()=>host.renew(),onLost(){lost++;}});t.after(()=>maintenance.stop());maintenance.start();
+ // Separate original read-only principal. This intentionally delays an
+ // isolated provider call; no farm observation, weather or operation is fabricated.
+ const before=Date.now(),source=await infrastructure.readerPool.connect();
+ try{await source.query('BEGIN READ ONLY');await source.query('SELECT pg_sleep(32)');await source.query('COMMIT');}finally{source.release();}
+ const elapsed=Date.now()-before;assert(elapsed>=30000);assert.equal(lost,0);
+ const latest=await host.readLatest();assert(latest.ordinal>initial.ordinal);assert.equal(latest.host_epoch_id,initial.host_epoch_id);assert.equal(latest.valid_until_ms,until);assert(latest.lease_until_ms>Date.now());
+ assert.equal(await other.claim(),null);await host.assertCurrent(pool);
+ const lock=await pool.connect();try{await lock.query('BEGIN');await lock.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);await put(lock,'TERMINAL','AUTHORITY_REVOKED');await lock.query('COMMIT');}catch(e){await lock.query('ROLLBACK');throw e;}finally{lock.release();}
+ assert.equal(await maintenance.pulse(),false);assert.equal(lost,1);await assert.rejects(other.claim(),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);
+ console.log('PASS_NATIVE_REAL_WALL_LEASE_DURING_INDEPENDENT_READ',JSON.stringify({elapsed_ms:elapsed,original_lease_ms:30000,renewals:latest.ordinal-initial.ordinal,same_original_consent:true,competitor_denied:true,revocation_stops:true,test_only:true,actual_operation:false}));
+});
