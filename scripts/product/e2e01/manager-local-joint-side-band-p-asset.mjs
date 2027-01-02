@@ -167,7 +167,11 @@ export function prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,instal
    await ingest('placement_receipt_token','sha256',digest(r),t);await ingest('modeled_applied_product_kg','kg',amount,t);
   }
   if(!ms(t)||t<commit)return null;
-  const old=await raw('stock_quantity',f.stock_before_at_ms),stock=await raw('stock_quantity',t),marker=await raw('placement_receipt_token',t),applied=await raw('modeled_applied_product_kg',t);
+  // All three completion records share the same precise retained timestamp.
+  // Use the existing per-metric exact raw validator in a single fresh SQL
+  // snapshot; keep the independent before-stock read and final grant/binding.
+  const old=await raw('stock_quantity',f.stock_before_at_ms);
+  const [stock,marker,applied]=await readManagerLocalSimulatedRawBatchV1(pool,field,device,['stock_quantity','placement_receipt_token','modeled_applied_product_kg'],false,t)??[];
   if(!old||old.absent||old.ref!==f.stock_before_ref||old.unit!=='kg'||old.value!==before||old.max!==f.stock_before_at_ms||!stock||stock.absent||stock.unit!=='kg'||stock.value!==after||!marker||marker.absent||marker.unit!=='sha256'||marker.value!==digest(r)||!applied||applied.absent||applied.unit!=='kg'||applied.value!==amount)return null;
   const application_event_ref='obs_'+sha([p.tenant_id,p.field_id,device,'modeled_applied_product_kg',t,applied.ref].join('|')),obs=await fact(pool,application_event_ref),v=obs?.record_json?.payload;
   if(obs?.source!=='simulator'||obs.record_json.type!=='device_observation_v1'||!same(obs.record_json.entity,field,keys.slice(0,4))||obs.record_json.entity.device_id!==device||v?.source_fact_id!==applied.ref||v.metric!=='modeled_applied_product_kg'||v.value!==amount||v.unit!=='kg'||v.observed_at_ts_ms!==t||v.source_lane!=='SIMULATED_DEV_ONLY'||v.dev_source!=='DEVICE_SIMULATOR_V1'||v.is_simulated!==true||v.formal_eligible!==false||!await authorized())return null;

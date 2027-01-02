@@ -96,6 +96,27 @@ for spec in source_fixture:new_plan target_fixture:old_plan rollback_fixture:old
   psql_local -d "$db" -c "CREATE TABLE manager_plan(label text NOT NULL); INSERT INTO manager_plan VALUES ('$value')" >/dev/null
 done
 psql_local -d rollback_fixture -c 'ALTER TABLE manager_plan OWNER TO limited; REVOKE CREATE ON SCHEMA public FROM PUBLIC, limited' >/dev/null
+# The logical archive must retain dedicated ownership, including the owner of
+# a SECURITY DEFINER function. Otherwise a restore as administrator can silently
+# change an execution privilege boundary even when every business row matches.
+psql_local -d source_fixture <<'SQL' >/dev/null
+CREATE ROLE geox_fixture_owner NOLOGIN;
+ALTER TABLE manager_plan OWNER TO geox_fixture_owner;
+GRANT SELECT ON manager_plan TO limited;
+CREATE FUNCTION manager_plan_owner_identity() RETURNS text LANGUAGE sql
+SECURITY DEFINER SET search_path = pg_catalog AS $$ SELECT current_user::text $$;
+ALTER FUNCTION manager_plan_owner_identity() OWNER TO geox_fixture_owner;
+REVOKE ALL ON FUNCTION manager_plan_owner_identity() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION manager_plan_owner_identity() TO limited;
+SQL
+owner_contract() {
+  local db=$1
+  [[ $(psql_local -At -d "$db" -c "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.manager_plan'::regclass") == geox_fixture_owner ]]
+  [[ $(psql_local -At -d "$db" -c "SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.manager_plan_owner_identity()'::regprocedure") == geox_fixture_owner ]]
+  [[ $(psql_local -At -d "$db" -c "SET ROLE limited; SELECT public.manager_plan_owner_identity();" | tail -1) == geox_fixture_owner ]]
+  [[ $(psql_local -At -d "$db" -c "SELECT has_table_privilege('limited','public.manager_plan','SELECT') AND NOT has_table_privilege('limited','public.manager_plan','INSERT')") == t ]]
+}
+owner_contract source_fixture
 backup() {
   "$pwsh" -NoProfile -NonInteractive -File "$repo/backup_db.ps1" -RepoRoot "$fixture" -ContainerName fixture-container -DbUser geox_fixture "$@"
 }
@@ -156,5 +177,21 @@ restore -DumpFile source.dump -DatabaseName new_fixture -DbUser geox_fixture -Cr
 [[ $(value new_fixture) == new_plan ]]
 restore -DumpFile source.dump -DatabaseName target_fixture -DbUser geox_fixture
 [[ $(value target_fixture) == new_plan && $(value rollback_fixture) == old_plan ]]
+owner_contract new_fixture
+owner_contract target_fixture
+echo 'PASS_TEST_ONLY_NATIVE_PG_RESTORE_ORIGINAL_TABLE_AND_SECURITY_DEFINER_OWNER'
+# A target without the original authority role must fail closed rather than
+# silently reassigning ownership. The existing target data must survive.
+psql_local -d source_fixture -c 'CREATE ROLE geox_fixture_missing_owner NOLOGIN; ALTER TABLE manager_plan OWNER TO geox_fixture_missing_owner' >/dev/null
+backup -OutputFile missing-owner.dump -DatabaseName source_fixture
+psql_local -d source_fixture -c 'ALTER TABLE manager_plan OWNER TO geox_fixture_owner; DROP ROLE geox_fixture_missing_owner' >/dev/null
+reject -DumpFile missing-owner.dump -DatabaseName target_fixture -DbUser geox_fixture
+grep -qi 'role "geox_fixture_missing_owner" does not exist' "$fixture/last.log"
+grep -q RESTORE_TRANSACTION_FAILED "$fixture/last.log"
+[[ $(value target_fixture) == new_plan ]]
+owner_contract target_fixture
+echo 'PASS_TEST_ONLY_NATIVE_PG_RESTORE_MISSING_OWNER_ROLLS_BACK'
+
+
 [[ -z $(ls -A "$fixture/container") ]]
 echo 'PASS_TEST_ONLY_NATIVE_PG_RESTORE_BAD_DUMP_EXISTING_NEW_TRANSACTION_AND_READBACK'

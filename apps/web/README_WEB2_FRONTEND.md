@@ -2,7 +2,7 @@
 
 ## 一键验收步骤（人工）
 
-1) 后端已运行（默认 base = `http://127.0.0.1:3001`）
+1) 后端已运行（由现有 Vite 同源代理访问，代理默认后端为 `http://127.0.0.1:3001`）
 
 2) 启动 Web（Windows PowerShell）
 
@@ -45,7 +45,7 @@ npm run dev -- --host 0.0.0.0 --port 5173
 ## 环境变量
 
 - `VITE_API_BASE_URL`（可选）
-  - 默认：`/api`（同源走 Vite proxy）
+  - 默认：空前缀（请求 `/api/…` 通过现有同源 Vite/Nginx 代理）
   - 用途：后端 API / 媒体访问前缀
 
 ---

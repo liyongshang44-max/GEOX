@@ -1,6 +1,8 @@
 import { clearSession, readSessionToken, readTenantContext } from "../auth/authStorage";
 
-const DEFAULT_API_BASE = "http://127.0.0.1:3001";
+// The existing Vite/Nginx gateway proxies /api on the same origin. A
+// browser on another computer cannot reach the server through its own localhost.
+const DEFAULT_API_BASE = "";
 const API_CONTRACT_VERSION = "2026-04-06";
 
 const configuredApiBase =

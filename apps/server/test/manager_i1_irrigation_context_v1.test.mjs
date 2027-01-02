@@ -367,6 +367,39 @@ test('independent PostgreSQL direct ADR canonical boundary pin retains native wo
   const retained=await persist({pool:db.writerPool,scope,runtime_chain_id,state:assimilated.applied_state,forecast,parameter_sources,selected_evidence_refs:[independentSource.fact_id,'raw-same-pg-model','obs-same-pg-model'],previous_state_record_ref:null,previous_state_record_hash:null,customer_config:cfg});
   const exact_pair={state_record_ref:retained.state_record.object_ref,state_record_hash:retained.state_record.object_hash,forecast_record_ref:retained.forecast_record.object_ref,forecast_record_hash:retained.forecast_record.object_hash};
   const pair=await new Repo(db.readerPool).withReadOnlyRequestSnapshot(scope,c=>readPair(c,runtime_chain_id,exact_pair));
+  // Scope-local routing comparison with actual PG repository data and
+  // the original stage/FAO reader. This test supplies the existing native
+  // refresh dependency (including independent before/after stage reads),
+  // not a new source or an actual closed-hour native publisher.
+  const {refreshExactPublishedSettledPairV1}=await import('../../../scripts/product/e2e01/manager-local-i1-closed-hour-simulation.mjs');
+  const exactPins={logical_time:H0,source_ref:independentSource.fact_id,exact_pair,snapshot:actualSnapshot,stage};
+  let currentGate=false,tamperAfterRead=false,nativeRefreshes=0;
+  const nativeRefresh=async()=>{
+   nativeRefreshes++;
+   const first=await readCurrentGenericSettledSourceV1(options);
+   if(!first)return {status:'HOLD'};
+   const actualPair=await new Repo(db.readerPool).withReadOnlyRequestSnapshot(scope,c=>readPair(c,runtime_chain_id,exact_pair));
+   if(tamperAfterRead)referenceOriginal=Buffer.from('tampered after exact pair read');
+   const after=await readCurrentGenericSettledSourceV1(options);
+   currentGate=!!after&&digest(first)===digest(after)&&actualPair.status==='TEST_ONLY_NOT_FOR_OPERATIONAL_USE';
+   return currentGate?{status:'NATIVE_PAIR_RETAINED',logical_time:H0,exact_pair}:{status:'HOLD'};
+  };
+  const pairArgs={logicalTime:H0,readPins:()=>structuredClone(exactPins),assertWindow:()=>enabled,
+   assertPair:()=>enabled&&currentGate&&science.assertCurrentSettledStage(stage,actualSnapshot),refreshNative:nativeRefresh};
+  const oldStart=pgDirectReads;
+  assert(await recoverCurrentPublishedSettledPairV1({...pairArgs,readFresh:async()=>{const v=await readCurrentGenericSettledSourceV1(options);currentGate=!!v;return v;}}));
+  assert.equal((await nativeRefresh()).status,'NATIVE_PAIR_RETAINED');
+  const oldReads=pgDirectReads-oldStart;
+  currentGate=false;
+  const newStart=pgDirectReads;
+  assert.equal((await refreshExactPublishedSettledPairV1(pairArgs))?.status,'NATIVE_PAIR_RETAINED');
+  const newReads=pgDirectReads-newStart;
+  assert.equal(oldReads,3);assert.equal(newReads,2);
+  currentGate=false;tamperAfterRead=true;assert.equal(await refreshExactPublishedSettledPairV1(pairArgs),null);
+  referenceOriginal=document;tamperAfterRead=false;enabled=false;
+  const previousCalls=nativeRefreshes;assert.equal(await refreshExactPublishedSettledPairV1(pairArgs),null);assert.equal(nativeRefreshes,previousCalls);
+  enabled=true;assert.equal((await refreshExactPublishedSettledPairV1(pairArgs))?.status,'NATIVE_PAIR_RETAINED');
+  console.log('D136_LOCAL_RETAINED_PAIR_ROUTING_REAL_PG',JSON.stringify({original_retained_pair:true,reviewed_science_original:true,old_direct_derivations:oldReads,new_direct_derivations:newReads,changed_original_denied:true,revocation_denied:true,native_refresh_dependency_fixture:true,actual_native_publisher:false}));
   const admission=reSigned(f.scientific_admission,{scope:fullScope,source_approval_ref:grant.source_approval_ref,source_fact_id:independentSource.fact_id,source_content_sha256:independentSource.body.content_sha256,admitted_at:cutoff0,valid_until:iso(actualH+60000),config_hash:configPin,runtime_chain_id,exact_pair,forecast_hash:forecast.forecast_hash,forcing_hash:forecast.forcing_hash,crop_water_use_sha256:stage.crop_water_use_sha256,scientific_support:{...f.scientific_admission.scientific_support,stage_code:stage.crop_stage_code,stage_ref:stage.stage_ref.ref,stage_projection_hash:stage.stage_ref.hash,kc_projection_hash:stage.kc_ref.hash,kc_decimal:stage.kc_decimal,valid_from:H0,valid_until:end0}});
   const assertScientificAdmission=a=>enabled&&a.content_sha256===admission.content_sha256&&science.assertCurrentSettledStage(stage,actualSnapshot);
   const ci={program:localProgram,pair,source:independentSource,scientific_admission:admission,cropWaterUse:currentCropWaterUse,decision_cutoff:cutoff0,assertScientificAdmission,assertDirectObservedEvidenceCurrent:x=>enabled&&digest(x)===digest(evidence),assertDirectStandardReferenceCurrent:(x,u)=>climate.assertStandardModelClimateCurrent(x,u)};
@@ -380,6 +413,34 @@ test('independent PostgreSQL direct ADR canonical boundary pin retains native wo
   const result=await evaluateProductionScienceV1(a,localProgram,e,trace,reader);
   assert.equal(result.result.results.irrigation.status,'REFERENCE_EVALUATED');assert.equal(result.result.results.irrigation.source.table_p_at_5_mm_day,.50);
   assert(result.result.candidates.some(c=>c.candidate_id==='IRRIGATION_REVIEW'));assert.equal(result.result.action_authority,false);
+  // Same retained PostgreSQL pair and reviewed source, same observation.
+  // Exercise the actual serial coordinator at the modeled reference cutoff;
+  // no execution adapter may be called, no fabricated new observation ID.
+  {
+  const {createManagerAutonomousVirtualRuntimeV1}=await import('../src/services/manager_autonomous_virtual_runtime_v1.ts');
+  const runtimeScope={...scope,program_id:localProgram.payload.program_id},obsRef=independentSource.body.observation_receipt.observation_fact_id;
+  let check=null,notify,ready=false,reads=0,actualReads=0,error=null,clock=Date.parse(cutoff0),review=0,mutations=0;
+  const denied=async()=>{mutations++;throw Error('TEST_DO_NOT_EXECUTE');};
+  const driver=createManagerAutonomousVirtualRuntimeV1({scope:runtimeScope,approval_ref:model.approval_ref,valid_until_ms:actualH+60000,interval_ms:5000,test_only:true,production_hold:true},{
+   reference:{clock:()=>clock,grantCurrent:async()=>enabled,readCheckpoint:async()=>check,persist:async(rev,cp)=>{assert.equal(rev,check?.revision??0);check=cp;},readSnapshot:async()=>{
+    reads++;let preview={status:'SOURCE_UNAVAILABLE',action_authority:false};
+    if(ready){const fresh=await new Repo(db.readerPool).withReadOnlyRequestSnapshot(scope,c=>readPair(c,runtime_chain_id,exact_pair));
+     assert.equal(fresh.state_record.object_hash,pair.state_record.object_hash);assert.equal(fresh.forecast_record.object_hash,pair.forecast_record.object_hash);
+     const r=await evaluateProductionScienceV1(a,localProgram,e,{...trace,mcft:{...trace.mcft,state_record:fresh.state_record,forecast_record:fresh.forecast_record}},reader);
+     actualReads++;assert(r.result.candidates.some(c=>c.candidate_id==='IRRIGATION_REVIEW'));
+     preview={...r.result,status:'CURRENT_REFERENCE_PREVIEW',test_only:true,production_eligible:false,persisted:false,action_authority:false};
+    }
+    return {scope:runtimeScope,program_fact_id:localProgram.fact_id,program_status:'DRAFT',test_only:true,action_authority:false,production_plan:{program_fact_id:localProgram.fact_id,season_id:scope.season_id,sources:{current_science_preview:preview}}};
+   }},
+   virtual:{clock:()=>clock,grantCurrent:async()=>false,claim:denied,finish:denied},resolveVirtualInputs:async()=>{review++;return null;},applyModeledReceipt:denied,subscribe:fn=>{notify=fn;fn(obsRef);return()=>{};},onOutcome(){mutations++;},onError(e){error=e;}
+  });
+  try{driver.start();await driver.settled();assert.ifError(error);assert.equal(check.reason,'CURRENT_SCIENCE_UNAVAILABLE');assert.equal(reads,1);clock+=1000;ready=true;
+   notify(obsRef);await driver.settled();assert.equal(reads,1);notify(obsRef,row.context_sha256);await driver.settled();assert.ifError(error);
+   assert.equal(actualReads,1);assert.equal(reads,2);assert.equal(check.source_event_ref,obsRef);assert(check.candidate_ids.includes('IRRIGATION_REVIEW'));assert.equal(check.action_authority,false);assert.equal(mutations,0);
+   enabled=false;notify(obsRef,'f'.repeat(64));await driver.settled();assert.ifError(error);assert.equal(check.state,'STOPPED');assert.equal(actualReads,1);enabled=true;
+   console.log('LOCAL_SAME_OBSERVATION_SCIENCE_WAKE_REAL_PG',JSON.stringify({actual_native_pair_read:true,actual_adr_evaluation:true,original_observation_preserved:true,same_plan:localProgram.fact_id,modeled_cutoff_wake_ms:1000,ordinary_duplicate_reads:0,ready_reads:actualReads,review_callback:review,revocation_stopped:true,execution:false,checkpoint_fixture:true,test_only:true}));
+  }finally{enabled=true;driver.stop();await driver.settled();}
+  }
   if(actualClosedSeam){
    const repo=new Repo(db.readerPool);
    readClosedFixture=async(s,h)=>{if(digest(s)!==digest(fullScope)||h!==H0)return null;const rr=(await db.readerPool.query('SELECT occurred_at,record_json FROM public.facts WHERE fact_id=$1',[independentSource.fact_id])).rows;return rr.length===1&&digest(rr[0].record_json.payload)===digest(independentSource.body)?{fact_id:independentSource.fact_id,content_sha256:independentSource.body.content_sha256}:null;};

@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {seedLabelCropIdentityMatchesV1} from '../../../../../packages/crop-skills/src/index.js';
 import {parseSeedLabelTextV1,previewLocalSeedLabelImageV1} from './manager_seed_label_preview_v1.js';
 test('extract only explicitly labelled fields; no inferred identity or maturity',()=>{
@@ -37,4 +38,11 @@ test('explicit known crop labels use Skill code aliases and display labels, not 
  assert.equal(seedLabelCropIdentityMatchesV1(['TEST_CROP'],'TEST_CROP'),true);
  assert.equal(seedLabelCropIdentityMatchesV1(['试验作物'],'TEST_CROP',[...custom,{crop_code:'OTHER_CROP',label:'试验作物'}]),false);
  assert.equal(seedLabelCropIdentityMatchesV1(['玉米'],'CORN',[{crop_code:'OTHER_CROP',label:'玉米'}]),false);
+});
+
+const turned=process.env.GEOX_TEST_SEED_LABEL_SIDEWAYS_IMAGE;
+test('same local OCR accepts an unreadable sideways photograph only as exact labelled review, preserving original bytes',{skip:!turned},async()=>{
+ const bytes=await readFile(turned!);const x=await previewLocalSeedLabelImageV1(bytes,'image/png',{executable:'/usr/bin/tesseract',languages:'eng'});
+ assert.equal(x.status,'REVIEW_REQUIRED');assert.equal(x.fields.variety_name,'TEST_ONLY_WHEAT_01');assert.equal(x.fields.supplier,'TEST_ONLY Seed Example');assert.equal(x.fields.lot_code,'TEST-WHEAT-001');assert.equal(x.fields.source_date,'2026-12-26');assert.equal(x.crop_hint,'WHEAT');assert.deepEqual(x.ambiguous,[]);assert.equal(x.fields.maturity_value,null);
+ assert.equal(x.original_sha256,createHash('sha256').update(bytes).digest('hex'));assert.equal(x.action_authority,false);assert.equal(x.test_only,true);
 });

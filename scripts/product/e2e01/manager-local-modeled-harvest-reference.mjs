@@ -258,7 +258,7 @@ export async function waitRegisteredBRouteDeviceElapsedV1({minimum_ms,until,cloc
 // original batch and current source/device proof. Each stage is observed
 // after its own actual elapsed interval and retained once. It never edits
 // the original canonical effect state or increases a harvest cap.
-export async function retainRegisteredBHarvestRouteBatchV1(batch,{m,a,r,consent,devices,readChain,resolveBindings,assertRouteCurrent,bindingPin,readerPool,writerPool,clock,live,until,routeAttempts,origin='B'}){
+export async function retainRegisteredBHarvestRouteBatchV1(batch,{m,a,r,consent,devices,readChain,resolveBindings,assertRouteCurrent,bindingPin,readerPool,writerPool,clock,live,until,routeAttempts,origin='B',beginRouteBatch}){
    const stageKinds=['TRANSPORT_RECEIVED','DRYING_FINISHED','STORAGE_RECEIVED'];
    const routeId=(b,k)=>'modeled-harvest-route-'+digest([consent.scope,consent.approval_ref,m.world_ref,b.effect.batch_ref,k]);
    const routeState=(q=0)=>({transport_wet_kg:q,wet_receiving_wet_kg:0,dryer_dry_pending_kg:0,stored_dry_kg:0,water_removed_kg:0,reservation_wet_kg:q});
@@ -285,6 +285,7 @@ export async function retainRegisteredBHarvestRouteBatchV1(batch,{m,a,r,consent,
      if(!retained){
       if(routeAttempts.has(id)||!await assertRouteCurrent(readerPool)||clock()+minimum_device_duration_ms>=until||!live())return routeHold(kind,'PRE_DEVICE_ROUTE_GRANT_OR_TIME_OR_ATTEMPT_NOT_CURRENT');
       const chain=await readChain(readerPool);if(!chain||chain.pending||!chain.batches.some(b=>b.effect.content_sha256===e.content_sha256&&b.receipt.receipt_id===o.receipt_id))return routeHold(kind,'PRE_DEVICE_ORIGINAL_BATCH_NOT_CURRENT');
+      if(beginRouteBatch&&await beginRouteBatch(batch)!==true)return routeHold(kind,'ORIGINAL_ROUTE_BATCH_ATTEMPT_UNRESOLVED');
       routeAttempts.add(id);const timed=await waitRegisteredBRouteDeviceElapsedV1({minimum_ms:minimum_device_duration_ms,until,clock,grantCurrent:live});
       if(timed.status!=='OBSERVED')return routeHold(kind,timed.reason,timed.elapsed_ms??null,minimum_device_duration_ms);const {device_started_at_ms,observed_at_ms}=timed;
       if(observed_at_ms-device_started_at_ms<minimum_device_duration_ms||observed_at_ms>=until||!live()||!await assertRouteCurrent(readerPool)||clock()>=until)return routeHold(kind,'POST_DEVICE_CURRENT_ROUTE_OR_WINDOW_CHANGED',observed_at_ms-device_started_at_ms,minimum_device_duration_ms);
@@ -630,8 +631,8 @@ export function createManagerLocalIndependentHarvestDevicePortsV1({readerPool,wr
 // Reuse the original route reconciliation, material accounting and durable
 // closure source. No independent source can mark the original Plan complete;
 // the active original journal still consumes this exact read-back evidence.
-export function createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consent,scope,program_fact_id,actor_id,devices,readerPool,writerPool,readChain,resolveBindings,assertRouteCurrent,readPrepared,readWorld,storageObservation,clock,live,until,routeAttempts=new Set(),wait=()=>null,origin='B',readCurrentPriorOperations,readCurrentCompositeResourceSnapshot,assertCompleteCurrentScope}){
-   const completeRoute=batch=>retainRegisteredBHarvestRouteBatchV1(batch,{m,a,r,consent,devices,readChain,resolveBindings,assertRouteCurrent,bindingPin:readPrepared()?.binding_pin,readerPool,writerPool,clock,live,until,routeAttempts,origin});
+export function createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consent,scope,program_fact_id,actor_id,devices,readerPool,writerPool,readChain,resolveBindings,assertRouteCurrent,readPrepared,readWorld,storageObservation,clock,live,until,routeAttempts=new Set(),wait=()=>null,origin='B',readCurrentPriorOperations,readCurrentCompositeResourceSnapshot,assertCompleteCurrentScope,beginRouteBatch}){
+   const completeRoute=batch=>retainRegisteredBHarvestRouteBatchV1(batch,{m,a,r,consent,devices,readChain,resolveBindings,assertRouteCurrent,bindingPin:readPrepared()?.binding_pin,readerPool,writerPool,clock,live,until,routeAttempts,origin,beginRouteBatch});
    const readCurrentHarvestAllowance=async(db,v)=>{const chain=await readChain(db);return chain&&!chain.pending&&digest(chain.state)===digest(v)&&digest(v)===digest(readWorld())&&live()?{remaining_kg:consent.generic_harvest_max_total_kg-chain.used_kg,remaining_ops:consent.generic_harvest_max_operations-chain.operation_count}:null;};
    const exhausted=async(db)=>{const chain=await readChain(db);if(!chain||chain.pending||!chain.batches.length||chain.state.recoverable_standing_wet_kg!==0||digest(chain.state)!==digest(readWorld())||!await assertRouteCurrent(db))return null;
     const last=readPrepared()?.history.admissions.at(-1);if(!last||last.wall_observed_at_ms<chain.state.observed_at_ms||!live())return null;
@@ -1017,13 +1018,42 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
  }
  // Initial independent observation is retained exactly once; restarting a
  // provider cannot reset its stock or reuse a foreign Plan's original.
+ let fencedWorld=false;const activeRouteBatches=new Map(),fencePolicy='INDEPENDENT_A_ROUTE_DURABLE_BATCH_START_V1';
  const initSource='test-only/independent-A-harvest-world-initial/v1',initId='modeled-A-harvest-world-'+digest([sc,consent.approval_ref,m.world_ref,r.source_sha256]);
  const initialBody=at=>({...mflags,scope,program_fact_id,world_ref:m.world_ref,world_initial_source_sha256:r.source_sha256,device_id:devices.equipment,transport_id:devices.transport,wet_receiving_id:devices.reception,dryer_id:devices.drying,dry_storage_id:devices.storage,semantics:m.semantics,revision:0,observed_at_ms:at,valid_until_ms:until,...m.initial_state});
  async function readInitial(db){
   const rows=(await db.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=$1 LIMIT 2',[initId])).rows;
   if(!rows.length)return undefined;
   const x=rows[0],p=x.record_json?.payload;
-  return rows.length===1&&x.source===initSource&&x.record_json?.type==='modeled_A_harvest_initial_state_v1'&&signOk(p)&&whole(p.observed_at_ms)&&p.observed_at_ms<=clock()&&new Date(x.occurred_at).getTime()===p.observed_at_ms&&digest(p)===digest(signed(initialBody(p.observed_at_ms)))?p:null;
+  if(rows.length!==1||x.source!==initSource||!['modeled_A_harvest_initial_state_v1','modeled_A_harvest_initial_state_v2'].includes(x.record_json?.type)||!signOk(p)||!whole(p.observed_at_ms)||p.observed_at_ms>clock()||new Date(x.occurred_at).getTime()!==p.observed_at_ms||digest(p)!==digest(signed(initialBody(p.observed_at_ms))))return null;
+  const fenced=x.record_json.type==='modeled_A_harvest_initial_state_v2';
+  if(!exact(x.record_json,fenced?['type','payload','route_fence_policy_sha256']:['type','payload'])||fenced&&x.record_json.route_fence_policy_sha256!==digest([p.content_sha256,fencePolicy]))return null;
+  if(initialWorldState&&fenced!==fencedWorld)return null;
+  fencedWorld=fenced;return p;
+ }
+ // New A worlds retain one exact independent route-start fence before the
+ // first actual transport/drying/storage timer. A legacy initial record
+ // never implies that absence of a fence means the route was not started.
+ const routeFenceSource='test-only/independent-A-harvest-route-start/v1';
+ const routeFenceId=batch=>'modeled-A-route-start-'+digest([sc,consent.approval_ref,m.world_ref,batch.effect.batch_ref]);
+ async function routeFenceRows(batch){
+  return (await readerPool.query(`SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE fact_id=$1 OR (source=$2 AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,consent_ref}'=$4 AND record_json#>>'{payload,world_ref}'=$5 AND record_json#>>'{payload,batch_ref}'=$6) LIMIT 2`,[routeFenceId(batch),routeFenceSource,sc.tenant_id,consent.approval_ref,m.world_ref,batch.effect.batch_ref])).rows;
+ }
+ const routeFenceAbsent=async batch=>(await routeFenceRows(batch)).length===0;
+ const exactRouteFence=(rows,id,record)=>rows.length===1&&rows[0].fact_id===id&&rows[0].source===routeFenceSource&&new Date(rows[0].occurred_at).getTime()===record.payload.fenced_at_ms&&digest(rows[0].record_json)===digest(record);
+ async function beginRouteBatch(batch){
+  if(!fencedWorld)return true; // original legacy behavior, no newly enabled recovery
+  if(!live())return false;
+  const id=routeFenceId(batch);
+  const active=activeRouteBatches.get(id);if(active)return exactRouteFence(await routeFenceRows(batch),id,active)&&live();
+  const chain=await readChain(readerPool);
+  if(!chain||chain.pending||!chain.batches.some(b=>digest(b)===digest(batch))||!await routeFenceAbsent(batch)||!await assertRouteCurrent(readerPool)||!live())return false;
+  const fenced_at_ms=clock(),body=signed({...mflags,scope:sc,consent_ref:consent.approval_ref,world_ref:m.world_ref,route_approval_ref:a.source_approvals.route,source_original_sha256:r.source_sha256,batch_ref:batch.effect.batch_ref,effect_sha256:batch.effect.content_sha256,receipt_id:batch.receipt.receipt_id,fenced_at_ms});
+  const record={type:'modeled_A_harvest_route_started_v1',payload:body};
+  const inserted=await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[id,iso(fenced_at_ms),routeFenceSource,JSON.stringify(record)]);
+  if(inserted.rows.length!==1||inserted.rows[0].fact_id!==id)return false;
+  if(!exactRouteFence(await routeFenceRows(batch),id,record)||!live())return false;
+  activeRouteBatches.set(id,record);return true;
  }
  const assertOriginalClaim=async(db,c)=>{
   const saved=await readExistingJournalEvent(db,sc,'HARVEST_MODEL_CLAIM','model,claim,claim_ref',c.claim_ref),line=await readChain(db);
@@ -1058,33 +1088,47 @@ export async function prepareManagerLocalSettledAHarvestWorldPortsV1(config){
      // has not already claimed an operation. An unresolved old run is HOLD.
      const exists=(await readerPool.query(`SELECT fact_id FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='HARVEST_MODEL_CLAIM' AND ${keys.map((k,j)=>`record_json#>>'{payload,${k}}'=$${j+1}`).join(' AND ')} LIMIT 1`,keys.map(k=>sc[k]))).rows;
      if(exists.length||!live())return null;
-     const state=signed(initialBody(clock()));await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[initId,iso(state.observed_at_ms),initSource,JSON.stringify({type:'modeled_A_harvest_initial_state_v1',payload:state})]);p=await readInitial(readerPool);if(!p||digest(p)!==digest(state))return null;
+     const state=signed(initialBody(clock()));await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING',[initId,iso(state.observed_at_ms),initSource,JSON.stringify({type:'modeled_A_harvest_initial_state_v2',payload:state,route_fence_policy_sha256:digest([state.content_sha256,fencePolicy])})]);p=await readInitial(readerPool);if(!p||digest(p)!==digest(state))return null;
     }
     initialWorldState=structuredClone(p);
    }
    prepared=structuredClone(e);equipmentWindow=[eq[1],eq[2]];storageSafe=storage[1];
    if(!custody){
-    custody=createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consent,scope,program_fact_id,actor_id,devices,readerPool,writerPool,readChain,resolveBindings,assertRouteCurrent,readPrepared:()=>prepared,readWorld:()=>worldState,storageObservation,clock,live,until,origin:'A',readCurrentPriorOperations,readCurrentCompositeResourceSnapshot,assertCompleteCurrentScope});
+    custody=createManagerLocalIndependentHarvestCustodyPortsV1({m,a,r,consent,scope,program_fact_id,actor_id,devices,readerPool,writerPool,readChain,resolveBindings,assertRouteCurrent,readPrepared:()=>prepared,readWorld:()=>worldState,storageObservation,clock,live,until,origin:'A',readCurrentPriorOperations,readCurrentCompositeResourceSnapshot,assertCompleteCurrentScope,beginRouteBatch});
     devicePorts=createManagerLocalIndependentHarvestDevicePortsV1({m,consent,scope,program_fact_id,devices,readerPool,writerPool,clock,live,readPrepared:()=>prepared,readWorld:()=>worldState,assertSourceCurrent,readEquipmentWindow:()=>equipmentWindow,assertOriginalClaim,origin:'A'});
    }
    if(await assertRouteCurrent(readerPool)!==true)return null;
    if(!worldState){
-    // Recovery is read-only. Never emit a missing observation, replay a claim
-    // or restore stock from a journal without independently completed routes.
+    // Only a new fenced world can distinguish a fully observed harvest
+    // whose route was never attempted from an unknown partial route.
+    // A completed route remains a read-only recovery, as before.
     const chain=await readChain(readerPool);
     if(!chain||chain.pending||chain.state.revision!==chain.batches.length)return null;
+    let unstarted=null;
     if(chain.state.revision>0){
      const route=await custody.routeReview(readerPool,chain),last=e.history.admissions.at(-1);
-     if(!route?.complete||route.batches.length!==chain.batches.length||
-       route.last_harvest_state_sha256!==chain.state.content_sha256||
-       !route.batches.every(b=>b.route_source_refs?.length===3)||
-       !last||last.device_id!==devices.storage||last.primary_metric!=='harvest_dry_storage_available_kg'||
-       last.wall_observed_at_ms<Math.max(chain.state.observed_at_ms,route.observed_at_ms)||
-       storage[0]!==chain.state.dry_storage_unreserved_kg)return null;
+     if(!route||route.last_harvest_state_sha256!==chain.state.content_sha256||!route.batches.every(b=>b.route_source_refs?.length===3))return null;
+     if(route.complete){
+      if(route.batches.length!==chain.batches.length||!last||last.device_id!==devices.storage||last.primary_metric!=='harvest_dry_storage_available_kg'||last.wall_observed_at_ms<Math.max(chain.state.observed_at_ms,route.observed_at_ms)||storage[0]!==chain.state.dry_storage_unreserved_kg)return null;
+     }else{
+      const batch=chain.batches.at(-1),before=batch?.effect.before_state,c=route.custody.at(-1);
+      if(!fencedWorld||!batch||!before||before.revision!==chain.state.revision-1||route.batches.length!==before.revision||route.custody.length!==chain.batches.length||c?.batch_ref!==batch.effect.batch_ref||c.route_source_refs.length!==0||c.complete||storage[0]!==before.dry_storage_unreserved_kg||!await routeFenceAbsent(batch))return null;
+      if(before.revision>0&&(!last||last.device_id!==devices.storage||last.primary_metric!=='harvest_dry_storage_available_kg'||last.wall_observed_at_ms<route.batches.at(-1).stored_at_ms))return null;
+      unstarted=batch;
+     }
     }
     const checked=await readChain(readerPool),initial=await readInitial(readerPool);
     if(!checked||checked.pending||digest(checked)!==digest(chain)||!initial||digest(initial)!==digest(initialWorldState)||
       !await assertRouteCurrent(readerPool)||!live())return null;
+    if(unstarted){
+     // Resume only the already committed batch's original route. The CAS
+     // fence is checked again immediately before its first device timer.
+     // No new harvest claim, invented stock, or repeated prior route.
+     if(!await routeFenceAbsent(unstarted))return null;
+     worldState=structuredClone(unstarted.effect.before_state);
+     await custody.advanceWorld();
+     return live()&&digest(worldState)===digest(chain.state)?structuredClone(worldState):null;
+    }
     worldState=structuredClone(chain.state);
     return structuredClone(worldState);
    }
@@ -1231,6 +1275,24 @@ export async function readRegisteredAIndependentImmaturityV1({consent,identity,r
  }catch{return false;}
 }
 
+// Negative-only producer scheduling. No operation, outcome, quantity or
+// maturity is inferred. With any original harvest history (including an
+// unknown claim), preserve the entire existing reconciliation path. The
+// scoped absence read is repeated after the independent current negative
+// science check; this is not a cached or new authority.
+export async function deferRegisteredAImmatureHarvestRefreshV1({db,consent,current,readIndependentImmaturity}={}){
+ try{
+  const s=consent?.scope;
+  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!same(s,s)||consent.test_only!==true||consent.production_hold!==true||consent.physical_execution!==false||!id(consent.approval_ref)||typeof current!=='function'||current()!==true||typeof readIndependentImmaturity!=='function'||typeof db?.query!=='function')return false;
+  const untouched=async()=>{const r=await db.query(`SELECT fact_id FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
+   AND record_json#>>'{payload,kind}' IN ('HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION')
+   AND ${keys.map((k,i)=>`record_json#>>'{payload,${k}}'=$${i+1}`).join(' AND ')} LIMIT 1`,keys.map(k=>s[k]));
+   return Array.isArray(r.rows)&&r.rows.length===0;};
+  if(!await untouched()||current()!==true||await readIndependentImmaturity()!==true||current()!==true)return false;
+  return await untouched()&&current()===true;
+ }catch{return false;}
+}
+
 export function createManagerLocalRegisteredAHarvestCapabilityV1({supportsIndependentSourcePolicy,readScopedSourceAdmissions,readSourceOriginal,readRetainedOriginals,readCurrentHarvestIdentity,clock=Date.now}={}){
  if(process.env.NODE_ENV==='production'||![supportsIndependentSourcePolicy,readScopedSourceAdmissions,readSourceOriginal,readRetainedOriginals].every(x=>typeof x==='function'))throw Error('REGISTERED_A_HARVEST_TRUSTED_SOURCE_REQUIRED');
  return Object.freeze({...registrationFlags,kind:'HARVEST',requiresSettledThermalSource:true,
@@ -1265,6 +1327,8 @@ export function createManagerLocalRegisteredAHarvestCapabilityV1({supportsIndepe
    return {...registrationFlags,kind:'HARVEST',status:'PREPARED_READER_ONLY',scope:consent.scope,approval_ref:consent.approval_ref,current:()=>!closed&&live(),planning:p.planning,harvestModel:p.harvestModel,
     async refresh(){if(closed||busy||!live())return null;busy=true;try{
      if(await serviceCurrent?.()!==true)return null;
+     if(!last&&await deferRegisteredAImmatureHarvestRefreshV1({db:readerPool,consent,current:()=>!closed&&!last&&live(),
+      readIndependentImmaturity:async()=>!!await readIdentity(readerPool)&&await p.harvestModel.readCurrentQualificationBlockedByImmaturity(consent.scope,consent.scope.program_fact_id)}))return null;
      const native=await readSettledSowingOrigin(),identity=await readIdentity(readerPool),ch=await chronology(readerPool,{native,identity});if(!ch)return null;
      const e=await raw.publish(ch,identity);if(e)last=e.events.at(-1)?.primary_raw_fact_id??null;
      const next=await p.refresh();if(next?.source_event_ref)last=next.source_event_ref;return last;

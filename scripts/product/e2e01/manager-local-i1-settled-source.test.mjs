@@ -152,3 +152,29 @@ test('published exact pair joins a transiently unavailable original proof before
  assert.equal(reads,5);
  assert.equal(await recover(input),false);assert.equal(reads,5);
 });
+
+test('existing publication uses one full native refresh, not a preliminary stage recovery and then another refresh',async()=>{
+ const {refreshExactPublishedSettledPairV1:refresh}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const logicalTime=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString(),exact_pair={state:'original-state',forecast:'original-forecast'};
+ const initial={logical_time:logicalTime,source_ref:'original-source',snapshot,stage:{...stage,logical_time:logicalTime},exact_pair};
+ let pins=structuredClone(initial),live=true,current=false,reads=0,mode='same';
+ const args={logicalTime,readPins:()=>structuredClone(pins),assertWindow:()=>live,assertPair:()=>live&&current,
+  refreshNative:async()=>{reads++;current=true;
+   if(mode==='withdraw')live=false;
+   if(mode==='pair')pins={...pins,exact_pair:{...exact_pair,state:'changed'}};
+   if(mode==='source')pins={...pins,source_ref:'changed'};
+   if(mode==='hour')pins={...pins,logical_time:new Date(Date.parse(logicalTime)+3600000).toISOString()};
+   if(mode==='stage')pins={...pins,stage:{...pins.stage,crop_stage_code:'changed'}};
+   if(mode==='hold')return {status:'HOLD'};
+   if(mode==='result')return {status:'NATIVE_PAIR_RETAINED',logical_time:logicalTime,exact_pair:{...exact_pair,state:'other'}};
+   if(mode==='not-current')current=false;
+   return {status:'NATIVE_PAIR_RETAINED',logical_time:logicalTime,exact_pair};
+  }};
+ assert.equal((await refresh(args))?.status,'NATIVE_PAIR_RETAINED');assert.equal(reads,1);
+ for(const bad of ['withdraw','pair','source','hour','stage','hold','result','not-current']){
+  live=true;current=false;mode=bad;pins=structuredClone(initial);
+  assert.equal(await refresh(args),null,bad);
+ }
+ assert.equal(reads,9);
+ live=false;assert.equal(await refresh(args),null);assert.equal(reads,9);
+});

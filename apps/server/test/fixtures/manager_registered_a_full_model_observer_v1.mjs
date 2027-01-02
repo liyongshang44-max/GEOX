@@ -112,6 +112,8 @@ function safeCoupledPrepareTimingV1(x){
 // Strictly project its bounded numbers/flags; never generic-pick strings.
 function safeEngineeringQualificationTimingV1(x){
  const fields=['pre_consent_ms','pre_origin_ms','provider_ms','post_consent_ms','post_origin_ms'];
+ // Accept older rows unchanged. Never copy unvalidated provider data.
+ if(x&&Object.hasOwn(x,'immaturity_ms'))fields.push('immaturity_ms');
  const ms=v=>Number.isSafeInteger(v)&&v>=0&&v<=86400000;
  if(!x||typeof x!=='object'||Array.isArray(x)||x.test_only!==true||x.diagnostic_only!==true||x.action_authority!==false||x.independent_work_outcome_proof!==false||!ms(x.elapsed_ms)||!fields.every(k=>x[k]===null||ms(x[k]))||!(x.provider_row_count===null||Number.isSafeInteger(x.provider_row_count)&&x.provider_row_count>=0&&x.provider_row_count<=32))return null;
  return {elapsed_ms:x.elapsed_ms,...Object.fromEntries(fields.map(k=>[k,x[k]])),provider_row_count:x.provider_row_count,test_only:true,diagnostic_only:true,action_authority:false,independent_work_outcome_proof:false};

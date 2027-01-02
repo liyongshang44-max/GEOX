@@ -738,7 +738,7 @@ async function requireReadyOperationPlanForApprovedActionTaskV1(
 
 let ensureAoActReceiptTaskGuardPromiseV1: Promise<void> | null = null;
 
-async function ensureAoActReceiptTaskGuardV1(pool: Pool): Promise<void> {
+export async function ensureAoActReceiptTaskGuardV1(pool: Pool): Promise<void> {
   if (!ensureAoActReceiptTaskGuardPromiseV1) {
     ensureAoActReceiptTaskGuardPromiseV1 = pool.query(`
       CREATE TABLE IF NOT EXISTS geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 (

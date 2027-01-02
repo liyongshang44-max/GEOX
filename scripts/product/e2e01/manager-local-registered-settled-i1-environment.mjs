@@ -29,10 +29,12 @@ export function createSettledI1StagePreparationV1({scope,source,science,settledT
 // The scientific reader independently performs its original fresh source and
 // exact native-pair checks. If the host already has a current published hour,
 // don't first invoke the full native writer again just to discover that hour.
-// No prior scientific result or publication proof is accepted by this routing.
+// An existing pair may supply its hour as a routing hint even when its
+// synchronous stage proof is busy. Neither that hint nor the prior
+// scientific result is accepted as current evidence by this routing.
 export async function refreshCurrentSettledI1ContextV1({source,science,live}){
  if(!live()){science.clear();return null;}
- let logical=source.readCurrentLogicalHour();
+ let logical=source.readCurrentLogicalHour()??source.readPublishedLogicalHour?.();
  if(!logical){
   const r=await source.refresh();logical=source.readCurrentLogicalHour();
   if(r?.status!=='NATIVE_PAIR_RETAINED'||!logical||r.logical_time!==logical){science.clearContext();return null;}

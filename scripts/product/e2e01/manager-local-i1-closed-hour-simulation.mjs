@@ -108,6 +108,20 @@ export async function recoverCurrentPublishedSettledPairV1({logicalTime,readPins
   digest(fresh.snapshot)===digest(pins.snapshot)&&digest(fresh.stage)===digest(pins.stage)&&
   assertWindow()===true&&assertPair()===true;
 }
+// Retained addresses are routing pins only. The original native writer
+// performs its complete independently current prepare() checks, including
+// the direct stage and all DB evidence, even for an already retained pair.
+// A fresh returned pair may be consumed only if none of the prior exact
+// pins changed and the final proof is current.
+export async function refreshExactPublishedSettledPairV1({logicalTime,readPins,assertWindow,assertPair,refreshNative}){
+ if(!assertWindow())return null;
+ const observed=readPins(),pins=observed?structuredClone(observed):null;
+ if(!pins||pins.logical_time!==logicalTime||!pins.snapshot||!pins.stage||!pins.exact_pair)return null;
+ const result=await refreshNative(),after=readPins();
+ return result?.status==='NATIVE_PAIR_RETAINED'&&result.logical_time===logicalTime&&!!result.exact_pair&&
+  digest(result.exact_pair)===digest(pins.exact_pair)&&!!after&&digest(after)===digest(pins)&&
+  assertWindow()===true&&assertPair()===true?result:null;
+}
 export async function readCurrentGenericSettledSourceV1({scope,logical_time,target,currentLogicalHour,sourceApprovalRef,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark}){
  if(!valid()||!same(scope,target)||logical_time!==currentLogicalHour())return null;
  // The original direct ADR derivation independently reads this thermal
@@ -342,13 +356,15 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  function refresh(){if(active)return active;active=run().catch(e=>{console.log('D23_WORLD_SOURCE_ERROR',JSON.stringify({error_kind:e?.name??'Error',sqlstate:typeof e?.code==='string'&&/^[0-9A-Z]{5}$/.test(e.code)?e.code:null}));return hold('MCFT_I1_WORLD_SOURCE_UNAVAILABLE');}).then(x=>{const result={...x,logical_time:logical,cycle_ordinal:cycle};if(x.reason!==lastResult.reason||x.status!==lastResult.status||lastResult.logical_time!==logical)console.log('D23_WORLD_SOURCE_STATUS',JSON.stringify({status:x.status,reason:x.reason,at:iso(Date.now()),logical,cycle_ordinal:cycle}));lastResult=result;return result;}).finally(()=>active=null);return active;}
  async function readPublishedPair(s=target,h=logical){
   if(!same(s,target)||h!==logical||!currentPairWindow())return null;
-  if(!currentPair()){
-   if(!settled||!await recoverCurrentPublishedSettledPairV1({logicalTime:h,
-    readPins:()=>retained&&published?{logical_time:logical,source_ref:retained.custody.fact_id,exact_pair:published.exact_pair,snapshot:retained.body.generic_settled_season_proof?.source_snapshot,stage:retained.body.stageKc}:null,
-    assertWindow:()=>h===logical&&currentPairWindow(),assertPair:currentPair,
-    readFresh:()=>readCurrentGenericSettledSource(s,h)}))return null;
-  }
-  const r=await refresh();if(r.status!=='NATIVE_PAIR_RETAINED'||!currentPair()||r.logical_time!==h)return null;
+  if(!settled&&!currentPair())return null;
+  // The native refresh already independently rereads the original settled
+  // stage, source, custody and all native evidence before/after its DB
+  // snapshot. Do not perform another complete stage derivation just before
+  // that same refresh to recover a temporarily busy synchronous proof.
+  const r=settled?await refreshExactPublishedSettledPairV1({logicalTime:h,
+   readPins:()=>retained&&published?{logical_time:logical,source_ref:retained.custody.fact_id,exact_pair:published.exact_pair,snapshot:retained.body.generic_settled_season_proof?.source_snapshot,stage:retained.body.stageKc}:null,
+   assertWindow:()=>h===logical&&currentPairWindow(),assertPair:currentPair,refreshNative:refresh}):await refresh();
+  if(r?.status!=='NATIVE_PAIR_RETAINED'||!currentPair()||r.logical_time!==h)return null;
   const ref=retained.custody.fact_id,pair=r.exact_pair;
   const snap=await repo.withReadOnlyRequestSnapshot(base,c=>readCustomerNativeRuntimeSnapshotV1(c,r.runtime_chain_id,pair));
   if(!assertPublishedPairCurrent({scope:s,logical_time:h,source_ref:ref,exact_pair:pair})||snap.status!=='TEST_ONLY_NOT_FOR_OPERATIONAL_USE'||snap.forecast?.points?.length!==72)return null;
@@ -408,5 +424,5 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  if(!calendarSource){timer=setInterval(()=>{
   if(settledNativePairPollNeededV1({settled,published:!!published,valid:valid(),lastEffect,effectPending:!!effectPromise,now:Date.now(),logicalHour:H}))void refresh();
  },5000);timer.unref?.();void refresh();}
- return {refresh,sourceCurrent:valid,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readCurrentLogicalHour,readCycleProof,latestObservationRef:()=>lastObs,subscribeRaw(fn){listeners.add(fn);if(lastObs)fn(lastObs);return()=>listeners.delete(fn);},applyWaterEffect,confirmWaterEffect,confirmModeledReceiptEffect:confirmWaterEffect,close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastResult};
+ return {refresh,sourceCurrent:valid,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readCurrentLogicalHour,readPublishedLogicalHour:()=>currentPairWindow()?logical:null,readCycleProof,latestObservationRef:()=>lastObs,subscribeRaw(fn){listeners.add(fn);if(lastObs)fn(lastObs);return()=>listeners.delete(fn);},applyWaterEffect,confirmWaterEffect,confirmModeledReceiptEffect:confirmWaterEffect,close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastResult};
 }

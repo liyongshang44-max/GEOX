@@ -66,10 +66,17 @@ test('independent authorized directory identities and field mapping consume orig
  let deereMapping={...deereSource,mapping_approval_ref:'TEST_ONLY-Deere-native-map',mapping_version:'v1',mappings:[{...admitted[0],provider_device_id:'123',role_ref:'flow-role-A',field_evidence_ref:'TEST_ONLY-independent-directory-affiliation'}]};
  let platformMapping={...platformSource,mapping_approval_ref:'TEST_ONLY-platform-native-map',mapping_version:'v1',mappings:[{...admitted[1],provider_device_id:'serial:node-22',role_ref:'pressure-role-A',field_evidence_ref:'TEST_ONLY-platform-field-association'}]};
  let platformDirectory={...platformSource,retrieved_at_ms:now,devices:[{provider_device_id:'serial:node-22',display_name:'TEST_ONLY platform meter',metrics:[{metric:'water_pressure',unit:'kPa'}]},{provider_device_id:'serial:unknown',display_name:'TEST_ONLY unassigned meter',metrics:null}]};
- let platformCurrent=true,revokeOnRead=false,reads=0;
+ let platformCurrent=true,revokeOnRead=false,reads=0,refreshCase=null;
  const discovery=createManagerRegisteredDeviceDiscoveryV1({pool,sources:[
   {readDirectory(a){const r=deere.read(a);if(!r?.assertCurrent())return null;assert.equal(r.view.equipment[0].actual_available_quantity,null);return {...deereSource,retrieved_at_ms:r.view.retrieved_at_ms,valid_until_ms:r.view.valid_until_ms,source_version:r.view.source_version,devices:r.view.equipment.map(x=>({provider_device_id:x.provider_equipment_id,display_name:x.display_name,metrics:null}))};},readMapping:()=>activeDeere?deereMapping:null},
-  {readDirectory(){if(revokeOnRead&&++reads>=2)return null;return platformCurrent?platformDirectory:null;},readMapping:()=>platformCurrent?platformMapping:null}
+  {readDirectory(){if(revokeOnRead&&++reads>=2)return null;if(!platformCurrent)return null;if(!refreshCase)return platformDirectory;
+   const n=++refreshCase.reads,t=now-10000+n;
+   if(refreshCase.mode==='backwards')return {...platformDirectory,retrieved_at_ms:now-10000-n};
+   if(refreshCase.mode==='future'&&n>=2)return {...platformDirectory,retrieved_at_ms:Date.now()+10000};
+   if(refreshCase.mode==='version'&&n>=2)return {...platformDirectory,retrieved_at_ms:t,source_version:sha('new source version')};
+   if(refreshCase.mode==='expiry'&&n>=2)return {...platformDirectory,retrieved_at_ms:t,valid_until_ms:until-1000};
+   if(refreshCase.mode==='changed'&&n>=2)return {...platformDirectory,retrieved_at_ms:t,devices:[...platformDirectory.devices,{provider_device_id:'serial:different',display_name:'TEST_ONLY different device',metrics:null}]};
+   return {...platformDirectory,retrieved_at_ms:t};},readMapping:()=>platformCurrent?(refreshCase?.mode==='mapping'&&refreshCase.reads>=2?{...platformMapping,mapping_version:'v2'}:platformMapping):null}
  ]});
  // A real-provider read cannot be supplied to the isolated simulator host.
  assert.throws(()=>registerManagerLocalCustomerHostV1(managerApp,pool,{customer,readPolicy,subject,identity,grants,autonomousProductTrial:{mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true},productPorts:{registeredDeviceDiscovery:discovery}}),/REGISTERED_DEVICE_DISCOVERY_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED/);
@@ -87,6 +94,14 @@ test('independent authorized directory identities and field mapping consume orig
  assert.equal(view.issues[0].reason,'FIELD_OR_IDENTITY_UNRESOLVED');assert(!JSON.stringify(view).includes('native_credential_fact_id'));assert(!JSON.stringify(view).includes('mapping_approval_ref'));assert(!JSON.stringify(view).includes('credential_hash'));
  assert.equal((await get('B',403)).ok,false);
  assert.equal(await count(),initialCount);assert.equal(transportCalls,1); // original fixture catalog acquisition only
+ // Ordinary provider clients may read a fresh retrieval timestamp on every
+ // request even though directory content and every grant/version are identical.
+ // The manager must still be able to see the same independently mapped devices.
+ refreshCase={mode:'fresh',reads:0};const refreshed=(await get()).registered_device_discovery;
+ assert(refreshed,'equivalent current provider refresh rejected the complete directory');
+ assert.deepEqual(refreshed.connection_proposal.devices,view.connection_proposal.devices);assert.equal(refreshCase.reads,3);
+ for(const mode of ['changed','backwards','future','version','mapping','expiry']){refreshCase={mode,reads:0};assert.equal((await get()).registered_device_discovery,null,mode);}
+ refreshCase=null;assert.equal(await count(),initialCount);
  // Duplicate native identity or role across providers excludes both.
  const originalPlatform=structuredClone(platformMapping);
  platformMapping={...platformMapping,mappings:[{...platformMapping.mappings[0],role_ref:deereMapping.mappings[0].role_ref}]};

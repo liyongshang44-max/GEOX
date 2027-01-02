@@ -197,7 +197,7 @@ powershell -ExecutionPolicy Bypass -File .\restore_db.ps1 -DumpFile .\backups\op
 powershell -ExecutionPolicy Bypass -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -DatabaseName dandos -ContainerName geox-postgres
 ```
 
-只使用可信的自定义格式转储。先验证归档，再在单一事务内恢复，任一数据库操作失败会回滚。使用 `-CreateDb` 时必须选一个不存在的数据库名，脚本不会删除已有数据库；若新库已建但恢复失败，可能留下新建的空库，先检查再处理。切勿把成功回执当作应用联验。
+只使用可信的自定义格式转储。先验证归档，再在单一事务内恢复，任一数据库操作失败会回滚。 恢复时保留归档中的原对象所有者及权限（包括 SECURITY DEFINER 函数所有者）；目标环境必须先按原部署流程具备相应的角色，且恢复管理员有权恢复其所有权。缺少原角色或权限时应停止，不应改成由恢复管理员统一拥有对象。使用 `-CreateDb` 时必须选一个不存在的数据库名，脚本不会删除已有数据库；若新库已建但恢复失败，可能留下新建的空库，先检查再处理。切勿把成功回执当作应用联验。
 
 恢复完成后重新启动服务：
 

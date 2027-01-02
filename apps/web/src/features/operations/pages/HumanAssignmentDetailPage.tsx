@@ -1,5 +1,6 @@
 import React from "react";
 import { Link, useParams } from "react-router-dom";
+import { useSession } from "../../../auth/useSession";
 import ErrorState from "../../../components/common/ErrorState";
 import SectionSkeleton from "../../../components/common/SectionSkeleton";
 import {
@@ -66,6 +67,8 @@ function getAssignmentFriendlyError(error: unknown, fallback: string): string {
 
 export default function HumanAssignmentDetailPage(): React.ReactElement {
   const { assignmentId = "" } = useParams();
+  const {role} = useSession();
+  const ownWork = role === "operator" || role === "executor";
   const [loading, setLoading] = React.useState<boolean>(true);
   const [submitting, setSubmitting] = React.useState<boolean>(false);
   const [error, setError] = React.useState<string>("");
@@ -74,9 +77,17 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
   const [trajectory, setTrajectory] = React.useState<any | null>(null);
   const [operation, setOperation] = React.useState<OperationDetailResponse | null>(null);
   const [note, setNote] = React.useState<string>("");
-  const [files, setFiles] = React.useState<File[]>([]);
-  const [photoCategoryByName, setPhotoCategoryByName] = React.useState<Record<string, "before" | "during" | "after" | "anomaly" | "other">>({});
+  const [actualSeedCount, setActualSeedCount] = React.useState<string>("");
+  const [actualCompletion, setActualCompletion] = React.useState<string>("");
+  const [recordedStart, setRecordedStart] = React.useState<{assignmentId: string; ts: number} | null>(null);
+  const [declaredStart, setDeclaredStart] = React.useState<string>("");
+  const [declaredLabor, setDeclaredLabor] = React.useState<string>("");
+  const candidateSeedCount = (item?.own_task?.parameters as {seed_count?: unknown} | undefined)?.seed_count;
+  const fopSeedPlan = ownWork && /^fop_measure_[0-9a-f]{64}$/.test(item?.origin_ref_id ?? "") && item?.own_task?.action_type === "SEED" && typeof candidateSeedCount === "number" && Number.isSafeInteger(candidateSeedCount) && candidateSeedCount > 0 ? candidateSeedCount : null;
+  const ordinaryOwnWork = ownWork && fopSeedPlan === null;
+  const exactStart = recordedStart?.assignmentId === item?.assignment_id ? recordedStart?.ts : undefined;
   const [exceptionType, setExceptionType] = React.useState<string>("NONE");
+  const [declaredOutcome, setDeclaredOutcome] = React.useState<"" | "executed" | "not_executed">("");
   const [exceptionCode, setExceptionCode] = React.useState<string>("");
   const [coverageKind, setCoverageKind] = React.useState<"field" | "point" | "manual">("field");
   const [coverageRef, setCoverageRef] = React.useState<string>("");
@@ -100,7 +111,12 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
     try {
       const assignment = await fetchWorkAssignmentDetail(assignmentId);
       setItem(assignment);
-      if (assignment?.act_task_id) {
+      if (ownWork) {
+        // The scoped assignment response is the source of own-task details.
+        // Do not request manager-wide trajectory/operation data.
+        setTrajectory(null);
+        setOperation(null);
+      } else if (assignment?.act_task_id) {
         const trajRes = await fetchTaskTrajectory(assignment.act_task_id);
         setTrajectory(trajRes?.payload ?? null);
         const operationPlanId = String(trajRes?.payload?.operation_plan_id ?? "");
@@ -116,7 +132,7 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
     } finally {
       setLoading(false);
     }
-  }, [assignmentId]);
+  }, [assignmentId, ownWork]);
 
   const shouldForceRefreshForError = React.useCallback((err: unknown): boolean => {
     const code = parseApiErrorCode(err);
@@ -131,13 +147,19 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
   }, [reload, shouldForceRefreshForError]);
 
   React.useEffect(() => {
+    setActualSeedCount("");
+    setActualCompletion("");
+    setRecordedStart(null);
+    setDeclaredStart("");
+    setDeclaredLabor("");
+    setDeclaredOutcome("");
     void reload();
   }, [reload]);
 
   React.useEffect(() => {
-    const fallbackRef = String(operation?.field_id ?? trajectory?.field_id ?? "").trim();
+    const fallbackRef = String(item?.own_task?.field_id ?? operation?.field_id ?? trajectory?.field_id ?? "").trim();
     if (!coverageRef && fallbackRef) setCoverageRef(fallbackRef);
-  }, [coverageRef, operation?.field_id, trajectory?.field_id]);
+  }, [coverageRef, item?.own_task?.field_id, operation?.field_id, trajectory?.field_id]);
 
   const handleAccept = async (): Promise<void> => {
     if (!item) return;
@@ -159,7 +181,13 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
     setSubmitting(true);
     setNotice("");
     try {
-      await arriveWorkAssignment(item.assignment_id);
+      const result = await arriveWorkAssignment(item.assignment_id);
+      const at = Date.parse(result.changed_at ?? "");
+      // Only the original acknowledged start response for this own task
+      // is used. updated_ts_ms can also be changed by reassignment.
+      if (ownWork && result.ok && result.assignment_id === item.assignment_id && Number.isSafeInteger(at)) {
+        setRecordedStart({assignmentId: item.assignment_id, ts: at});
+      }
       setNotice("已更新为执行中");
       await reload();
     } catch (err: any) {
@@ -187,19 +215,30 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
         setError("存在异常时必须填写异常码");
         return;
       }
-      const evidenceMeta = files.map((f, idx) => {
-        const safeName = f.name.replace(/[^A-Za-z0-9._-]/g, "_");
-        return {
-          artifact_id: `artifact_${assignmentId}_${now}_${idx}`,
-          object_key: `tenant/${item.assignment_id}/assignments/${item.assignment_id}/evidence/${now}_${idx}_${safeName}`,
-          filename: f.name,
-          category: photoCategoryByName[f.name] ?? "other",
-          mime_type: f.type || undefined,
-          size_bytes: Number(f.size ?? 0),
-          captured_at_ts: now,
-        };
-      });
+      if (ordinaryOwnWork && exceptionType !== "NONE" && !declaredOutcome) {
+        setError("有异常时请确认本次实际作业结果。");
+        return;
+      }
+      const seedActual = actualSeedCount.trim() === "" ? null : Number(actualSeedCount);
+      const endTs = ownWork && actualCompletion ? Date.parse(actualCompletion) : now;
+      const ownStart = exactStart ?? (declaredStart ? Date.parse(declaredStart) : NaN);
+      const actualSpan = Math.max(1, Math.ceil((endTs - ownStart) / 60000));
+      const ownLabor = declaredLabor.trim() ? Number(declaredLabor) : actualSpan;
+      if (ordinaryOwnWork && (!Number.isSafeInteger(ownStart) || !Number.isSafeInteger(endTs) || ownStart > endTs || endTs > now || !Number.isSafeInteger(ownLabor) || ownLabor < 1 || ownLabor > 1440 || ownLabor > actualSpan)) {
+        setError("请确认实际开始、完成时间及工时；未取得原开始记录时须如实补报。");
+        return;
+      }
+      if (fopSeedPlan !== null && (seedActual === null || !Number.isSafeInteger(seedActual) || seedActual < 0 || seedActual > fopSeedPlan || (seedActual === 0 && exceptionType === "NONE"))) {
+        setFieldErrors([{ field: "observed_parameters.seed_count", code: "INVALID_VALUE", message: "请填写本人实际播种粒数；未执行须填写异常" }]);
+        setError("实际播种粒数必须如实填写，不能用计划量代替。");
+        return;
+      }
+      if (fopSeedPlan !== null && (item.status !== "ARRIVED" || !Number.isSafeInteger(item.updated_ts_ms) || !Number.isSafeInteger(endTs) || item.updated_ts_ms > endTs || endTs > now)) {
+        setError("请先确认到场，实际完成时间须在到场后、当前时间以前。");
+        return;
+      }
       const toMaybeNumber = (v: string): number | undefined => {
+        if (!v.trim()) return undefined;
         const n = Number(v);
         return Number.isFinite(n) ? n : undefined;
       };
@@ -218,6 +257,7 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
       const consumables = consumableName.trim() && consumableAmountNum != null
         ? [{ name: consumableName.trim(), amount: consumableAmountNum, unit: consumableUnit.trim() || undefined }]
         : [];
+      if (fopSeedPlan !== null && seedActual !== null) consumables.push({name:"种子",amount:seedActual,unit:"SEEDS"});
       const structuredUsage = {
         fuel_l: toMaybeNumber(fuelLiters),
         electric_kwh: toMaybeNumber(electricKwh),
@@ -236,22 +276,22 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
         setError("请至少填写一项耗材/能耗字段，不能仅提交文本备注");
         return;
       }
-      if (evidenceMeta.length < 1 && manualEvidenceRefs.length < 1) {
-        setFieldErrors([{ field: "evidence_meta", code: "REQUIRED", message: "请至少上传一张图片或填写一条证据引用" }]);
-        setError("请至少上传一张图片或填写一条证据引用");
+      if (manualEvidenceRefs.length < 1) {
+        setFieldErrors([{ field: "logs_refs", code: "REQUIRED", message: "请至少填写一条已有证据引用" }]);
+        setError("请至少填写一条已有证据引用");
         return;
       }
       await submitWorkAssignment(item.assignment_id, {
         execution_time: {
-          start_ts: Number(trajectory?.start_ts ?? now - 10 * 60 * 1000),
-          end_ts: now,
+          start_ts: fopSeedPlan !== null ? item.updated_ts_ms : ordinaryOwnWork ? ownStart : Number(trajectory?.start_ts ?? now - 10 * 60 * 1000),
+          end_ts: endTs,
         },
         execution_coverage: {
           kind: coverageKind,
           ref: coverageRef.trim(),
         },
         labor: {
-          duration_minutes: Math.max(1, Math.round(durationMinutes)),
+          duration_minutes: fopSeedPlan !== null ? Math.max(1, Math.ceil((endTs - item.updated_ts_ms) / 60000)) : ordinaryOwnWork ? ownLabor : Math.max(1, Math.round(durationMinutes)),
           worker_count: workerCount,
         },
         resource_usage: structuredUsage,
@@ -261,21 +301,16 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
           detail: note.trim() || undefined,
         },
         location_summary: {
-          geohash: String(trajectory?.geohash ?? ""),
+          geohash: trajectory?.geohash ? String(trajectory.geohash) : undefined,
           path_points: Array.isArray(trajectory?.points) ? trajectory.points.length : undefined,
           distance_m: Number(trajectory?.distance_m ?? 0) || undefined,
           remark: note.trim() || undefined,
         },
-        evidence_meta: evidenceMeta,
-        observed_parameters: {
-          note,
-          uploaded_images: evidenceMeta.map((x) => ({ filename: x.filename, object_key: x.object_key, artifact_id: x.artifact_id, category: x.category })),
-        },
-        logs_refs: [
-          ...evidenceMeta.map((x) => ({ kind: "artifact_object", ref: String(x.object_key) })),
-          ...manualEvidenceRefs,
-        ],
-        status: "executed",
+        // This entry has no admitted photo custody/byte-upload port. Only
+        // existing references are declared; no client-generated object keys.
+        observed_parameters: ownWork ? (fopSeedPlan !== null ? {seed_count: seedActual} : {}) : {note},
+        logs_refs: manualEvidenceRefs,
+        status: (fopSeedPlan !== null && seedActual === 0) || (ordinaryOwnWork && exceptionType !== "NONE" && declaredOutcome === "not_executed") ? "not_executed" : "executed",
       });
       setNotice("提交成功");
       await reload();
@@ -292,10 +327,10 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
   if (!item) return <ErrorState title="任务不存在" message="请返回列表重试" onRetry={() => void reload()} />;
 
   const taskTitle = operation?.program_name ? `${operation.program_name} / 人工执行` : `人工任务 ${item.assignment_id}`;
-  const fieldLabel = operation?.field_name || operation?.field_id || trajectory?.field_id || "-";
-  const actionType = String(operation?.task?.action_type ?? operation?.plan?.action_type ?? "未知动作");
-  const parameterPayload = operation?.task?.parameters ?? operation?.task?.parameter_json ?? operation?.plan?.parameters ?? {};
-  const windowLabel = formatWindow(Number(trajectory?.start_ts || 0), Number(trajectory?.end_ts || 0));
+  const fieldLabel = item.own_task?.field_id || operation?.field_name || operation?.field_id || trajectory?.field_id || "-";
+  const actionType = String(item.own_task?.action_type ?? operation?.task?.action_type ?? operation?.plan?.action_type ?? "未知动作");
+  const parameterPayload = item.own_task?.parameters ?? operation?.task?.parameters ?? operation?.task?.parameter_json ?? operation?.plan?.parameters ?? {};
+  const windowLabel = formatWindow(Number(item.own_task?.time_window_start_ts ?? trajectory?.start_ts ?? 0), Number(item.own_task?.time_window_end_ts ?? trajectory?.end_ts ?? 0));
   const fallbackContext = item.fallback_context ?? null;
 
   return (
@@ -343,41 +378,24 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
 
       <section className="card section" style={{ marginTop: 16 }}>
         <h3 className="h3">执行提交</h3>
-        <div className="row" style={{ marginTop: 8 }}>
-          <label style={{ minWidth: 80 }}>图片上传</label>
-          <input
-            type="file"
-            multiple
-            onChange={(e) => {
-              const next = Array.from(e.target.files || []);
-              setFiles(next);
-              setPhotoCategoryByName((prev) => {
-                const merged: Record<string, "before" | "during" | "after" | "anomaly" | "other"> = {};
-                for (const f of next) merged[f.name] = prev[f.name] ?? "other";
-                return merged;
-              });
-            }}
-          />
-        </div>
-        <div className="muted" style={{ marginTop: 6 }}>
-          已选择：{files.length ? files.map((f) => f.name).join("，") : "未选择"}
-        </div>
-        {files.map((file) => (
-          <div className="row" key={file.name} style={{ marginTop: 6 }}>
-            <span style={{ minWidth: 180 }}>{file.name}</span>
-            <select
-              className="input"
-              value={photoCategoryByName[file.name] ?? "other"}
-              onChange={(e) => setPhotoCategoryByName((prev) => ({ ...prev, [file.name]: e.target.value as "before" | "during" | "after" | "anomaly" | "other" }))}
-            >
-              <option value="before">施工前</option>
-              <option value="during">施工中</option>
-              <option value="after">施工后</option>
-              <option value="anomaly">异常照片</option>
-              <option value="other">其他</option>
-            </select>
-          </div>
-        ))}
+        {fopSeedPlan !== null ? <div className="row" style={{ marginTop: 12 }}>
+          <label style={{ minWidth: 80 }} htmlFor="fop-seed-actual">实际播种（粒）</label>
+          <input id="fop-seed-actual" className="input" type="number" min={0} max={fopSeedPlan} step={1} value={actualSeedCount} onChange={(e) => setActualSeedCount(e.target.value)} placeholder="本人实际完成粒数" />
+          <span className="muted">计划 {fopSeedPlan} 粒；未播种请填 0 并说明异常。</span>
+          <label htmlFor="fop-seed-completed">实际完成时间（补报时填写）</label>
+          <input id="fop-seed-completed" className="input" type="datetime-local" step="0.001" value={actualCompletion} onChange={(e) => setActualCompletion(e.target.value)} />
+          <span className="muted">留空表示现在完成并提交。</span>
+        </div> : null}
+        {ordinaryOwnWork ? <div className="row" style={{ marginTop: 12 }}>
+          {exactStart !== undefined ? <span className="muted">已记录开始：{new Date(exactStart).toLocaleString("zh-CN", {hour12:false})}</span> : <>
+            <label htmlFor="own-work-started">实际开始时间（未取得原记录时补报）</label>
+            <input id="own-work-started" className="input" type="datetime-local" step="0.001" value={declaredStart} onChange={e=>setDeclaredStart(e.target.value)} />
+          </>}
+          <label htmlFor="own-work-completed">实际完成时间（补报时填写）</label>
+          <input id="own-work-completed" className="input" type="datetime-local" step="0.001" value={actualCompletion} onChange={e=>setActualCompletion(e.target.value)} />
+          <span className="muted">留空表示现在完成并提交；如有停工，可补报实际工时。</span>
+        </div> : null}
+        <p className="muted" style={{ marginTop: 8 }}>本入口尚不支持上传照片原件，请填写已有证据引用。GEOX 不会把本地文件名当作已保存的图片。</p>
 
         <div className="row" style={{ marginTop: 12 }}>
           <label style={{ minWidth: 80 }}>覆盖范围</label>
@@ -396,7 +414,7 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
 
         <div className="row" style={{ marginTop: 12 }}>
           <label style={{ minWidth: 80 }}>异常类型</label>
-          <select className="input" value={exceptionType} onChange={(e) => setExceptionType(e.target.value)}>
+          <select className="input" value={exceptionType} onChange={(e) => {setExceptionType(e.target.value); setDeclaredOutcome("");}}>
             <option value="NONE">无异常</option>
             <option value="WEATHER">天气</option>
             <option value="MACHINE">设备异常</option>
@@ -413,9 +431,18 @@ export default function HumanAssignmentDetailPage(): React.ReactElement {
           />
         </div>
 
+        {ordinaryOwnWork && exceptionType !== "NONE" ? <div className="row" style={{marginTop:12}}>
+          <label htmlFor="own-work-outcome">实际作业结果</label>
+          <select id="own-work-outcome" className="input" value={declaredOutcome} onChange={e=>setDeclaredOutcome(e.target.value as ""|"executed"|"not_executed")}>
+            <option value="">请选择实际结果</option>
+            <option value="executed">有实际作业（异常或部分完成如实说明）</option>
+            <option value="not_executed">未开展作业</option>
+          </select>
+          <span className="muted">提交未执行不代表完成或效果成立，消耗仍按实际反馈。</span>
+        </div> : null}
         <div className="row" style={{ marginTop: 12 }}>
           <label style={{ minWidth: 80 }}>工时/人力</label>
-          <input className="input" type="number" min={1} max={1440} value={durationMinutes} onChange={(e) => setDurationMinutes(Math.max(1, Number(e.target.value || 1)))} placeholder="工时(分钟)" />
+          {fopSeedPlan !== null ? <span className="muted">工时按已记录的开始与实际完成时间计算</span> : ordinaryOwnWork ? <input className="input" type="number" min={1} max={1440} value={declaredLabor} onChange={e=>setDeclaredLabor(e.target.value)} placeholder="实际工时(分钟，停工时填写)" /> : <input className="input" type="number" min={1} max={1440} value={durationMinutes} onChange={(e) => setDurationMinutes(Math.max(1, Number(e.target.value || 1)))} placeholder="工时(分钟)" />}
           <input className="input" type="number" min={1} value={workerCount} onChange={(e) => setWorkerCount(Math.max(1, Number(e.target.value || 1)))} placeholder="人数" />
         </div>
 

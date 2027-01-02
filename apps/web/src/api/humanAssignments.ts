@@ -4,6 +4,7 @@ export type WorkAssignmentStatus = "ASSIGNED" | "ACCEPTED" | "ARRIVED" | "SUBMIT
 
 export type WorkAssignmentItem = {
   assignment_id: string;
+  own_task?: {field_id: string; action_type?: string | null; operation_plan_id?: string | null; time_window_start_ts?: number | null; time_window_end_ts?: number | null; parameters?: unknown};
   act_task_id: string;
   executor_id: string;
   assigned_at: string;
@@ -199,8 +200,8 @@ export async function acceptWorkAssignment(assignmentId: string): Promise<{ ok?:
   });
 }
 
-export async function arriveWorkAssignment(assignmentId: string): Promise<{ ok?: boolean; error?: string }> {
-  return apiRequest<{ ok?: boolean; error?: string }>(`/api/v1/work-assignments/${encodeURIComponent(assignmentId)}/arrive`, {
+export async function arriveWorkAssignment(assignmentId: string): Promise<{ ok?: boolean; error?: string; changed_at?: string; assignment_id?: string }> {
+  return apiRequest<{ ok?: boolean; error?: string; changed_at?: string; assignment_id?: string }>(`/api/v1/work-assignments/${encodeURIComponent(assignmentId)}/arrive`, {
     method: "POST",
     body: JSON.stringify({}),
   });

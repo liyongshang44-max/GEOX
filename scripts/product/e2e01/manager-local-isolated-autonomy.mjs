@@ -45,7 +45,7 @@ export function signedRetainedReader({pool,profile,consent,current,basis,actor_i
  function createObservationRequestAuthority({permit,readCurrentPermit,db}){
   if(!consent.manual_work_request_approval_ref||permit?.approval_ref!==consent.manual_work_request_approval_ref||permit.approval_ref===consent.owner_ref||permit.approval_ref===consent.approval_ref||
      !active||!current()||!Number.isSafeInteger(permit.valid_until_ms)||permit.valid_until_ms<=Date.now()||typeof permit.method_ref!=='string'||!permit.method_ref||typeof readCurrentPermit!=='function'||
-     db?.db!=='template1'||db.principal!=='postgres'||!/Emscripten/.test(db.engine??''))return reject();
+     !(db?.db==='template1'&&db.principal==='postgres'&&/Emscripten/.test(db.engine??''))&&!(process.env.NODE_ENV==='test'&&process.env.GEOX_RUNTIME_ENV==='test'&&db?.db==='geox_pv02_i1_test'&&db.principal==='geox_i1_isolated_manager_v1'&&db.addr==='127.0.0.1'&&db.can_create===false))return reject();
   const pinned=structuredClone(permit),body={...delegation,purpose:'AUTONOMOUS_MANUAL_WORK_REQUEST_TEST_ONLY',approval_ref:permit.approval_ref,grant_source_ref:{issuer:'urn:geox:isolated-owner-observation',id:permit.approval_ref,version:consent.approval_ref},
    valid_until_ms:Math.min(permit.valid_until_ms,consent.valid_until_ms),max_drafts_per_revision:1,isolated_database_name:db.db,isolated_principal:db.principal,allowed_work:permit.manual_sowing_max_quantity!==undefined?[{kind:'SOWING',quantity_unit:'SEEDS',max_quantity:permit.manual_sowing_max_quantity}]:[],...(permit.manual_sowing_max_quantity===undefined?{allowed_observations:[{dependency_code:'SEEDBED_UNKNOWN',kind:'INSPECTION',method_ref:permit.method_ref}]}:{}),physical_execution:false,action_authority:false};delete body.actions;
   const readExactPermit=()=>active&&current()&&isDeepStrictEqual(readCurrentPermit(),pinned)?structuredClone(body):null;
@@ -54,7 +54,7 @@ export function signedRetainedReader({pool,profile,consent,current,basis,actor_i
  }
  return {createObservationRequestAuthority,reader:{pool,authority:localReaderAuthority,getCredential:async()=>active&&current()?token:null,sources:{mode:'TEST_ONLY',retained_only:true,basis,assertCurrent(){if(!active||!current())return reject();return true;}}},close(){active=false;}};
 }
-export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource,registeredReferenceProvider,registeredManualEffectProvider}){
+export function prepareManagerLocalIsolatedAutonomyV1({pool,sourcePool=pool,profile,readPolicy,readAdmission,weatherSource,registeredReferenceProvider,registeredManualEffectProvider}){
  const actor_id='fdw_'+profile.subject,field_id=profile.field_id,wall=Date.now(),continuous_reference=readAdmission()?.continuous_reference===true,observation=!!readAdmission()?.observation_reference;
  // This is the independent simulator's raw source availability, never a
  // Plan/stage/work trigger. A test can model provider startup outage; it
@@ -97,7 +97,7 @@ export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,r
    });if(continuous_reference)reader.reader.planning={mode:'TEST_ONLY',readSimulatedResources:async()=>null};
     if(consent.manual_work_request_approval_ref){
       must(observation&&!liveObservationAdapter,'ISOLATED_OBSERVATION_ADAPTER_ALREADY_ACTIVE');
-      adapter=await prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader:reader,registeredManualEffectProvider});
+      adapter=await prepareManagerLocalObservationSourceV1({pool,sourcePool,profile,consent,current,readAdmission,signedReader:reader,registeredManualEffectProvider});
       reader.reader.manualRequest=adapter.manualRequest;if(adapter.planning)reader.reader.planning=adapter.planning;reader.reader.sources.readProductionScienceInputsInTransaction=adapter.readProductionScienceInputsInTransaction;reader.reader.sources.readRetainedDecisionCutoff=adapter.readRetainedDecisionCutoff;liveObservationAdapter=adapter;
     }
     else if(regionalCurrent()){

@@ -80,8 +80,6 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
      }finally{recheck.release();}
     }
    }catch{local=null;}
-   let external:DeereFieldEquipmentViewV1|null=null;
-   try{const candidate=externalDirectory?.read(current);if(candidate?.assertCurrent())external=candidate.view;}catch{/* External source unavailable; native devices remain available. */}
    authority.assertCurrent(current,field,action);
    if(local&&localGrant)try{
     const last=await localDisplay?.(current);
@@ -97,6 +95,11 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
      }finally{recheck.release();}
     }
    }catch{local=null;}
+   // The retained directory read and its current check are synchronous.
+   // Do them after the last awaited local/independent source checks, so a
+   // withdrawal during those reads cannot leak an earlier directory view.
+   let external:DeereFieldEquipmentViewV1|null=null;
+   try{const candidate=externalDirectory?.read(current);if(candidate?.assertCurrent())external=candidate.view;}catch{/* External source unavailable; native devices remain available. */}
    if(discovery?.connection_proposal&&discovery.connection_proposal.valid_until_ms<=Date.now())discovery=null;
    authority.assertCurrent(current,field,action);
    return reply.send({ok:true,field_id:field,devices,personnel:null,water_resources:null,action_authority:false,...(localDisplay?{local_observations:local}:{}),...(externalDirectory?{external_equipment:external}:{}),...(providerDiscovery?.mode==='TEST_ONLY'?{registered_device_discovery:discovery}:{})});

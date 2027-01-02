@@ -43,11 +43,13 @@ test('explicit joint-only native installation policy rejects duplicate/foreign r
 // duplicate admission on separate disposable scopes and original wall clocks.
 test('one original joint SOW claim; native P and seed stock, one actual shared timer and both original verified effects', {skip:!pg,timeout:120000},t=>runJointNativeFixture(t,false));
 test('joint triplet rejects a real duplicate latest timestamp without adding work to the original pending claim', {skip:!pg,timeout:120000},t=>runJointNativeFixture(t,true));
-async function runJointNativeFixture(t,duplicateOnly){
+test('joint sowing durable start interrupted before independent result: recreated adapter cannot replay or debit stock', {skip:!pg,timeout:120000},t=>runJointNativeFixture(t,false,true));
+async function runJointNativeFixture(t,duplicateOnly,interruptAfterStart=false){
  const {PGlite}=await import(pg),db=new PGlite(),app=Fastify();t.after(async()=>{await app.close();await db.close();});
- let exactEmitRawPairs=[],seedSettlementSingleReads=0,seedSettlementBatchReads=0;
+ let pEffectSingleReads=0,pEffectBatchReads=0,exactEmitRawPairs=[],seedSettlementSingleReads=0,seedSettlementBatchReads=0,disconnectAfterStart=false,seedServiceLive=true;
  let afterClaimInsert=null,journalClockOverride=null,nativeQueries=0,rawTripletQueries=0,nativeCapabilityInsertAttempts=0,mutateOnRetainedCapability=false,mutatedStock=null;
- const query=async(sql,args)=>{nativeQueries++;if(args?.[1]===seed&&args?.[3]){if(['placement_receipt_token','modeled_placed_seed_count'].includes(args[2]))seedSettlementSingleReads++;if(Array.isArray(args[2])&&['stock_quantity','placement_receipt_token','modeled_placed_seed_count'].every(m=>args[2].includes(m)))seedSettlementBatchReads++;}if(sql.includes('CROSS JOIN LATERAL')&&Array.isArray(args?.[2])&&args[2].length===2&&args[2].includes('receipt_token')&&args[2].includes('receipt_quantity')&&args?.[3])exactEmitRawPairs.push({device:args[1],at:args[3]});if(sql.includes("row_number() OVER(PARTITION BY record_json#>>'{payload,metric}'"))rawTripletQueries++;if(sql.startsWith('INSERT INTO public.facts')&&args?.[2]==='test-only/independent-modeled-band-resource-proof/v1')nativeCapabilityInsertAttempts++;const r=await db.query(sql,args);
+ const query=async(sql,args)=>{nativeQueries++;if(args?.[1]===device&&args?.[3]){if(['placement_receipt_token','modeled_applied_product_kg'].includes(args[2]))pEffectSingleReads++;if(Array.isArray(args[2])&&['stock_quantity','placement_receipt_token','modeled_applied_product_kg'].every(m=>args[2].includes(m)))pEffectBatchReads++;}if(args?.[1]===seed&&args?.[3]){if(['placement_receipt_token','modeled_placed_seed_count'].includes(args[2]))seedSettlementSingleReads++;if(Array.isArray(args[2])&&['stock_quantity','placement_receipt_token','modeled_placed_seed_count'].every(m=>args[2].includes(m)))seedSettlementBatchReads++;}if(sql.includes('CROSS JOIN LATERAL')&&Array.isArray(args?.[2])&&args[2].length===2&&args[2].includes('receipt_token')&&args[2].includes('receipt_quantity')&&args?.[3])exactEmitRawPairs.push({device:args[1],at:args[3]});if(sql.includes("row_number() OVER(PARTITION BY record_json#>>'{payload,metric}'"))rawTripletQueries++;if(sql.startsWith('INSERT INTO public.facts')&&args?.[2]==='test-only/independent-modeled-band-resource-proof/v1')nativeCapabilityInsertAttempts++;const r=await db.query(sql,args);
+  if(disconnectAfterStart&&args?.[2]==='test-only/independent-modeled-sowing-run/v1'&&sql.startsWith('INSERT INTO public.facts')&&JSON.parse(args[3]).type==='modeled_sowing_run_started_v1'&&r.rows.length===1){disconnectAfterStart=false;seedServiceLive=false;}
   if(mutateOnRetainedCapability&&sql.startsWith('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1')&&args?.[0]?.startsWith('model-band-resource-')){mutateOnRetainedCapability=false;mutatedStock=(await db.query("SELECT fact_id,record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[device])).rows[0];assert(mutatedStock);await db.query("UPDATE public.facts SET record_json=jsonb_set(record_json,'{payload,value}',to_jsonb(149::int)) WHERE fact_id=$1",[mutatedStock.fact_id]);}
   if(afterClaimInsert&&sql.startsWith('INSERT INTO public.facts(fact_id,occurred_at,source,record_json)')&&args?.[1]==='fop/autonomous/product-model/test-only/v1'&&JSON.parse(args[2]).payload.kind==='WORK_CLAIM'&&r.rows.length===1){const hook=afterClaimInsert;afterClaimInsert=null;assert.equal((await db.query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='WORK_CLAIM'")).rows[0].n,1);hook();}return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={query,connect:async()=>({query,release(){}})},writerPool={query,connect:pool.connect};
  await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE field_index_v1(tenant_id text,project_id text,group_id text,field_id text,PRIMARY KEY(tenant_id,field_id)); INSERT INTO field_index_v1 VALUES('test-tenant','test-project','test-group','A');");
@@ -83,7 +85,8 @@ async function runJointNativeFixture(t,duplicateOnly){
  const pAsset=prepareManagerLocalJointSideBandPAssetV1({pool,writerPool,installation,consent,current:()=>live,serviceCurrent:async()=>live,readAdmission:()=>a,fieldSource,journal});t.after(()=>pAsset.close());
  let sAsset;
  const readCombinedResources=async req=>{const sr=await sAsset.planning.readSimulatedResources(req),pr=await pAsset.planning.readSimulatedResources(req);if(!sr||!pr)return null;const expiry=Math.min(sr.valid_until_ms,pr.valid_until_ms);return {...sr,source_ref:'joint-resource-'+digest([sr.source_ref,pr.source_ref]),valid_until_ms:expiry,observed_at_ms:Math.max(sr.observed_at_ms,pr.observed_at_ms),rows:[...sr.rows,...pr.rows].map(r=>({...r,windows:r.windows.map(w=>({...w,end_ms:Math.min(w.end_ms,expiry)})).filter(w=>w.start_ms<w.end_ms)}))};};
- sAsset=prepareManagerLocalGenericSowingAssetV1({pool,writerPool,installation,consent,current:()=>live,serviceCurrent:async()=>live,readAdmission:()=>a,fieldSource,journal,readCombinedResources,jointSideBandP:pAsset});t.after(()=>sAsset.close());
+ const createSeedAdapter=()=>prepareManagerLocalGenericSowingAssetV1({pool,writerPool,installation,consent,current:()=>live,serviceCurrent:async()=>live&&seedServiceLive,readAdmission:()=>a,fieldSource,journal,readCombinedResources,jointSideBandP:pAsset});
+ sAsset=createSeedAdapter();t.after(()=>sAsset.close());
  assert(await sAsset.refreshResourceState());const retained=await pAsset.refreshResourceState();assert(retained);
  const pairNow=Date.now(),pairQ0=nativeQueries,stockSeparate=await readCurrentSimulatedStockCapabilityV1(pool,full,device,pairNow),bandSeparate=await readCurrentSimulatedBandApplicationCapabilityV1(pool,full,device,pairNow),separateReads=nativeQueries-pairQ0,pairQ1=nativeQueries,paired=await readCurrentSimulatedStockAndBandCapabilitiesV1(pool,full,device,pairNow),sharedReads=nativeQueries-pairQ1;
  assert(stockSeparate&&bandSeparate);assert.deepEqual(paired,{stock:stockSeparate,band:bandSeparate});assert(sharedReads<separateReads);
@@ -203,6 +206,29 @@ async function runJointNativeFixture(t,duplicateOnly){
   let added=null;try{return await prepareManagerSimulatedMeasureV1(prepareInput,{...ports,readCurrentModeledSowingProof:async input=>{const q=await ports.readCurrentModeledSowingProof(input);assert(q);const row=(await db.query("SELECT * FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' AND record_json#>>'{entity,device_id}'=$1 ORDER BY occurred_at DESC LIMIT 1",[seed])).rows[0];assert(row);added=row.fact_id+'-duplicate';await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[added,row.occurred_at,row.source,JSON.stringify(row.record_json)]);return q;}});}finally{if(added)await db.query('DELETE FROM public.facts WHERE fact_id=$1',[added]);}}
  assert.equal(reprepareBefore.receipt_id,reprepareAfter.receipt_id);
  console.log('PASS_JOINT_NATIVE_REPREPARE_AND_PENDING_GUARDS',{same_receipt_identity:reprepareAfter.receipt_id===work.receipt_id,preclaim_work_rows:beforeClaim.rows.length,postclaim_work_rows:pending.rows.length,work_pending:pending.pending,budget_hold:budgetHold.reason,grant_hold:revoked.reason,physical_execution:false});
+ if(interruptAfterStart){
+  // Real durable start write under the original authorization. Inject
+  // only loss of the device service on the acknowledgement edge, not a
+  // fake started fact, clock, shortened timer, or fabricated receipt.
+  const readCounts=async()=>(await db.query("SELECT record_json->>'type' AS type,count(*)::int n FROM public.facts WHERE source='test-only/independent-modeled-sowing-run/v1' GROUP BY 1 ORDER BY 1")).rows;
+  const readStock=async()=>(await db.query("SELECT DISTINCT ON (record_json#>>'{entity,device_id}') record_json#>>'{entity,device_id}' AS device,record_json#>>'{payload,value}' AS stock, fact_id FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{payload,metric}'='stock_quantity' ORDER BY record_json#>>'{entity,device_id}',occurred_at DESC")).rows;
+  const stockBefore=await readStock();assert.equal(stockBefore.length,2);assert.deepEqual(await readCounts(),[]);
+  disconnectAfterStart=true;assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal(disconnectAfterStart,false);assert.equal(seedServiceLive,false);
+  const startOnly=[{type:'modeled_sowing_run_started_v1',n:1}];assert.deepEqual(await readCounts(),startOnly);assert.deepEqual(await scopedState(),pending);assert.deepEqual(await readStock(),stockBefore);
+  await sAsset.close();seedServiceLive=true;sAsset=createSeedAdapter();assert(await sAsset.refreshResourceState());
+  // Reprime the new in-memory source reader with the original immutable
+  // retained proof. The journal and the independently retained started
+  // fence, not the dead adapter's boolean, must prevent repeat work.
+  const newPorts={...sAsset.fieldWork.ports,clock:Date.now,grantCurrent:async()=>live};
+  const freshlyPrepared=await prepareManagerSimulatedMeasureV1(prepareInput,newPorts);
+  assert.equal(freshlyPrepared.status,'PREPARED');assert.equal(freshlyPrepared.prepared.receipt_id,work.receipt_id);
+  assert.equal((await journal.claimWork(freshlyPrepared.prepared,()=>sAsset.fieldWork.assertModeledSowingProofCurrent(proof))).status,'UNKNOWN');
+  assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(work),null);assert.equal(await sAsset.fieldWork.emitModeledDeviceReceipt(freshlyPrepared.prepared),null);
+  assert.equal(await sAsset.fieldWork.ports.readCurrentModeledSowingRun(work),null);
+  assert.deepEqual(await readCounts(),startOnly);assert.deepEqual(await scopedState(),pending);assert.deepEqual(await readStock(),stockBefore);
+  console.log('JOINT_INTERRUPTED_DURABLE_START_NO_REPLAY',{independent_started:1,independent_completed:0,claims:1,receipts:0,pending:true,stock_before:stockBefore.map(({device,stock})=>({device,stock})),stock_unchanged:true,physical_execution:false,scope:'ADAPTER_RECREATION_NOT_PRODUCT_PROCESS_RESTART'});
+  live=false;return;
+ }
  exactEmitRawPairs=[];const emitBefore=Date.now();let emitFinished=false;
  const emitting=sAsset.fieldWork.emitModeledDeviceReceipt(work).then(v=>{emitFinished=true;return v;});
  // Same local asset and exact claimed work. A periodic resource read must
@@ -292,9 +318,24 @@ async function runJointNativeFixture(t,duplicateOnly){
  datePairReads=dateProofReads=dateReceiptReads=0;const newDateQ=nativeQueries;assert.equal(await readRegisteredAOriginalSowingDayV1({...dateArgs,readCurrentSowingSettlement:actualDatePair}),null);const newDateProfile={pair_reads:datePairReads,additional_proof_reads:dateProofReads,receipt_reads:dateReceiptReads,queries:nativeQueries-newDateQ};
  assert.equal(oldDateProfile.pair_reads,newDateProfile.pair_reads);assert.equal(newDateProfile.additional_proof_reads,0);assert.equal(newDateProfile.receipt_reads,0);assert(oldDateProfile.additional_proof_reads>0);assert(newDateProfile.queries<oldDateProfile.queries);
  console.log('TEST_ONLY_ORIGINAL_SOW_DATE_FRESH_PAIR_PROFILE',{legacy:oldDateProfile,paired:newDateProfile,missing_original_still_rejected:true});
+ assert.equal(newDateProfile.pair_reads,2,'one verified initial settlement and a fresh pre-date settlement, even when date original is missing');
  badDatePair=true;assert.equal(await readRegisteredAOriginalSowingDayV1({...dateArgs,readCurrentSowingSettlement:actualDatePair}),null);badDatePair=false;
+ // Do not reuse the initial pair across the independent identity read.
+ let dateFactReads=0;const dateReader={query:async(sql,args)=>{if(sql.includes('MB_COUPLED_CURRENT_SCIENCE_REFERENCE'))dateFactReads++;return pool.query(sql,args);}};
+ datePairReads=0;assert.equal(await readRegisteredAOriginalSowingDayV1({...dateArgs,infrastructure:{readerPool:dateReader},readCurrentSowingSettlement:actualDatePair,readCurrentThermalIdentity:()=>{badDatePair=true;return dateArgs.readCurrentThermalIdentity();}}),null);badDatePair=false;
+ assert.equal(datePairReads,2);assert.equal(dateFactReads,0,'changed pair must stop before reading regional date');
+ datePairReads=0;assert.equal(await readRegisteredAOriginalSowingDayV1({...dateArgs,infrastructure:{readerPool:dateReader},readCurrentSowingSettlement:actualDatePair,readCurrentThermalIdentity:()=>{live=false;return dateArgs.readCurrentThermalIdentity();}}),null);live=true;
+ assert.equal(datePairReads,1);assert.equal(dateFactReads,0,'revocation must stop before reading regional date');
 
  const rows=(await query("SELECT fact_id,record_json FROM facts WHERE source='test-only/independent-modeled-joint-side-band-p-effect/v1'")).rows;assert.equal(rows.length,1);
+ const pEffect=rows[0].record_json.payload,originalPMarker=(await db.query('SELECT * FROM facts WHERE fact_id=$1',[pEffect.placement_token_ref])).rows[0];assert(originalPMarker);
+ pEffectSingleReads=0;pEffectBatchReads=0;const pProfileStart=nativeQueries;
+ assert(await pAsset.confirmModeledReceiptEffect(r.receipt));assert.equal(pEffectSingleReads,0);assert.equal(pEffectBatchReads,1);
+ console.log('P_SETTLEMENT_EXACT_RAW_BATCH_PROFILE',{single_marker_reads:pEffectSingleReads,batch_reads:pEffectBatchReads,queries:nativeQueries-pProfileStart});
+ await db.query('INSERT INTO facts VALUES($1,$2,$3,$4::jsonb)',['TEST_ONLY-duplicate-p-placement',originalPMarker.occurred_at,originalPMarker.source,JSON.stringify(originalPMarker.record_json)]);
+ assert.equal(await pAsset.confirmModeledReceiptEffect(r.receipt),false,'duplicate original P placement marker must still refuse');
+ await db.query('DELETE FROM facts WHERE fact_id=$1',['TEST_ONLY-duplicate-p-placement']);
+ assert(await pAsset.confirmModeledReceiptEffect(r.receipt));
  await db.exec('BEGIN');await query('DELETE FROM facts WHERE fact_id=$1',[rows[0].fact_id]);assert.equal(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt),false);await db.exec('ROLLBACK');assert(await sAsset.fieldWork.confirmModeledReceiptEffect(r.receipt));
  // The journal opens its own transaction. Avoid nesting the PGlite
  // fixture's outer transaction with its native read transaction; remove

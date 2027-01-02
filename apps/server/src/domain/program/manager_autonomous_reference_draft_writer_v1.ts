@@ -13,7 +13,7 @@ import {captureManagerDecisionTimeBasisV1,assertManagerProductionReferenceCurren
 import type {ManagerSoilReportSelectionV1,ManagerSoilReportReaderV1} from '../field/manager_confirmed_soil_report_v1.js';
 import {readPreseasonSoilWorkV1,savePreseasonSoilWorkV1,type ManagerWorkPortsV1} from './preseason_soil_work_store_v1.js';
 import {listMeasureReviewsV1} from './manager_measure_review_v1.js';
-import {verifyManagerManualModeledEffectV1,type ManualModeledEffectPortsV1,type VerifiedManualModeledEffectV1} from './manager_manual_modeled_effect_v1.js';
+import {readBoundWorkerManualCompletionV1,verifyManagerManualModeledEffectV1,type ManualModeledEffectPortsV1,type VerifiedManualModeledEffectV1} from './manager_manual_modeled_effect_v1.js';
 import type {AutonomousWorkOriginV1} from './preseason_soil_work_draft_v1.js';
 import type {AutonomousSeasonPlanReviewV1} from './manager_autonomous_season_plan_v1.js';
 type Authority=ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
@@ -260,9 +260,16 @@ export async function readManagerManualOccurrenceReviewHoldV1(c:PoolClient,input
   if(prior.length!==1||prior[0].draft.autonomous_creation?.approval_ref!==lease.permit.approval_ref)reason='MANUAL_REQUEST_PRIOR_OCCURRENCE_RECONCILIATION_REQUIRED';
   else{
    const reviews=await listMeasureReviewsV1(c,workScope,scope.program_id),review=reviews.get(prior[0].fact_id),state=review?.state.status;
-   if(state==='COMPLETED_REPORTED'){
+   const worker=candidate_id==='SOWING_REFERENCE'?await readBoundWorkerManualCompletionV1(c,scope,lease.permit,prior[0]):{status:'ABSENT' as const};
+   // The original linked worker is the only reporter for that occurrence.
+   // No manager declaration is synthesized, and two reports never merge.
+   if(worker.status!=='ABSENT'&&review)reason='MANUAL_REQUEST_DECLARED_EFFECT_CONFLICT';
+   else if(worker.status==='CONFLICT')reason='MANUAL_REQUEST_DECLARED_EFFECT_CONFLICT';
+   else if(worker.status==='EXCEPTION'||state==='CANCELLED'||state==='REVIEW_REQUIRED')reason='MANUAL_REQUEST_EXCEPTION_RECHECK_REQUIRED';
+   else if(worker.status==='PENDING')reason='MANUAL_REQUEST_PRIOR_OCCURRENCE_RECONCILIATION_REQUIRED';
+   else if(worker.status==='COMPLETED'||state==='COMPLETED_REPORTED'){
     reason='MANUAL_REQUEST_COMPLETION_REPORTED_EFFECT_UNVERIFIED';
-    const completion=review?.events.at(-1);
+    const completion=worker.status==='COMPLETED'?worker.completion:review?.events.at(-1);
     if(input.effectPorts&&completion&&candidate_id==='SOWING_REFERENCE'){
      const retained=await ports.basis(prior[0].draft.basis_fact_id),evidence=(retained.basis.manager_production_evidence as {result?:{seed?:{lot_code?:string;original_sha256?:string}}}|undefined)?.result;
      if(evidence?.seed?.lot_code&&evidence.seed.original_sha256){
@@ -272,7 +279,6 @@ export async function readManagerManualOccurrenceReviewHoldV1(c:PoolClient,input
      }
     }
    }
-   else if(state==='CANCELLED'||state==='REVIEW_REQUIRED')reason='MANUAL_REQUEST_EXCEPTION_RECHECK_REQUIRED';
   }
  }
  check();await lease.assertLive();return reason;

@@ -42,16 +42,32 @@ export async function previewLocalSeedLabelImageV1(bytes:Buffer,mime:'image/png'
  if(!/^\/[A-Za-z0-9_./-]+\/tesseract$/.test(options.executable)||!['eng','eng+chi_sim'].includes(options.languages))throw Error('SEED_LABEL_OCR_NOT_CONFIGURED');
  if(inFlight)throw Error('SEED_LABEL_OCR_BUSY');inFlight=true;
  try{
-  const txt=await new Promise<string>((resolve,reject)=>{
+  const deadline=performance.now()+8000;
+  const recognize=(psm:'6'|'1')=>new Promise<string>((resolve,reject)=>{
    let result='',done=false;
-   const child=spawn(options.executable,['stdin','stdout','-l',options.languages,'--psm','6'],{shell:false,env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1'},stdio:['pipe','pipe','ignore']});
+   const remaining=deadline-performance.now();
+   if(remaining<=0){reject(Error('SEED_LABEL_OCR_TIMEOUT'));return;}
+   const child=spawn(options.executable,['stdin','stdout','-l',options.languages,'--psm',psm],{shell:false,env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1'},stdio:['pipe','pipe','ignore']});
    const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);if(error)reject(error);else resolve(result);};
-   const timer=setTimeout(()=>{child.kill('SIGKILL');finish(Error('SEED_LABEL_OCR_TIMEOUT'));},8000);
+   const timer=setTimeout(()=>{child.kill('SIGKILL');finish(Error('SEED_LABEL_OCR_TIMEOUT'));},remaining);
    child.on('error',()=>finish(Error('SEED_LABEL_OCR_UNAVAILABLE')));
    child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{result+=chunk;if(result.length>64000){child.kill('SIGKILL');finish(Error('SEED_LABEL_OCR_OUTPUT_LIMIT'));}});
    child.stdin.on('error',()=>{});child.on('close',code=>code===0?finish():finish(Error('SEED_LABEL_OCR_FAILED')));child.stdin.end(bytes);
   });
-  const {fields,crop_hint,crop_hints,ambiguous}=parseSeedLabelTextV1(txt);
-  return {status:fields.variety_name&&fields.supplier&&fields.lot_code&&fields.source_date&&!ambiguous.length?'REVIEW_REQUIRED':Object.values(fields).some(Boolean)?'PARTIAL':'UNREADABLE',original_sha256:createHash('sha256').update(bytes).digest('hex'),fields,crop_hint,crop_hints,ambiguous,test_only:true,action_authority:false};
+  let parsed=parseSeedLabelTextV1(await recognize('6'));
+  const complete=(v:typeof parsed)=>!!(v.fields.variety_name&&v.fields.supplier&&v.fields.lot_code&&v.fields.source_date&&!v.ambiguous.length);
+  // Phone photographs may be sideways. Reuse the same installed OCR's
+  // orientation-aware mode only if the regular read found no labelled
+  // information at all. Preserve its result if orientation is unavailable,
+  // incomplete or ambiguous. Never merge conflicting outputs or enlarge
+  // the original total OCR timeout, and never modify the supplied bytes.
+  if(!Object.values(parsed.fields).some(Boolean)&&!parsed.crop_hints.length&&!parsed.ambiguous.length&&performance.now()<deadline){
+   try{
+    const oriented=parseSeedLabelTextV1(await recognize('1'));
+    if(complete(oriented)&&oriented.crop_hints.length===1)parsed=oriented;
+   }catch{/* keep the original unreadable result and manual review path */}
+  }
+  const {fields,crop_hint,crop_hints,ambiguous}=parsed;
+  return {status:complete(parsed)?'REVIEW_REQUIRED':Object.values(fields).some(Boolean)?'PARTIAL':'UNREADABLE',original_sha256:createHash('sha256').update(bytes).digest('hex'),fields,crop_hint,crop_hints,ambiguous,test_only:true,action_authority:false};
  }finally{inFlight=false;}
 }

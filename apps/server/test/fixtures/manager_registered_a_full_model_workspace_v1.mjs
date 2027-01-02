@@ -27,10 +27,16 @@ export async function readRegisteredAOriginalSowingDayV1(ctx){try{
   }
   return eq(receipt,await readCurrentSowingReceipt())&&eq(proof,await readModeledSowingEffectProof(receipt))&&await readModeledJointPEffectCurrent(receipt)===true&&current();
  };
- if(!infrastructure?.readerPool||!current()||!await serviceCurrent()||!await matched())return null;
- const db=infrastructure.readerPool,identity=await readCurrentThermalIdentity(),native={receipt,sowing_effect_ref:proof.sowing_effect_ref,sowing_effect_sha256:proof.sowing_effect_sha256,sowing_effect_retained_at_ms:proof.sowing_effect_retained_at_ms,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:true,test_only:true,physical_execution:false};
+ if(!infrastructure?.readerPool||!current()||!await serviceCurrent()||!proof)return null;
+ const db=infrastructure.readerPool,native={receipt,sowing_effect_ref:proof.sowing_effect_ref,sowing_effect_sha256:proof.sowing_effect_sha256,sowing_effect_retained_at_ms:proof.sowing_effect_retained_at_ms,modeled_seed_placement_effect_verified:true,modeled_p_placement_effect_verified:true,test_only:true,physical_execution:false};
  const settle=async t=>await matched()?readRegisteredAOriginFromNativeV1(t,{native,consent,grantCurrent:current}):null;
- const settlement=await settle(db);if(!settlement||!identity)return null;const date=await readRegisteredASettledSowingDateV1(db,{settlement,consent,identity,grantCurrent:current,readCurrentSettlement:settle});return date?.modeled_sowing_day??null;
+ // The first settlement verification itself checks the original pair and
+ // independently re-reads native evidence. Read identity only after it
+ // succeeds. The date reader rechecks settlement before and after its
+ // original regional facts; a pair change during identity still fails.
+ const settlement=await settle(db);if(!settlement)return null;
+ const identity=await readCurrentThermalIdentity();if(!identity)return null;
+ const date=await readRegisteredASettledSowingDateV1(db,{settlement,consent,identity,grantCurrent:current,readCurrentSettlement:settle});return date?.modeled_sowing_day??null;
 }catch{return null;}}
 export async function prepareFullRegisteredAModelWorkspaceFixtureV1({path,originals,registeredSowingProvider,readPrivateJson,readPrivateBytes}){
  assert(process.env.NODE_ENV!=='production'&&process.env.MCFT_I1_TEST_ONLY==='1'&&id(readPrivateJson(join(path,'owner.json'))?.approval_ref));

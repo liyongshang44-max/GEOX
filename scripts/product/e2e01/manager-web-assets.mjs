@@ -56,7 +56,9 @@ export function managerWebSourceIdentity(root){
  const git=args=>execFileSync('git',['-C',root,...args],{maxBuffer:64*1024*1024});
  const head=git(['rev-parse','HEAD']).toString('utf8').trim();
  if(!/^[a-f0-9]{40}$/.test(head))throw Error('WEB_BUILD_SOURCE_HEAD_INVALID');
- const delta=git(['diff','--no-ext-diff','--no-textconv','--binary','HEAD','--']);
+ // Full blob IDs are stable when a read-only fetch changes Git's automatic
+ // abbreviation length; the exact dirty source and output checks remain.
+ const delta=git(['diff','--no-ext-diff','--no-textconv','--binary','--full-index','HEAD','--']);
  // Generated/ignored build output is excluded; new source files must be part of
  // the development snapshot too, even before the developer stages them.
  const paths=git(['ls-files','--others','--exclude-standard','-z','--','apps/web/src','packages','scripts/product/e2e01']).toString('utf8').split('\0').filter(Boolean).sort();

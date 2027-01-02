@@ -31,7 +31,7 @@ export function validateIsolatedManualSowingAdmissionV1(m,a,owner,now=Date.now()
   return true;
  }catch{return false;}
 }
-export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority,registeredManualEffectProvider}){
+export async function prepareManagerLocalManualSowingSourceV1({pool,sourcePool=pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority,registeredManualEffectProvider}){
  const m=structuredClone(a.manual_sowing),f=a.source.world.forecast,base=Object.fromEntries(keys.slice(0,4).map(k=>[k,scope[k]]));
  let effect=null,closed=false,busy=null,timer,material=null,human=null,previous=null,previousNormalized=null,observed=null,currentNormalized=null,seed=null,science=null,release=null;
  const live=()=>!closed&&current()&&sourceCurrent()&&!!readPermit()&&isDeepStrictEqual(readAdmission()?.observation_reference?.manual_sowing,m)&&Date.now()<consent.valid_until_ms;
@@ -59,7 +59,7 @@ export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,sc
   const now=Date.now(),needMaterial=m.material&&!material,needHuman=m.human&&!human,needPrevious=m.current_environment&&!previous&&now>=m.current_environment.previous_available_at_ms&&now<f.start_at_ms,
    needCurrent=m.current_environment&&previous&&!observed&&now>=m.current_environment.current_available_at_ms&&now<f.end_at_ms,needSeed=m.seed_quality&&!seed&&needCurrent;
   if(!needMaterial&&!needHuman&&!needPrevious&&!needCurrent)return;
-  const pg=await readGrant('READ_FIELD_PROGRAM'),sg=await readGrant('READ_PRODUCTION_INPUTS'),tx=await pool.connect();let next={material,human,previous,previousNormalized,observed,currentNormalized,seed};
+  const pg=await readGrant('READ_FIELD_PROGRAM'),sg=await readGrant('READ_PRODUCTION_INPUTS'),tx=await sourcePool.connect();let next={material,human,previous,previousNormalized,observed,currentNormalized,seed};
   try{
    await tx.query('BEGIN');const prog=await currentProgram(tx,pg),item=prog?await readManagerSeasonProductionInputsV1(tx,sg,scope.season_id):null;
    if(!prog||!item?.current?.intent?.seed||!live()){await tx.query('ROLLBACK');return;}
@@ -115,6 +115,6 @@ export async function prepareManagerLocalManualSowingSourceV1({pool,consent,a,sc
    release=candidate;science=proof;return candidate;
   }catch(e){console.log('D40_MANUAL_CURRENT_REFERENCE_HOLD','SOURCE_OR_RETAINED_ARRANGEMENT_UNESTABLISHED');return null;}
  }
- if(registeredManualEffectProvider?.mode==='TEST_ONLY'&&registeredManualEffectProvider.source_lane==='SIMULATED_DEV_ONLY'&&registeredManualEffectProvider.production_hold===true&&registeredManualEffectProvider.physical_execution===false&&registeredManualEffectProvider.action_authority===false&&typeof registeredManualEffectProvider.prepare==='function')effect=await registeredManualEffectProvider.prepare({pool,consent,scope,actor,m,live,readGrant,currentProgram,readCurrentPermit,readMaterial:tx=>readExact(tx,'MATERIAL',m.material,material),readHuman:tx=>readExact(tx,'HUMAN',m.human,human),readSeed:tx=>readExact(tx,'SEED_LOT',m.seed_quality,seed),assertRequestCurrent:adapter.manualWorkRequestCurrent});
+ if(registeredManualEffectProvider?.mode==='TEST_ONLY'&&registeredManualEffectProvider.source_lane==='SIMULATED_DEV_ONLY'&&registeredManualEffectProvider.production_hold===true&&registeredManualEffectProvider.physical_execution===false&&registeredManualEffectProvider.action_authority===false&&typeof registeredManualEffectProvider.prepare==='function')effect=await registeredManualEffectProvider.prepare({pool:sourcePool,consent,scope,actor,m,live,readGrant,currentProgram,readCurrentPermit,readMaterial:tx=>readExact(tx,'MATERIAL',m.material,material),readHuman:tx=>readExact(tx,'HUMAN',m.human,human),readSeed:tx=>readExact(tx,'SEED_LOT',m.seed_quality,seed),assertRequestCurrent:adapter.manualWorkRequestCurrent});
  return {planning:adapter.planning,...(effect?{effectVerification:effect.ports}:{}),readCurrentQualifications:adapter.readCurrentQualifications,readCurrentSowingRelease,manualWorkRequestCurrent:adapter.manualWorkRequestCurrent,async close(){closed=true;clearInterval(timer);await busy;effect?.close();adapter.close();}};
 }

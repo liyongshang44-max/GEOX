@@ -141,11 +141,11 @@ export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
  }
  return {a,sha256:sha(bytes)};
 }
-async function openPGlite(pglitePath){
+async function openPGlite(pglitePath,privateTestPath){
  const actual=realpathSync(pglitePath),pkg=JSON.parse(readFileSync(resolve(dirname(actual),'../package.json'),'utf8'));
  must(pkg.name==='@electric-sql/pglite'&&pkg.version==='0.3.15'&&actual.endsWith('/dist/index.js'),'ISOLATED_PGLITE_ADAPTER_VERSION');
  const {PGlite}=await import(pathToFileURL(actual).href);
- return new PGlite(); // no path = fresh disposable database; never connects to another database.
+ return new PGlite(privateTestPath); // default remains fresh and disposable.
 }
 async function initializeDatabase(db){
  // Empty native minimum tables used by the existing product domain. No business
@@ -165,21 +165,55 @@ async function initializeDatabase(db){
 }
 const typeOf=p=>p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':p.endsWith('.png')?'image/png':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.woff2')?'font/woff2':'application/octet-stream';
 const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export async function startIsolatedManagerInfrastructureV1({admissionPath,pglitePath,root,registeredHarvestProvider,registeredReferenceProvider,registeredSowingProvider,registeredManualEffectProvider,registeredCapabilityProviders,registeredCommonDeviceProvider,registeredWorkspaceSources}){
+export async function startIsolatedManagerInfrastructureV1({admissionPath,pglitePath,root,registeredHarvestProvider,registeredReferenceProvider,registeredSowingProvider,registeredManualEffectProvider,registeredCapabilityProviders,registeredCommonDeviceProvider,registeredWorkspaceSources,registeredManualEffectRestartFixture=false,registeredNativeManualReference=false}){
  must(process.env.NODE_ENV!=='production','ISOLATED_PRODUCTION_DENIED');
  const initial=readIsolatedManagerAdmissionV1(admissionPath),a=initial.a;
  const readAdmission=()=>{try{const current=readIsolatedManagerAdmissionV1(admissionPath);return current.sha256===initial.sha256?current.a:null;}catch{return null;}};
  const assets=verifyManagerWebBuild(root,resolve(root,'apps/web/.local-manager-r2-decide/dist'),'r2-decide',{allowDirty:true});
  const observation=!!a.observation_reference,work=a.reference_only===false,preseason=work&&a.modeled_work.purpose===preseasonPurpose,season=work&&a.modeled_work.purpose===seasonPurpose,generic=work&&!!a.modeled_work.generic_model_approval_ref,harvest=work&&hasGenericHarvestPolicy(a.modeled_work),sowing=work&&hasGenericSowingPolicy(a.modeled_work);
- const infrastructure=work?await (await import('./manager-local-isolated-i1-database.mjs')).openManagerLocalIsolatedI1DatabaseV1({connectionFile:pglitePath,root}):null;
- const db=work?null:await openPGlite(pglitePath);let app,autonomy,timer;try{
- if(db)await initializeDatabase(db);
+ const nativeReference=registeredNativeManualReference===true;
+ if(nativeReference)must(process.env.NODE_ENV==='test'&&process.env.GEOX_RUNTIME_ENV==='test'&&!work&&observation&&a.continuous_reference===true&&a.observation_reference.manual_sowing&&registeredManualEffectProvider&&!registeredManualEffectRestartFixture,'ISOLATED_NATIVE_MANUAL_REFERENCE_DENIED');
+ const infrastructure=work||nativeReference?await (await import('./manager-local-isolated-i1-database.mjs')).openManagerLocalIsolatedI1DatabaseV1({connectionFile:pglitePath,root,referenceManual:nativeReference}):null;
+ // Only the existing isolated test harness may request a persistent test
+ // directory. It is private, bound to the exact same admission, and never
+ // accepted from CLI JSON or a customer connection.
+ let referenceTestPath,referenceTestReopen=false;
+ if(registeredManualEffectRestartFixture){
+  const dir=dirname(admissionPath),st=lstatSync(dir);
+  must(process.env.NODE_ENV==='test'&&!work&&observation&&a.observation_reference.manual_sowing&&registeredManualEffectProvider&&st.isDirectory()&&!st.isSymbolicLink()&&(st.mode&0o077)===0&&realpathSync(dir)===dir,'ISOLATED_MANUAL_EFFECT_RESTART_FIXTURE_DENIED');
+  referenceTestPath=join(dir,'manual-effect-test-db');
+  try{const entry=lstatSync(referenceTestPath);must(entry.isDirectory()&&!entry.isSymbolicLink(),'ISOLATED_MANUAL_EFFECT_RESTART_FIXTURE_DENIED');referenceTestReopen=true;}catch(e){if(e.code!=='ENOENT')throw e;}
+ }
+ const db=infrastructure?null:await openPGlite(pglitePath,referenceTestPath);let app,autonomy,timer;try{
+ if(db&&!referenceTestReopen)await initializeDatabase(db);
  let queue=Promise.resolve();
  const query=async(sql,args)=>{const r=await (infrastructure?.pool??db).query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
  const pool=infrastructure?.pool??{query,connect:async()=>{const before=queue;let release;queue=new Promise(ok=>release=ok);await before;return {query,release};}};
  // One isolated database belongs to one admitted workspace. This pin never
  // substitutes for live admission, login, operating consent or device grants.
  let subject=randomUUID();
+ if(nativeReference){
+  const id='isolated-native-manual-reference-workspace-v1',type='isolated_native_manual_reference_workspace_v1';
+  const readPin=async()=> (await infrastructure.readerPool.query('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[id])).rows[0];
+  let pin=await readPin();
+  if(!pin){
+   const prior=await infrastructure.readerPool.query('SELECT 1 FROM public.field_index_v1 LIMIT 1');
+   must(!prior.rows.length&&readAdmission(),'ISOLATED_NATIVE_REFERENCE_REQUIRES_EMPTY_WORKSPACE');
+   await infrastructure.writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT DO NOTHING',[id,id,JSON.stringify({type,payload:{subject,admission:initial.sha256}})]);
+   pin=await readPin();
+  }
+  const saved=pin?.record_json?.payload;
+  must(readAdmission()&&pin?.source===id&&pin.record_json.type===type&&saved?.admission===initial.sha256&&
+   typeof saved.subject==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.subject),'ISOLATED_NATIVE_REFERENCE_WORKSPACE_MISMATCH');
+  subject=saved.subject;
+ }
+ if(referenceTestPath){
+  const id='isolated-reference-manual-restart-workspace-v1',type='isolated_reference_manual_restart_workspace_v1';
+  if(!referenceTestReopen)await query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb)',[id,id,JSON.stringify({type,payload:{subject,admission:initial.sha256}})]);
+  const rows=(await query('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[id])).rows,pin=rows[0],saved=pin?.record_json?.payload;
+  must(rows.length===1&&readAdmission()&&pin.source===id&&pin.record_json.type===type&&saved?.admission===initial.sha256&&typeof saved.subject==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.subject),'ISOLATED_REFERENCE_WORKSPACE_MISMATCH');
+  subject=saved.subject;
+ }
  if(sowing){
   const id='isolated-sowing-workspace-v1',type='isolated_sowing_workspace_v1';
   const readPin=async()=> (await infrastructure.readerPool.query('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[id])).rows[0];
@@ -216,9 +250,11 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  }
  autonomy=season?await (await import('./manager-local-isolated-season-work.mjs')).prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,profile,readPolicy,readAdmission}):preseason?await (await import('./manager-local-isolated-preseason-work.mjs')).prepareManagerLocalIsolatedPreseasonWorkV1({infrastructure,profile,readPolicy,readAdmission}):
   sowing?await (await import('./manager-local-isolated-sowing-work.mjs')).prepareManagerLocalIsolatedSowingWorkV1({infrastructure,profile,readPolicy,readAdmission,registeredSowingProvider,registeredCapabilityProviders,registeredCommonDeviceProvider}):
-  work?await (await import('./manager-local-isolated-modeled-work.mjs')).prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission,generic,harvest,registeredHarvestProvider}):prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:a.simulated_weather?source:undefined,registeredReferenceProvider,registeredManualEffectProvider});
+  work?await (await import('./manager-local-isolated-modeled-work.mjs')).prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission,generic,harvest,registeredHarvestProvider}):prepareManagerLocalIsolatedAutonomyV1({pool,...(nativeReference?{sourcePool:infrastructure.writerPool}:{}),profile,readPolicy,readAdmission,weatherSource:a.simulated_weather?source:undefined,registeredReferenceProvider,registeredManualEffectProvider});
  if(registeredWorkspaceSources)console.log('TEST_ONLY_COMMON_HOST_STARTUP_STAGE',JSON.stringify({stage:'NATIVE_INSTALLATION_AND_RUNTIME_PREPARED',at_ms:Date.now()}));
  const trial=composeLocalCustomerAutonomousTrialV1({customer:profile,pool,readPolicy,autonomousProductTrial:autonomy.composition,referenceRuntime:autonomy.referenceRuntime,genericModelRuntime:autonomy.genericModelRuntime});
+ let manualReader=null;
+ if(nativeReference)trial.bindIsolatedManualAssignmentReader=reader=>{must(!manualReader&&typeof reader==='function','ISOLATED_NATIVE_REFERENCE_READER_BINDING');manualReader=reader;};
  const grants=customerWorkspaceDirectory(readPolicy,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1);
  const sessions=new Map(),loginTicket=randomBytes(32).toString('hex');
  const session=req=>{const token=req.headers.cookie?.split('; ').find(x=>x.startsWith('geox_isolated_session='))?.slice('geox_isolated_session='.length);return token&&readAdmission()?sessions.get(token):null;};
@@ -263,6 +299,6 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,onSignal);
  console.log('PASS_ISOLATED_MANAGER_NORMAL_STARTUP / TEST_ONLY / PRODUCTION_HOLD / '+(season?'LIMITED_SEASON_MODELED_WORK':preseason?'LIMITED_PRESEASON_MODELED_WORK':work?'LIMITED_MODELED_WORK':'REFERENCE_ONLY')+' / NO_EXTERNAL_SOURCE');
  console.log('LOGIN_URL='+address+'/auth/login?ticket='+loginTicket);
- return Object.freeze({stop:shutdown});
+ return Object.freeze({stop:shutdown,...(nativeReference?{manualAssignmentPort:Object.freeze({mode:"TEST_ONLY",isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,isolated_action_principal:"geox_runtime_v1",readCurrent:workId=>manualReader?.(workId)??Promise.resolve(null)})}:{})});
  }catch(error){clearInterval(timer);await autonomy?.close();await app?.close().catch(()=>{});if(db)await db.close().catch(()=>{});else await infrastructure.close().catch(()=>{});throw error;}
 }

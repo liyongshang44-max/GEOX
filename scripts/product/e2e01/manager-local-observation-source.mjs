@@ -36,7 +36,7 @@ export function validateIsolatedObservationAdmissionV1(a,owner,now=Date.now()){
    Array.isArray(updates)&&updates.length>=1&&updates.length<=8&&updates.every((r,i)=>exact(r,['available_at_ms','seedbed_fine'])&&ms(r.available_at_ms)&&r.available_at_ms<f.start_at_ms&&(r.seedbed_fine===null||typeof r.seedbed_fine==='boolean')&&(!i||r.available_at_ms>updates[i-1].available_at_ms))&&(!Object.hasOwn(a,'manual_sowing')||validateIsolatedManualSowingAdmissionV1(a.manual_sowing,a,owner,now));
  }catch{return false;}
 }
-export async function prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader,registeredManualEffectProvider}){
+export async function prepareManagerLocalObservationSourceV1({pool,sourcePool=pool,profile,consent,current,readAdmission,signedReader,registeredManualEffectProvider}){
  const a=structuredClone(readAdmission()?.observation_reference),scope=structuredClone(consent.scope),actor='fdw_'+profile.subject;
  if(process.env.NODE_ENV==='production'||!validateIsolatedObservationAdmissionV1(a,consent.owner_ref)||a.approval_ref!==consent.manual_work_request_approval_ref||a.approval_ref===consent.approval_ref||a.source.approval_ref===consent.approval_ref||a.valid_until_ms<consent.valid_until_ms||
     consent.reference_only!==true||consent.continuous_reference!==true||consent.max_model_operations!==0||consent.max_model_water_m3!==0||consent.test_only!==true||consent.production_hold!==true||consent.physical_execution!==false||consent.actor_id!==actor||
@@ -53,8 +53,11 @@ export async function prepareManagerLocalObservationSourceV1({pool,profile,conse
   if(p.fact_id!==scope.program_fact_id||p.payload.season_id!==scope.season_id||p.payload.status!=='DRAFT'||p.payload.crop_code!==a.source.world.crop_code||season.length!==1||!['PLANNED','ACTIVE'].includes(season[0].status)||season[0].crop!==p.payload.crop_code||!season[0].start_date||!season[0].end_date)return null;
   return {p,season:season[0]};
  };
- const db=(await pool.query("SELECT current_database() AS db,current_user AS principal,version() AS engine")).rows[0];
- if(db?.db!=='template1'||db.principal!=='postgres'||!/Emscripten/.test(db.engine??''))hold();
+ const db=(await pool.query("SELECT current_database() AS db,current_user AS principal,version() AS engine,host(inet_server_addr()) AS addr,pg_catalog.has_schema_privilege(current_user,'public','CREATE') AS can_create")).rows[0];
+ const embedded=db?.db==='template1'&&db.principal==='postgres'&&/Emscripten/.test(db.engine??'')&&sourcePool===pool;
+ const native=db?.db==='geox_pv02_i1_test'&&db.principal==='geox_i1_isolated_manager_v1'&&db.addr==='127.0.0.1'&&db.can_create===false&&sourcePool!==pool&&process.env.NODE_ENV==='test'&&process.env.GEOX_RUNTIME_ENV==='test';
+ if(!embedded&&!native)hold();
+ if(native){const q=(await sourcePool.query("SELECT current_database() db,current_user principal,host(inet_server_addr()) addr,pg_catalog.has_schema_privilege(current_user,'public','CREATE') can_create")).rows[0];if(q?.db!==db.db||q.principal!=='geox_runtime_v1'||q.addr!==db.addr||q.can_create!==false)hold();}
  const manualAuthority=signedReader.createObservationRequestAuthority({permit:ptr,readCurrentPermit:readPermit,db});
  let entry=null,busy=null,timer=null,closed=false;const loggedScience=new Map();
  // Raw model environment changes are independently available by wall time;
@@ -64,7 +67,7 @@ export async function prepareManagerLocalObservationSourceV1({pool,profile,conse
  async function publish(){
   if(closed||!sourceCurrent()||Date.now()>=a.source.world.forecast.start_at_ms){entry=null;return false;}
   const i=index();if(i<0){entry=null;return false;}if(entry?.index===i)return true;
-  const g=await readGrant('READ_FIELD_PROGRAM'),tx=await pool.connect();try{
+  const g=await readGrant('READ_FIELD_PROGRAM'),tx=await sourcePool.connect();try{
    await tx.query('BEGIN');const prog=await currentProgram(tx,g);if(!prog||!sourceCurrent()||i!==index()||closed){await tx.query('ROLLBACK');return false;}
    const raw={scope,source_ref:a.source.source_ref,version:a.source.version,source_approval_ref:a.source.approval_ref,source_admission_sha256:digest(a.source),actual_retained_at:new Date((await tx.query('SELECT clock_timestamp() AS now')).rows[0].now).toISOString(),period:{start:prog.season.start_date,end:prog.season.end_date},world:{crop_code:a.source.world.crop_code,region:a.source.world.region,texture:a.source.world.texture,forecast:a.source.world.forecast,seedbed_observation:a.source.world.seedbed_observations[i]},semantics:'INDEPENDENT_TEST_ONLY_MODELED_OBSERVATION_REFERENCE_NOT_INSTRUMENT_DATA',...flags};
    const record=seal(raw),fact_id='observation_source_'+digest([scope,consent.approval_ref,a.source.approval_ref,i,digest(a.source)]);
@@ -159,7 +162,7 @@ export async function prepareManagerLocalObservationSourceV1({pool,profile,conse
    return validEntry()&&!!readPermit()&&checks?.length===1&&checks[0].reasons?.length===1&&checks[0].reasons[0]==='SEEDBED_UNKNOWN'&&currentSeedbedObservationDependencyV1(result.result,q,Date.now(),true);
   }catch{return false;}
  };
- let modeled=null;try{if(a.manual_sowing)modeled=await prepareManagerLocalManualSowingSourceV1({pool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority,registeredManualEffectProvider});}catch(error){closed=true;clearInterval(timer);entry=null;await busy;throw error;}
+ let modeled=null;try{if(a.manual_sowing)modeled=await prepareManagerLocalManualSowingSourceV1({pool,sourcePool,consent,a,scope,actor,readAdmission,current,sourceCurrent,readGrant,currentProgram,readInputs,readPermit,manualAuthority,registeredManualEffectProvider});}catch(error){closed=true;clearInterval(timer);entry=null;await busy;throw error;}
  // This port runs behind the original manager route's own auth/read checks;
  // the independent signed service still verifies each exact source. No
  // manager token is minted/reused as service authority and no CAPTURE access.
@@ -167,6 +170,6 @@ export async function prepareManagerLocalObservationSourceV1({pool,profile,conse
   if(!modeled||!same(g,scope,fieldKeys)||g.actor_id!==actor||g.action!=='READ_DECISION_BASIS'||!Number.isSafeInteger(g.valid_until_ms)||g.valid_until_ms<=Date.now()||!current())return null;
   const bg=await readGrant('READ_DECISION_BASIS');return readInputs(pool,bg,p,e,trace,mode,selection);
  }
- return {manualRequest:{authority:manualAuthority,readCurrentQualifications:modeled?modeled.readCurrentQualifications:async()=>[],...(modeled?{readCurrentSowingRelease:modeled.readCurrentSowingRelease,...(modeled.effectVerification?{effectVerification:modeled.effectVerification}:{})}:{readCurrentObservationQualifications:qualify})},...(modeled?{planning:modeled.planning,manualWorkRequestCurrent:modeled.manualWorkRequestCurrent,managerScienceRead}:{}),readProductionScienceInputsInTransaction:readInputs,readRetainedDecisionCutoff,observationCurrent,
+ return {manualRequest:{authority:manualAuthority,readCurrentQualifications:modeled?modeled.readCurrentQualifications:async()=>[],...(modeled?{readCurrentSowingRelease:modeled.readCurrentSowingRelease,manualWorkRequestCurrent:modeled.manualWorkRequestCurrent,...(modeled.effectVerification?{effectVerification:modeled.effectVerification}:{})}:{readCurrentObservationQualifications:qualify})},...(modeled?{planning:modeled.planning,manualWorkRequestCurrent:modeled.manualWorkRequestCurrent,managerScienceRead}:{}),readProductionScienceInputsInTransaction:readInputs,readRetainedDecisionCutoff,observationCurrent,
   async close(){closed=true;clearInterval(timer);entry=null;await busy;await modeled?.close();}};
 }

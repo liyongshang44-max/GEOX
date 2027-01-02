@@ -80,6 +80,18 @@ export function createManagerRegisteredDeviceDiscoveryV1({pool,sources,nowMs=Dat
    }catch{return null;}
   }));
  }
+ // A qualified source may retrieve identical content under its same exact
+ // source/mapping versions more than once. Retrieval custody time advances;
+ // it is not a device identity or permission revision. Each snapshot has
+ // already passed its own actual time/expiry checks. Reject clock rollback,
+ // lost sources, changed versions/content/mappings or any other changed field.
+ function sameSnapshots(before:Awaited<ReturnType<typeof snapshots>>,after:Awaited<ReturnType<typeof snapshots>>){
+  return before.length===after.length&&before.every((x,i)=>{
+   const y=after[i];if(!x||!y)return x===y;
+   const {retrieved_at_ms:oldTime,...oldDirectory}=x.d,{retrieved_at_ms:newTime,...newDirectory}=y.d;
+   return newTime>=oldTime&&digest(oldDirectory)===digest(newDirectory)&&digest(x.m)===digest(y.m);
+  });
+ }
  async function resolve(c:PoolClient,a:ManagerAuthorityV1,snap:Awaited<ReturnType<typeof snapshots>>){
   const available=snap.flatMap(x=>x?[x]:[]),entries=available.flatMap(({d,m})=>d.devices.map(r=>({d,r,m,alias:m?.mappings.filter(x=>x.provider_device_id===r.provider_device_id)??[]})));
   const issues:Issue[]=[],devices:Candidate[]=[];
@@ -109,9 +121,9 @@ export function createManagerRegisteredDeviceDiscoveryV1({pool,sources,nowMs=Dat
    const field=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[a.tenant_id,a.project_id,a.group_id,a.field_id]);
    if(field.rows.length!==1)return null;
    const before=await resolve(c,a,initial),fresh=await snapshots(a);
-   if(digest(initial)!==digest(fresh))return null;
+   if(!sameSnapshots(initial,fresh))return null;
    const final=await resolve(c,a,fresh);
-   if(digest(before)!==digest(final)||digest(await snapshots(a))!==digest(fresh))return null;
+   if(digest(before)!==digest(final)||!sameSnapshots(fresh,await snapshots(a)))return null;
    const valid_until_ms=Math.min(a.valid_until_ms,...good.flatMap(x=>[x.d.valid_until_ms,...(x.m?[x.m.valid_until_ms]:[])]));
    if(time>=valid_until_ms||nowMs()>=valid_until_ms)return null;
    const {issues,devices}=final;

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {buildApprovedAHarvestFixtureModelV1,sealApprovedAHarvestFixtureSourceV1,createManagerLocalApprovedAHarvestFixtureRegistryV1} from './fixtures/manager_registered_a_harvest_model_sources_v1.mjs';
-import {createRegisteredAHarvestImmutableSourceProofV1,readRegisteredAHarvestRawModelV1,readRegisteredAIndependentImmaturityV1} from '../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs';
+import {createRegisteredAHarvestImmutableSourceProofV1,readRegisteredAHarvestRawModelV1,readRegisteredAIndependentImmaturityV1,deferRegisteredAImmatureHarvestRefreshV1} from '../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs';
 import {MANITOBA_GRAIN_HARVEST_SOURCE_DIGEST_V1,MANITOBA_DIRECT_MATURITY_ORIGINAL_SHA256_V1} from '../src/services/manager_simulated_manitoba_harvest_window_v1.ts';
 
 test('identical independently approved A model original reuses only immutable content; every owner, consent and original byte read is current',async()=>{
@@ -95,6 +95,41 @@ test('identical independently approved A model original reuses only immutable co
   thermal={...sealThermal(thermalBody),logical_as_of:'2027-07-02T12:00:00.000Z'};assert.equal(await read(),false);
   thermal=sealThermal(thermalBody);owner.status='REVOKED';assert.equal(await read(),false);owner=structuredClone(ownerInitial);
   host=false;assert.equal(await read(),false);host=true;tamperBytes=true;assert.equal(await read(),false);tamperBytes=false;
+  if(process.env.GEOX_I1_REAL_CONNECTION_FILE){
+   const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+   const db=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});
+   try{
+    // Existing original immutable negative proof and actual native read-only
+    // database. The records below are intentionally isolated presence
+    // probes, not valid model claims/effects or simulated harvest outcomes.
+    host=true;thermal=sealThermal(thermalBody);thermalCurrent=true;tamperBytes=false;
+    let queried=0,negativeReads=0;
+    const reader={query:async(...a)=>{queried++;return db.readerPool.query(...a);}};
+    const request={db:reader,consent:{...consent,...flag},current:()=>host,readIndependentImmaturity:async()=>{negativeReads++;return read();}};
+    const probe=async(kind,sc,ref)=>db.pool.query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',[ref,'fop/autonomous/product-model/test-only/v1',JSON.stringify({type:'fop_autonomous_product_model_test_only_v1',payload:{...sc,approval_ref:'isolated-probe-original-consent',kind}})]);
+    const start=performance.now();
+    assert.equal(await deferRegisteredAImmatureHarvestRefreshV1(request),true);assert.equal(queried,2);assert.equal(negativeReads,1);
+    await probe('HARVEST_MODEL_CLAIM',{...consent.scope,field_id:'another-field'},'foreign-harvest-probe');
+    assert.equal(await deferRegisteredAImmatureHarvestRefreshV1(request),true);
+    // Preserve append-only roles. Distinct probe scopes are used for the
+    // retained marker cases; no test deletes or rewrites journal rows.
+    for(const kind of ['HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION']){
+     const sc={...consent.scope,program_fact_id:'scope-for-'+kind};
+     await probe(kind,sc,'prior-probe-'+kind);const n=negativeReads;
+     assert.equal(await deferRegisteredAImmatureHarvestRefreshV1({...request,consent:{...request.consent,scope:sc}}),false,kind);assert.equal(negativeReads,n);
+    }
+    for(const x of [sealThermal({...thermalBody,logical_as_of:'2027-09-26T12:00:00.000Z'}),sealThermal({...thermalBody,valid_until_ms:now}),sealThermal({...thermalBody,identity:{...identity,cultivar_id:'foreign'}})]){
+     thermal=x;assert.equal(await deferRegisteredAImmatureHarvestRefreshV1(request),false);
+    }
+    thermal=sealThermal(thermalBody);assert.equal(await deferRegisteredAImmatureHarvestRefreshV1({...request,readIndependentImmaturity:async()=>{host=false;return true;}}),false);host=true;
+    assert.equal(await deferRegisteredAImmatureHarvestRefreshV1({...request,db:{query:()=>{throw Error('unavailable');}}}),false);
+    assert.equal(await deferRegisteredAImmatureHarvestRefreshV1(request),true);
+    // Original scoped marker arrives while negative science is running.
+    assert.equal(await deferRegisteredAImmatureHarvestRefreshV1({...request,readIndependentImmaturity:async()=>{assert.equal(await read(),true);await probe('HARVEST_MODEL_CLAIM',consent.scope,'concurrent-harvest-probe');return true;}}),false);
+    assert.equal(await deferRegisteredAImmatureHarvestRefreshV1(request),false,'same-scope original unknown claim remains visible on another invocation');
+    console.log('A_IMMATURE_PRODUCER_DEFER_REAL_PG',JSON.stringify({guarded_negative_source:true,scoped_absence_reads:2,prior_claim_effect_observation_preserved:true,concurrent_claim_preserved:true,foreign_probe_ignored:true,mature_unknown_changed_revoked_not_deferred:true,actual_harvest:false,elapsed_ms:performance.now()-start}));
+   }finally{await db.close();}
+  }
   console.log('A_NEW_QUALIFICATION_IMMATURE_ONLY',{immature:true,mature_unknown_stale_wrong_scope_revoked_changed_bytes_fall_through:true,thermalReads,explicit_synthetic_thermal_test_seam:true});
   console.log('A_IMMUTABLE_CONTENT_CURRENT_RECHECK',{days:144,current_checks:5,owner_reads_each_invocation:true,original_bytes_each_invocation:true,wrong_scope_reseal_bytes_expiry_revocation:'DENIED',test_only:true});
  }finally{if(previous===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=previous;}

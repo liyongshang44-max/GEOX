@@ -12,11 +12,12 @@ export function validIndependentManualEffectAdmissionV1(a,consent,m,now=Date.now
  return exact(a,['schema','status','workspace_approval_ref','manual_request_approval_ref','effect_approval_ref','source_ref','source_version','operation_ref','material_approval_ref','human_approval_ref','seed_quality_approval_ref','approved_at_ms','valid_until_ms',...Object.keys(flags)])&&a.schema==='geox.local-owner-independent-manual-effect-model.v1'&&a.status==='ACTIVE'&&a.workspace_approval_ref===consent.owner_ref&&a.manual_request_approval_ref===consent.manual_work_request_approval_ref&&testId(a.effect_approval_ref)&&new Set(refs).size===refs.length&&testId(a.source_ref)&&id(a.source_version)&&testId(a.operation_ref)&&a.material_approval_ref===m.material.approval_ref&&a.human_approval_ref===m.human.approval_ref&&a.seed_quality_approval_ref===m.seed_quality.approval_ref&&ms(a.approved_at_ms)&&a.approved_at_ms<=now&&ms(a.valid_until_ms)&&a.valid_until_ms>now&&a.valid_until_ms<=consent.valid_until_ms&&Object.entries(flags).every(([k,v])=>a[k]===v);
  }catch{return false;}
 }
-export function createManagerLocalIndependentManualEffectProviderV1({readIndependentEffectAdmission,readIndependentAcceptance}){
- if(typeof readIndependentEffectAdmission!=='function'||typeof readIndependentAcceptance!=='function')throw Error('INDEPENDENT_MANUAL_EFFECT_SOURCE_REQUIRED');
+export function createManagerLocalIndependentManualEffectProviderV1({readIndependentEffectAdmission,readIndependentAcceptance,retainIndependentCompletion,readIndependentCompletion}){
+ if(typeof readIndependentEffectAdmission!=='function'||typeof readIndependentAcceptance!=='function'||(retainIndependentCompletion!==undefined||readIndependentCompletion!==undefined)&&(typeof retainIndependentCompletion!=='function'||typeof readIndependentCompletion!=='function'))throw Error('INDEPENDENT_MANUAL_EFFECT_SOURCE_REQUIRED');
  async function prepare({pool,consent,scope,actor,m,live,readGrant,currentProgram,readCurrentPermit,readMaterial,readHuman,readSeed,assertRequestCurrent}){
   if(process.env.NODE_ENV==='production'||consent.reference_only!==true||consent.continuous_reference!==true||consent.max_model_operations!==0||consent.max_model_water_m3!==0||consent.test_only!==true||consent.physical_execution!==false||!same(scope,consent.scope)||actor!==consent.actor_id)throw Error('MANUAL_MODEL_EFFECT_SCOPE_NOT_ADMITTED');
-  const db=(await pool.query('SELECT current_database() db,current_user principal,version() engine')).rows[0];if(db?.db!=='template1'||db.principal!=='postgres'||!/Emscripten/.test(db.engine??''))throw Error('MANUAL_MODEL_EFFECT_DATABASE_NOT_ISOLATED');
+  const db=(await pool.query("SELECT current_database() db,current_user principal,version() engine,host(inet_server_addr()) addr,pg_catalog.has_schema_privilege(current_user,'public','CREATE') can_create")).rows[0];
+  if(!(db?.db==='template1'&&db.principal==='postgres'&&/Emscripten/.test(db.engine??''))&&!(db?.db==='geox_pv02_i1_test'&&db.principal==='geox_runtime_v1'&&db.addr==='127.0.0.1'&&db.can_create===false&&process.env.NODE_ENV==='test'&&process.env.GEOX_RUNTIME_ENV==='test'))throw Error('MANUAL_MODEL_EFFECT_DATABASE_NOT_ISOLATED');
   let run=null,closed=false;
   const grant=()=>{try{const a=structuredClone(readIndependentEffectAdmission());return !closed&&live()&&validIndependentManualEffectAdmissionV1(a,consent,m)?a:null;}catch{return null;}};
   const acceptance=a=>{try{const x=structuredClone(readIndependentAcceptance());return exact(x,['schema','approval_ref','operation_ref','program_fact_id','work_id','request_qualification_sha256','accepted_at_ms',...Object.keys(flags)])&&x.schema==='geox.independent-modeled-human-acceptance.v1'&&x.approval_ref===a.effect_approval_ref&&x.operation_ref===a.operation_ref&&x.program_fact_id===scope.program_fact_id&&id(x.work_id)&&hash(x.request_qualification_sha256)&&ms(x.accepted_at_ms)&&x.accepted_at_ms>=a.approved_at_ms&&x.accepted_at_ms<=Date.now()&&Object.entries(flags).every(([k,v])=>x[k]===v)?x:null;}catch{return null;}};
@@ -60,14 +61,44 @@ export function createManagerLocalIndependentManualEffectProviderV1({readIndepen
     const observed=Date.now(),after=await retain(tx,identity,'STOCK_AFTER',stock.available_quantity-run.quantity,observed,completed),placed=await retain(tx,identity,'FIELD_SEED_PLACEMENT',run.quantity,Date.now(),completed);
     if(!current(a,x)||Date.now()>=run.end)throw Error('MANUAL_MODEL_EFFECT_REVOKED');await tx.query('COMMIT');
     run={...run,finished:true,completed,observations:[run.before,after,placed]};
+    // The independent source may retain its own completed observation outside
+    // the product process. Never reconstruct the source's custody from DB
+    // rows after interruption. A missing/partial receipt remains unknown.
+    if(retainIndependentCompletion)await retainIndependentCompletion(structuredClone(run));
     console.log('C_INDEPENDENT_MODELED_HUMAN_EFFECT_RETAINED',JSON.stringify({work_id:x.work_id,program_fact_id:scope.program_fact_id,operation_ref:a.operation_ref,completed_at:iso(completed),started_at_ms:run.started_at_ms,minimum_elapsed_ms:run.needed,stock_before:run.before.quantity,stock_after:after.quantity,placed_seeds:placed.quantity,source_facts:run.observations.map(z=>({kind:z.kind,fact_id:manualModeledEffectFactIdV1(z),sha256:z.content_sha256,retained_at_ms:z.retained_at_ms})),actual_quantity:null,test_only:true,physical_execution:false,action_authority:false}));
    }catch{await tx.query('ROLLBACK').catch(()=>{});}finally{tx.release();}
   }
-  const readCurrentPermitForEffect=async(_tx,s,work_id)=>{
-   if(!run?.finished||!current(run.a,run.x)||!same(s,scope)||work_id!==run.x.work_id)return null;
-   return {...run.identity,purpose:'READ_INDEPENDENT_MANUAL_MODELED_EFFECT_TEST_ONLY',status:'ACTIVE',valid_until_ms:Math.min(run.a.valid_until_ms,consent.valid_until_ms,readCurrentPermit().valid_until_ms),...flags};
+  // Custody is independently re-read, not restored from the product database.
+  // This only re-verifies a completed operation; tick's original durable
+  // STOCK_BEFORE fence still prohibits executing anything again.
+  const completedSource=()=>{
+   try{
+    const saved=readIndependentCompletion?structuredClone(readIndependentCompletion()):run;
+    if(!saved?.finished||!current(saved.a,saved.x)||!same(saved.identity?.scope,scope)||saved.identity.owner_actor_id!==actor||
+     saved.identity.work_id!==saved.x.work_id||saved.identity.request_qualification_sha256!==saved.x.request_qualification_sha256||
+     saved.identity.manual_request_approval_ref!==saved.a.manual_request_approval_ref||saved.identity.effect_approval_ref!==saved.a.effect_approval_ref||
+     saved.identity.source_ref!==saved.a.source_ref||saved.identity.source_version!==saved.a.source_version||saved.identity.operation_ref!==saved.a.operation_ref||
+     !Array.isArray(saved.observations)||saved.observations.length!==3||!ms(saved.completed)||!ms(saved.started_at_ms)||!ms(saved.end)||
+     !qty(saved.quantity)||saved.quantity===0||!ms(saved.needed)||saved.started_at_ms<saved.x.accepted_at_ms||saved.completed-saved.started_at_ms<saved.needed||saved.completed>=saved.end||
+     saved.end>saved.a.valid_until_ms||saved.completed>Date.now())return null;
+    const kinds=['STOCK_BEFORE','STOCK_AFTER','FIELD_SEED_PLACEMENT'];
+    for(const k of kinds){
+     const matches=saved.observations.filter(x=>x.kind===k),o=matches[0];if(matches.length!==1)return null;
+     const {content_sha256,...body}=o;
+     if(!hash(content_sha256)||digest(body)!==content_sha256||!isDeepStrictEqual(body,{...saved.identity,kind:k,unit:'SEEDS',quantity:o.quantity,observed_at_ms:o.observed_at_ms,retained_at_ms:o.retained_at_ms,operation_completed_at_ms:k==='STOCK_BEFORE'?null:saved.completed,semantics:'INDEPENDENT_MODEL_ONLY_EXACT_WORK_TRANSFER_NO_OTHER_MOVEMENTS',actual_quantity:null,...flags})||
+       !qty(o.quantity)||!ms(o.observed_at_ms)||!ms(o.retained_at_ms)||o.observed_at_ms>o.retained_at_ms||o.retained_at_ms>Date.now())return null;
+    }
+    const [before,after,placed]=kinds.map(k=>saved.observations.find(o=>o.kind===k));
+    if(!isDeepStrictEqual(saved.before,before)||before.quantity-after.quantity!==saved.quantity||placed.quantity!==saved.quantity||
+       before.observed_at_ms<saved.x.accepted_at_ms||before.retained_at_ms>saved.completed||after.observed_at_ms<saved.completed||placed.observed_at_ms<saved.completed)return null;
+    return saved;
+   }catch{return null;}
   };
-  return {tick,ports:{readCurrentPermit:readCurrentPermitForEffect,async assertCurrent(tx,permit,rows){if(!run?.finished||!isDeepStrictEqual(await readCurrentPermitForEffect(tx,scope,permit.work_id),permit)||rows.length!==3||!run.observations.every(x=>rows.some(y=>isDeepStrictEqual(x,y))))return false;for(const x of run.observations){const row=(await tx.query('SELECT source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[manualModeledEffectFactIdV1(x)])).rows[0];if(row?.source!==source||row.record_json?.type!==type||!isDeepStrictEqual(row.record_json.payload,x)||new Date(row.occurred_at).getTime()!==x.retained_at_ms)return false;}return current(run.a,run.x);}},close(){closed=true;}};
+  const readCurrentPermitForEffect=async(_tx,s,work_id)=>{
+   const saved=completedSource();if(!saved||!same(s,scope)||work_id!==saved.x.work_id)return null;
+   return {...saved.identity,purpose:'READ_INDEPENDENT_MANUAL_MODELED_EFFECT_TEST_ONLY',status:'ACTIVE',valid_until_ms:Math.min(saved.a.valid_until_ms,consent.valid_until_ms,readCurrentPermit().valid_until_ms),...flags};
+  };
+  return {tick,ports:{readCurrentPermit:readCurrentPermitForEffect,async assertCurrent(tx,permit,rows){const saved=completedSource();if(!saved||!isDeepStrictEqual(await readCurrentPermitForEffect(tx,scope,permit.work_id),permit)||rows.length!==3||!saved.observations.every(x=>rows.some(y=>isDeepStrictEqual(x,y))))return false;for(const x of saved.observations){const row=(await tx.query('SELECT source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[manualModeledEffectFactIdV1(x)])).rows[0];if(row?.source!==source||row.record_json?.type!==type||!isDeepStrictEqual(row.record_json.payload,x)||new Date(row.occurred_at).getTime()!==x.retained_at_ms)return false;}return isDeepStrictEqual(completedSource(),saved);}},close(){closed=true;}};
  }
  return Object.freeze({mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,action_authority:false,prepare});
 }

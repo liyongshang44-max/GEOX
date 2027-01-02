@@ -173,6 +173,8 @@ test('qualification timings preserve typed bounded gates only, separate from cur
  const r=sanitized([line({...v,identity:'PRIVATE_ID',reason:'PRIVATE_UPPERCASE',candidates:[{candidate_id:'PRIVATE_CANDIDATE'}]}),line(early),...invalid.map(line),'LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING '+JSON.stringify({engineering_ms:110332,candidate_count:0,test_only:true})].join('\n'));
  assert.equal(r.observed_entries,1);assert.equal(r.engineering_qualification_timing.observed_entries,2);
  assert.deepEqual(r.engineering_qualification_timing.entries,[{marker,...v},{marker,...early}]);assert(!JSON.stringify(r).includes('PRIVATE'));
+ const extra=sanitized([line({...v,immaturity_ms:123,scope:'PRIVATE'}),line({...v,immaturity_ms:'PRIVATE'}),line({...v,immaturity_ms:-1})].join('\n'));
+ assert.deepEqual(extra.engineering_qualification_timing.entries,[{marker,...v,immaturity_ms:123}]);
  const bound=sanitized([...Array(700).fill(line(v)), 'LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING '+JSON.stringify({engineering_ms:110332,candidate_count:0,test_only:true})].join('\n'));
  assert.equal(bound.observed_entries,1);assert.equal(bound.engineering_qualification_timing.observed_entries,700);assert.equal(bound.engineering_qualification_timing.entries.length,300);
 });

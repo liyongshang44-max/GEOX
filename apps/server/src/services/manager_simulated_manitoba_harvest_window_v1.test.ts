@@ -117,12 +117,16 @@ test('A settled original chronology requires independently admitted direct matur
 // ports. Prior planting proof here is the trusted unit seam; D70 actual
 // original joint placement PGlite test independently checks real receipt
 // and seed/P effects, and A source cannot issue a work claim itself.
-test('A independent native raw publisher and world source retain exact current initial stock, reject unknown original claim and changed admission',{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE||!process.env.GEOX_MANITOBA_RESEARCH_ORIGINALS||!process.env.GEOX_MANITOBA_GROWTH_ORIGINAL,timeout:60000},async()=>{
+const aWorldTestOptions={skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE||!process.env.GEOX_MANITOBA_RESEARCH_ORIGINALS||!process.env.GEOX_MANITOBA_GROWTH_ORIGINAL,timeout:60000};
+test('A independent native raw publisher and world source retain exact current initial stock, reject unknown original claim and changed admission',aWorldTestOptions,()=>runAWorldNative());
+test('A route attempt persisted but result unknown: recreated provider cannot replay route or change stock',aWorldTestOptions,()=>runAWorldNative(true));
+async function runAWorldNative(interruptRoute=false){
  const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE!),db=new PGlite(),path=process.env.GEOX_MANITOBA_RESEARCH_ORIGINALS!,growth=process.env.GEOX_MANITOBA_GROWTH_ORIGINAL!;
  try{
   const mod=await import('../../../../scripts/product/e2e01/manager-local-modeled-harvest-reference.mjs'),now=Date.now(),until=now+120000,scope7={...scope,program_fact_id},flags7={test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false};
   await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);CREATE TABLE public.device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint);");
-  const query=async(sql:string,args:any[]=[])=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+  let interruptAtRouteStart=false,routeServiceConnected=true;
+  const query=async(sql:string,args:any[]=[])=>{const r=await db.query(sql,args);if(interruptAtRouteStart&&args[2]==='test-only/independent-A-harvest-route-start/v1'&&sql.startsWith('INSERT INTO public.facts')&&r.rows.length===1){interruptAtRouteStart=false;routeServiceConnected=false;}return {...r,rowCount:r.rows.length||r.affectedRows||0};};
   const rolePool=writer=>({connect:async()=>({query,release(){}}),query:async(sql:string,args:any[]=[])=>{if(sql.startsWith('SELECT current_database() db')){const principal=writer?'geox_runtime_v1':'geox_i1_isolated_reader_v1';return {rows:[{db:'geox_pv02_i1_test',sr:principal,cr:principal,rolsuper:false,ddl:false,writing:writer}]};}return query(sql,args);}}),pool=rolePool(false),writerPool=rolePool(true);
   await db.exec(readFileSync(new URL('../../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
   await db.exec('CREATE TABLE IF NOT EXISTS device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id))');
@@ -191,7 +195,7 @@ test('A independent native raw publisher and world source retain exact current i
   console.log('A_HARVEST_BATCH_RAW_NEGATIVES',{duplicate_ref:true,wrong_role:true,stale:true,foreign_device:true,missing_raw:true,duplicate_raw:true,calendar_hash_changed:true,cross_tenant_raw:true,binding_revoked:true,source_revoked:true,expired:true});
   const readRetainedOriginals=async()=>({source:readFileSync(path+'/manitoba-harvest.html'),copyright:readFileSync(path+'/manitoba-copyright.html'),rights:readFileSync(path+'/OpenMB-Information-Data-Use-Licence.pdf'),growth:readFileSync(growth)});
   let nativeZero:any=null;
-  const openWorld=()=>mod.prepareManagerLocalSettledAHarvestWorldPortsV1({readerPool:pool,writerPool,consent,current:()=>live,readWorldAdmission:()=>worldAdmission,readSourceOriginal,readCurrentEvidence:readEvidence,assertSourceCurrent:async(db,e)=>digest(await readEvidence(db))===digest(e),readDeviceBindings,readCurrentPriorOperations:async()=>nativePrior(),readCurrentCompositeResourceSnapshot:async()=>nativeZero,assertCompleteCurrentScope:async()=>live&&prior,emitStorageObservation:raw.emitStorageObservation,retainStorageObservation:raw.retainStorageObservation,readRetainedOriginals});
+  const openWorld=()=>mod.prepareManagerLocalSettledAHarvestWorldPortsV1({readerPool:pool,writerPool,consent,current:()=>live&&routeServiceConnected,readWorldAdmission:()=>worldAdmission,readSourceOriginal,readCurrentEvidence:readEvidence,assertSourceCurrent:async(db,e)=>digest(await readEvidence(db))===digest(e),readDeviceBindings,readCurrentPriorOperations:async()=>nativePrior(),readCurrentCompositeResourceSnapshot:async()=>nativeZero,assertCompleteCurrentScope:async()=>live&&prior,emitStorageObservation:raw.emitStorageObservation,retainStorageObservation:raw.retainStorageObservation,readRetainedOriginals});
    let w=await openWorld();
   try{const state=await w.refresh();assert(state,'independent initial state missing');assert.equal(state.recoverable_standing_wet_kg,53);assert.equal(state.simulated_grain_moisture_pct,24.8);assert.equal(digest(await w.refresh()),digest(state));assert.equal(digest(await w.readWorldState(pool)),digest(state));
    assert.equal(await w.runDevice(signed({...flags7,scope,program_fact_id,approval_ref:consent.approval_ref,world_ref:consent.generic_harvest_world_ref,device_id:devices.equipment,claim_ref:'no-original-claim',window_sha256:'a'.repeat(64),before_state_sha256:state.content_sha256,max_transfer_kg:50,started_at_ms:Date.now(),latest_finish_ms:Date.now()+10000})),null);
@@ -239,7 +243,32 @@ test('A independent native raw publisher and world source retain exact current i
     const durable=await j.readHarvestModelState({scope:scope7,actor_id:consent.actor_id}),rp={grantCurrent:()=>live,readCommittedEffect:()=>durable?.effect??null,assertAfterStateCurrent:(s:SimulatedHarvestDeviceStateV1)=>digest(s)===digest(durable?.after_state)};
     const rawPlan=(await import('./manager_simulated_harvest_device_effect_v1.js')).projectCommittedHarvestDeviceRawV1(effect.effect,rp);assert.equal(rawPlan.status,'SIMULATED_HARVEST_RAW_READY');assert(await adapter.harvestModel.emitCommittedRaw(rawPlan));
     const observed=await consume({scope,program_fact_id,crop_code:'CORN',approval_ref:consent.approval_ref,claim:claimed.claim,effect:effect.effect},{...rp,observationGrantCurrent:adapter.harvestModel.observationCurrent,claimCurrent:c=>digest(c)===digest(claimed.claim),observation:{...adapter.harvestModel.observation,clock:Date.now},recordHarvest:(receipt,current)=>j.recordHarvest(receipt,{claim_ref:claimed.claim.claim_ref,binding:adapter.harvestModel.observation.bindings[0],current,observationCurrent:adapter.harvestModel.observationCurrent})});assert.equal(observed.status,'SIMULATED_HARVEST_OBSERVATION_RECORDED');
-    if(!amounts.length)await checkHeldRestart();
+    if(!amounts.length){
+     const routeCounts=async()=>(await query("SELECT source,count(*)::int n FROM facts WHERE source IN ('test-only/independent-A-harvest-route-start/v1','test-only/independent-harvest-route-observation/v1','test-only/independent-harvest-run/v1') GROUP BY source ORDER BY source")).rows;
+     const runsBefore=await routeCounts();assert.deepEqual(runsBefore,[{source:'test-only/independent-harvest-run/v1',n:1}]);
+     if(interruptRoute){
+      interruptAtRouteStart=true;assert.equal(await w.refresh(),null);assert.equal(interruptAtRouteStart,false);assert.equal(routeServiceConnected,false);
+      const startOnly=await routeCounts();assert.deepEqual(startOnly,[{source:'test-only/independent-A-harvest-route-start/v1',n:1},{source:'test-only/independent-harvest-run/v1',n:1}]);
+      const nBefore=(await query('SELECT count(*)::int n FROM facts')).rows[0].n;
+      adapter.close();await w.close();routeServiceConnected=true;w=await openWorld();
+      assert.equal(await w.refresh(),null);assert.equal(await w.readWorldState(pool),null);assert.deepEqual(await routeCounts(),startOnly);assert.equal((await query('SELECT count(*)::int n FROM facts')).rows[0].n,nBefore);
+      console.log('A_ROUTE_UNKNOWN_NO_REPLAY',{harvest_runs:1,route_start:1,route_completions:0,new_facts_after_reconnect:0,test_only:true});return;
+     }
+     adapter.close();await w.close();
+     // Legacy state predates durable route fencing; absence of a marker
+     // must never be reinterpreted as a previously unstarted route.
+     const initial=(await query("SELECT fact_id,record_json FROM facts WHERE source='test-only/independent-A-harvest-world-initial/v1'")).rows[0];assert(initial);
+     const originalInitial=initial.record_json;
+     await query('UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1',[initial.fact_id,JSON.stringify({type:'modeled_A_harvest_initial_state_v1',payload:originalInitial.payload})]);
+     try{await checkHeldRestart();}finally{await query('UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1',[initial.fact_id,JSON.stringify(originalInitial)]);}
+     assert.deepEqual(await routeCounts(),runsBefore);
+     w=await openWorld();
+     const resumed=await w.refresh();assert(resumed,'known committed harvest before unstarted route must resume without a second harvest');
+     assert.deepEqual(resumed,effect.effect.after_state);
+     assert.deepEqual(await routeCounts(),[{source:'test-only/independent-A-harvest-route-start/v1',n:1},{source:'test-only/independent-harvest-route-observation/v1',n:3},{source:'test-only/independent-harvest-run/v1',n:1}]);
+     console.log('A_KNOWN_HARVEST_RESUME_ROUTE',{wet_kg:effect.effect.simulated_grain_mass_kg,harvest_runs:1,route_start:1,route_completions:3,test_only:true});
+     adapter=await openAdapter();adapter.harvestModel.bindCurrentSettledSowingOriginReader(async()=>nativePrior());
+    }
     effects.push(effect.effect);amounts.push(effect.effect.simulated_grain_mass_kg);retained=await w.refresh();assert(retained);
     if(amounts.length===1){
      assert(retained.recoverable_standing_wet_kg>0);
@@ -318,7 +347,7 @@ test('A independent native raw publisher and world source retain exact current i
    adapter.close();console.log('A_ACTUAL_MODELED_GRAIN_ENDPOINT_READBACK',{amounts,standing:0,routes:endpoint.evidence.route_source_refs.length,water_no_work_established:false,actual_crop_termination_established:false,test_only:true});
   }finally{await w.close();raw.close();}
  }finally{await db.close();}
-});
+}
 test('same-region window uses existing admitted raw roles, legal source trust seam, explicit risk and wet grain route; no mass or production schedule',async()=>{
  const f=await fixture(),r=project(f.input,f.ports);if(r.status!=='TEST_ONLY_CONDITIONAL_HARVEST_WINDOW')throw Error(r.reason);
  assert.equal(r.moisture_upper_bound_pct,25);assert.equal(r.wet_route_capacity_kg,500);assert.equal(r.modeled_harvest_mass_kg,null);assert.equal(r.harvest_schedule_established,false);assert.equal(r.action_authority,false);

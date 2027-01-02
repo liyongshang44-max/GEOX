@@ -40,7 +40,7 @@ type RuntimePorts={
  // returns the subsequent normalized simulated observation reference.
  applyModeledReceipt:(receipt:AutonomousVirtualIrrigationReceiptV1)=>Promise<string|null>;
  // Isolation-only event subscription; no browser activation or control port.
- subscribe:(notify:(observationRef:string)=>void)=>()=>void;
+ subscribe:(notify:(observationRef:string,scienceReadyVersion?:string)=>void)=>()=>void;
  onOutcome:(outcome:Outcome)=>void;
  onError:(error:unknown)=>void;
  // Explicit product TEST_ONLY callback consumes the same persisted plan
@@ -56,25 +56,28 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
  const w=structuredClone(window),loop=createManagerAutonomousReferenceLoopV1(w,ports.reference);
  let started=false,closed=false,recoverPending=true,timer:ReturnType<typeof setInterval>|undefined,unsubscribe:(()=>void)|undefined;
  let queue=Promise.resolve(),pending=new Set<string>();
+ // A ready scientific version is a wake, not a new sensor fact or an action grant.
+ // Keep only the latest queued science notification while the serial driver is busy.
+ let scienceNext:{ref:string;version:string}|null=null,scienceActive:{ref:string;version:string}|null=null,scienceQueued=false;
  const halt=(reason="USER_STOP")=>{if(closed)return;closed=true;loop.stop();if(timer)clearInterval(timer);try{unsubscribe?.();}finally{ports.onStopped?.(reason);}};
- const handle=async(ref?:string)=>{
+ const handle=async(ref?:string,scienceReadyWake=false)=>{
   if(closed)return;
   // Independent completion evidence is retained AFTER a checkpoint. A timer
   // that first advances its revision would continuously miss that exact proof.
   // Reconcile only the current exhausted harvest-only checkpoint and never
   // run work or suppress a new observation. The original transactional
   // finalizer rechecks the live source, exact revision, consent and epoch.
-  if(w.generic_harvest_reference&&(!w.generic_harvest_reference.irrigation_also_admitted||w.generic_harvest_reference.other_work_also_admitted===true)&&ports.processScheduledWork&&ports.reference.clock()<w.valid_until_ms){
+  if(!scienceReadyWake&&w.generic_harvest_reference&&(!w.generic_harvest_reference.irrigation_also_admitted||w.generic_harvest_reference.other_work_also_admitted===true)&&ports.processScheduledWork&&ports.reference.clock()<w.valid_until_ms){
    const saved=await ports.reference.readCheckpoint();
    if(saved?.state==='WAIT'&&saved.reason==='HARVEST_MODEL_STOCK_EXHAUSTED_RECHECK_ROUTE'&&saved.candidate_ids.length===0&&saved.plan_review?.harvest_exhaustion&&saved.plan_review.lines.length>0&&saved.plan_review.lines.every(l=>l.status==='NO_WORK_NEEDED')&&
-    saved.source_event_ref===saved.plan_review.harvest_exhaustion.source_event_ref&&(ref===undefined||ref===saved.source_event_ref)&&![...pending].some(k=>k!=='__timer__'&&k!==saved.source_event_ref)&&saved.test_only===true&&saved.production_hold===true&&saved.physical_execution===false&&saved.action_authority===false&&saved.approval_ref===w.approval_ref&&Object.keys(w.scope).every(k=>saved.scope[k as keyof typeof w.scope]===w.scope[k as keyof typeof w.scope])&&await ports.reference.grantCurrent()&&!closed){
+    saved.source_event_ref===saved.plan_review.harvest_exhaustion.source_event_ref&&(ref===undefined||ref===saved.source_event_ref)&&!scienceNext&&![...pending].some(k=>k!=='__timer__'&&k!==saved.source_event_ref)&&saved.test_only===true&&saved.production_hold===true&&saved.physical_execution===false&&saved.action_authority===false&&saved.approval_ref===w.approval_ref&&Object.keys(w.scope).every(k=>saved.scope[k as keyof typeof w.scope]===w.scope[k as keyof typeof w.scope])&&await ports.reference.grantCurrent()&&!closed){
     const result=await ports.processScheduledWork(saved,()=>!closed,'FINALIZATION_ONLY');
     if(result.handled!==true||result.followup!==null||result.local_hold||result.terminal_reason!==undefined&&result.terminal_reason!=='MODEL_SEASON_COMPLETION_REFERENCE')throw Error('AUTONOMOUS_MODEL_COMPLETION_SIGNAL_INVALID');
     if(result.terminal_reason==='MODEL_SEASON_COMPLETION_REFERENCE'){halt(result.terminal_reason);return;}
    }
   }
   if(closed)return;
-  let decision=await loop.tick(ref);
+  let decision=await loop.tick(ref,scienceReadyWake);
   // A service restart after persistence but before virtual application can
   // revisit the same checkpoint. The model port claim returns the exact
   // existing record or holds unknown outcomes; no second virtual consumption.
@@ -144,10 +147,21 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   const at=Math.min(now+w.interval_ms,w.valid_until_ms,checkpoint?.next_check_at_ms??Infinity);
   timer=setTimeout(()=>enqueue(),Math.max(25,at-now));
  };
- const enqueue=(ref?:string)=>{
+ const enqueue=(ref?:string,scienceReadyVersion?:string)=>{
   if(closed)return;
   const key=ref??'__timer__';
-  if(ref!==undefined&&!validRef(ref)){halt('VIRTUAL_SOURCE_EVENT_INVALID');ports.onError(Error('VIRTUAL_SOURCE_EVENT_INVALID'));return;}
+  if(ref!==undefined&&!validRef(ref)||scienceReadyVersion!==undefined&&(!ref||typeof scienceReadyVersion!=='string'||!/^[a-f0-9]{64}$/.test(scienceReadyVersion))){halt('VIRTUAL_SOURCE_EVENT_INVALID');ports.onError(Error('VIRTUAL_SOURCE_EVENT_INVALID'));return;}
+  if(scienceReadyVersion!==undefined&&ref){
+   if(scienceNext?.ref===ref&&scienceNext.version===scienceReadyVersion||!scienceNext&&scienceActive?.ref===ref&&scienceActive.version===scienceReadyVersion)return;
+   scienceNext={ref,version:scienceReadyVersion};
+   if(scienceQueued)return;scienceQueued=true;
+   queue=queue.then(async()=>{
+    scienceQueued=false;const wake=scienceNext;scienceNext=null;
+    if(!wake||closed)return;scienceActive=wake;
+    try{await handle(wake.ref,true);await scheduleContinuous();}finally{scienceActive=null;}
+   }).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);});
+   return;
+  }
   if(pending.has(key))return;
   if(pending.size>=128){halt('VIRTUAL_EVENT_BACKLOG_LIMIT');ports.onError(Error('VIRTUAL_EVENT_BACKLOG_LIMIT'));return;}
   pending.add(key);
@@ -156,7 +170,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
  return {
   start(){
    if(started||closed)throw Error('VIRTUAL_RUNTIME_ALREADY_STARTED_OR_STOPPED');
-   started=true;unsubscribe=ports.subscribe(ref=>enqueue(ref));
+   started=true;unsubscribe=ports.subscribe((ref,scienceReadyVersion)=>enqueue(ref,scienceReadyVersion));
    if(!w.continuous_reference)timer=setInterval(()=>enqueue(),w.interval_ms);enqueue();
   },
   stop:()=>halt(),
@@ -186,7 +200,7 @@ type NativeRuntimePorts=Pick<RuntimePorts,'reference'|'subscribe'|'onError'|'onS
  onOutcome:(outcome:NativeDispatchOutcomeV1)=>void;
 };
 export function createManagerAutonomousNativeRuntimeV1(window:Window,ports:NativeRuntimePorts){
- return createReferenceDriver(window,{reference:ports.reference,subscribe:ports.subscribe,onError:ports.onError,onStopped:ports.onStopped,
+ return createReferenceDriver(window,{reference:ports.reference,subscribe:notify=>ports.subscribe(ref=>notify(ref)),onError:ports.onError,onStopped:ports.onStopped,
   async handleReview(decision,isOpen){
    const result=await runAutonomousNativeDispatchV1(decision,{...ports.native,grantCurrent:async grant=>isOpen()&&await ports.reference.grantCurrent()&&await ports.native.grantCurrent(grant)});
    ports.onOutcome(result);

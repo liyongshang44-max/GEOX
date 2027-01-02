@@ -1,5 +1,6 @@
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { useSession } from "../../../auth/useSession";
 import EmptyState from "../../../components/common/EmptyState";
 import {
   batchCancelWorkAssignments,
@@ -50,6 +51,8 @@ function toSlaLabel(item: WorkAssignmentItem): string {
 }
 
 export default function HumanAssignmentsPage(): React.ReactElement {
+  const {role} = useSession();
+  const ownWork = role === "operator" || role === "executor";
   const [searchParams, setSearchParams] = useSearchParams();
   const [loading, setLoading] = React.useState<boolean>(true);
   const [error, setError] = React.useState<string>("");
@@ -62,8 +65,15 @@ export default function HumanAssignmentsPage(): React.ReactElement {
   const [slaSummary, setSlaSummary] = React.useState<WorkAssignmentSlaSummary | null>(null);
   const [nowMs, setNowMs] = React.useState<number>(Date.now());
 
-  const reload = React.useCallback(async () => {
-    setLoading(true);
+  const readVersion = React.useRef(0);
+  const activeRead = React.useRef(0);
+  const reload = React.useCallback(async (background = false) => {
+    // The worker inbox is a read-only view of already assigned work. Avoid
+    // overlapping polls and ignore a stale result after switching filters.
+    if (background && activeRead.current) return;
+    const version = ++readVersion.current;
+    activeRead.current = version;
+    if (!background) setLoading(true);
     setError("");
     try {
       const [res, executorRows, summary] = await Promise.all([
@@ -74,20 +84,25 @@ export default function HumanAssignmentsPage(): React.ReactElement {
           status: (searchParams.get("status") as any) || undefined,
           timeout_status: (searchParams.get("timeout_status") as any) || undefined,
         }),
-        fetchHumanExecutors({ status: "ACTIVE", limit: 200 }),
-        fetchWorkAssignmentSlaSummary(),
+        ownWork ? Promise.resolve([]) : fetchHumanExecutors({ status: "ACTIVE", limit: 200 }),
+        ownWork ? Promise.resolve(null) : fetchWorkAssignmentSlaSummary(),
       ]);
+      if (readVersion.current !== version) return;
       setItems(Array.isArray(res.items) ? res.items : []);
       setExecutors(executorRows);
       setSlaSummary(summary);
     } catch (err: any) {
+      if (readVersion.current !== version) return;
       setError(String(err?.message ?? "加载失败"));
       setItems([]);
       setSlaSummary(null);
     } finally {
-      setLoading(false);
+      if (activeRead.current === version) {
+        activeRead.current = 0;
+        setLoading(false);
+      }
     }
-  }, [searchParams]);
+  }, [searchParams, ownWork]);
 
   const handleOpenReassign = (item: WorkAssignmentItem) => {
     setReassignTarget(item);
@@ -123,7 +138,20 @@ export default function HumanAssignmentsPage(): React.ReactElement {
 
   React.useEffect(() => {
     void reload();
-  }, [reload]);
+    // Existing scoped GET only, while the independent worker has the inbox
+    // open. This is not a push notification or delivery acknowledgement.
+    const refreshVisible = () => {
+      if (!document.hidden) void reload(true);
+    };
+    const timer = ownWork ? window.setInterval(refreshVisible, 15_000) : undefined;
+    if (ownWork) document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      ++readVersion.current;
+      activeRead.current = 0;
+      if (timer !== undefined) window.clearInterval(timer);
+      if (ownWork) document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [reload, ownWork]);
   React.useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
@@ -231,7 +259,7 @@ export default function HumanAssignmentsPage(): React.ReactElement {
                     </div>
                     <div className="row" style={{ gap: 8 }}>
                       <Link className="btn" to={`/human-assignments/${encodeURIComponent(item.assignment_id)}`}>进入详情</Link>
-                      {["ASSIGNED", "ACCEPTED", "ARRIVED"].includes(item.status) ? (
+                      {!ownWork && ["ASSIGNED", "ACCEPTED", "ARRIVED"].includes(item.status) ? (
                         <>
                           <button className="btn" onClick={() => handleOpenReassign(item)}>改派</button>
                           <button className="btn" onClick={() => void handleCancel(item)}>撤单</button>
@@ -248,7 +276,7 @@ export default function HumanAssignmentsPage(): React.ReactElement {
         );
       })}
 
-      {reassignTarget ? (
+      {!ownWork && reassignTarget ? (
         <div className="card section" style={{ marginTop: 16 }}>
           <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
             <h3 className="h3" style={{ margin: 0 }}>改派执行人</h3>

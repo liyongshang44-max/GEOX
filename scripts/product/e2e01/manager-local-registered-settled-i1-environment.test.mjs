@@ -57,3 +57,22 @@ test('already-current native hour goes straight to the fresh scientific consumer
  result='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY';change=true;assert.equal(await refresh(args),null);assert.equal(reader,4);
  enabled=false;assert.equal(await refresh(args),null);assert.equal(writer,2);assert.equal(reader,4);assert.equal(cleared,4);
 });
+
+test('retained hour is a routing hint only: skip redundant native writer while busy, require final current exact hour',async()=>{
+ const {refreshCurrentSettledI1ContextV1:refresh}=await import('./manager-local-registered-settled-i1-environment.mjs');
+ const H='2027-01-01T13:00:00.000Z',N='2027-01-01T14:00:00.000Z';
+ let current=null,live=true,writer=0,reader=0,clears=0,mode='ready';
+ const source={readCurrentLogicalHour:()=>current,readPublishedLogicalHour:()=>H,async refresh(){writer++;throw Error('unnecessary duplicate native refresh');}};
+ const science={async refresh({logical_time}){reader++;assert.equal(logical_time,H);
+  if(mode==='ready')current=H;
+  if(mode==='change')current=N;
+  if(mode==='withdraw')live=false;
+  return {status:mode==='hold'?'HOLD':'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY'};
+ },clear(){clears++;},clearContext(){clears++;}};
+ const args={source,science,live:()=>live};
+ assert.equal((await refresh(args))?.status,'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY');
+ for(const m of ['hold','change','withdraw','not-current']){
+  live=true;current=null;mode=m;assert.equal(await refresh(args),null,m);
+ }
+ assert.equal(writer,0);assert.equal(reader,5);assert.equal(clears,4);
+});

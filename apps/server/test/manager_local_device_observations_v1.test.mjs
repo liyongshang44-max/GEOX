@@ -1,4 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import Fastify from 'fastify';import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+import {createManagerDeereEquipmentFieldDirectoryV1} from '../src/adapters/external_operations/john_deere/deere_equipment_field_projection_v1.ts';
 import {registerManagerFieldResourcesV1} from '../src/routes/manager_field_resources_v1.ts';
 import {writeDeviceObservationFactV1} from '../src/services/device_observation_service_v1.ts';
 import {reconcileDeviceTemplateSkillBindingsV1} from '../src/services/skill_binding_validation_service_v1.ts';
@@ -42,11 +44,20 @@ test('local point reader uses real canonical writer facts, exact scope and curre
  await write({device_id:'sensor-b',field_id:'B',source_fact_id:'cross'});
  await write({device_id:'sensor-x',source_fact_id:'not-approved'});
  const facts=(await q('SELECT count(*)::int n FROM facts')).rows[0].n;
- let grant={field_id:'A',approval_ref:'local-test',device_ids:['sensor-a'],valid_until:new Date(now+60000).toISOString()},calls=0,revoke=false,fieldRevoked=false;
+ let grant={field_id:'A',approval_ref:'local-test',device_ids:['sensor-a'],valid_until:new Date(now+60000).toISOString()},calls=0,revoke=false,fieldRevoked=false,deereActive=true,revokeDeereAtLastLocalRead=false;
  const auth={async authorize(_t,f,action){if(fieldRevoked||!['A','B'].includes(f))throw new ManagerAuthorityErrorV1(403,'DENIED');return {...scope,field_id:f,actor_id:'manager',credential_ref:'test',mapping_version:'1',action,valid_until_ms:now+60000,grant_source_ref:{issuer:'test',id:'grant',version:'1'}};},assertCurrent(a,f,action){if(fieldRevoked||a.field_id!==f||a.action!==action)throw new ManagerAuthorityErrorV1(403,'DENIED');}};
- registerManagerFieldResourcesV1(app,pool,auth,undefined,a=>{calls++;return a.field_id==='A'&&(!revoke||calls%2===1)?grant:null;});
+ // Independently admitted retained Deere directory (fixture bytes only).
+ const catalog=Buffer.from(JSON.stringify({provider:'JOHN_DEERE_OPERATIONS_CENTER',source:'AUTHORIZED_EQUIPMENT_DIRECTORY_READ_ONLY',organization_id:'12345',approval_ref:'TEST_ONLY-directory-approval',directory_complete:true,test_only:true,production_hold:true,action_authority:false,actual_availability:'NOT_ESTABLISHED',source_fact_id:null,retrieved_at_ms:now-1000,valid_until_ms:now+60000,rows:[{provider_equipment_id:'123',display_name:'TEST_ONLY tractor',category:'Machine',make:null,model:null,directory_presence:'PROVIDER_REPORTED_NOT_FIELD_AVAILABILITY',actual_available_quantity:null,actual_available_windows:null,canonical_field_binding:null,action_authority:false}]}));
+ const deereBinding={...scope,actor_id:'manager',status:'ACTIVE',test_only:true,production_hold:true,purpose:'READ_FIELD_EQUIPMENT_DIRECTORY',organization_id:'12345',equipment_ids:['123'],source_approval_ref:'TEST_ONLY-directory-approval',binding_version:'1',catalog_sha256:createHash('sha256').update(catalog).digest('hex'),valid_from_ms:now-2000,valid_until_ms:now+60000};
+ const deere=createManagerDeereEquipmentFieldDirectoryV1({resolveCurrentBinding:()=>deereActive?deereBinding:null,readRetainedCatalog:()=>catalog,nowMs:Date.now});
+ registerManagerFieldResourcesV1(app,pool,auth,deere,async a=>{calls++;if(revokeDeereAtLastLocalRead&&calls===3){await Promise.resolve();deereActive=false;}return a.field_id==='A'&&(!revoke||calls%2===1)?grant:null;});
  const get=async(field='A',status=200)=>{const r=await app.inject({url:'/api/v1/manager/fields/'+field+'/resources',headers:{authorization:'Bearer TEST_ONLY'}});assert.equal(r.statusCode,status,r.body);return r.json();};
  const first=await get();assert.equal(first.local_observations.status,'AVAILABLE');assert.deepEqual(first.local_observations.records.map(r=>r.metric),['air_temperature','soil_moisture']);assert.equal(checkedLocalObservations(first,'A').records.length,2);
+ // Revocation of the independent equipment source during the third local
+ // sensor grant read must not leak an earlier directory snapshot.
+ assert(first.external_equipment);calls=0;revokeDeereAtLastLocalRead=true;
+ const withdrawn=await get();assert.equal(calls,3);assert.equal(withdrawn.external_equipment,null,'independent equipment permission withdrawn during resource read');assert.equal(withdrawn.local_observations.records.length,2);
+ revokeDeereAtLastLocalRead=false;deereActive=true;assert((await get()).external_equipment);
  assert.equal(checkedLocalObservations(first,'B'),null);assert.equal(checkedLocalObservations(first,'A',now+100000),null);
  assert.equal((await get('B')).local_observations,null);
  grant=null;assert.equal((await get()).local_observations,null);

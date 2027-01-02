@@ -1,10 +1,52 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { PoolClient } from "pg";
+import { isIssuedManualWorkRequestLeaseV1, type createManagerManualWorkRequestAuthorityV1 } from "../auth/manager_autonomous_draft_authority_v1.js";
+import { autonomousWorkOriginV1 } from "../domain/program/preseason_soil_work_draft_v1.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { HumanWorkReceiptV1Schema } from "@geox/contracts";
 
-import { requireAoActScopeV0, type AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js";
+import { requireAoActAuthV0, requireAoActScopeV0, type AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js";
 
+// Existing roles only. The worker branch does not grant legacy tenant-wide
+// index/task scopes; a registered active actor must own the assignment and
+// its latest exact tenant/project/group/field task. No empty-field preview.
+function ownAssignmentWorker(auth: AoActAuthContextV0): boolean {
+  return auth.role === "operator" || auth.role === "executor";
+}
+function requireOwnAssignmentScope(req: any, reply: any, legacy: "ao_act.index.read" | "ao_act.task.write", worker: "action.read" | "action.task.dispatch"): AoActAuthContextV0 | null {
+  const initial = requireAoActAuthV0(req, reply);
+  if (!initial) return null;
+  const auth = requireAoActScopeV0(req, reply, ownAssignmentWorker(initial) ? worker : legacy);
+  if (!auth) return null;
+  if (auth.role !== initial.role || auth.actor_id !== initial.actor_id || auth.token_id !== initial.token_id ||
+      auth.tenant_id !== initial.tenant_id || auth.project_id !== initial.project_id || auth.group_id !== initial.group_id ||
+      (ownAssignmentWorker(auth) && (!auth.actor_id || auth.allowed_field_ids.length === 0))) {
+    reply.status(403).send({ ok: false, error: "ASSIGNMENT_SCOPE_DENIED" });
+    return null;
+  }
+  return auth;
+}
+const ownAssignmentLatestTaskSql = `SELECT f.record_json FROM facts f
+      WHERE f.record_json::jsonb->>'type'='ao_act_task_v0'
+        AND f.record_json::jsonb#>>'{payload,tenant_id}'=work_assignment_index_v1.tenant_id
+        AND f.record_json::jsonb#>>'{payload,act_task_id}'=work_assignment_index_v1.act_task_id
+      ORDER BY f.occurred_at DESC,f.fact_id DESC LIMIT 1`;
+function ownAssignmentPredicate(auth: AoActAuthContextV0, values: any[]): string {
+  if (!ownAssignmentWorker(auth)) return "";
+  const actor = values.push(auth.actor_id), project = values.push(auth.project_id),
+    group = values.push(auth.group_id), fields = values.push(auth.allowed_field_ids);
+  return ` AND work_assignment_index_v1.executor_id = $${actor}
+    AND EXISTS (SELECT 1 FROM human_executor_index_v1 e
+      WHERE e.tenant_id=work_assignment_index_v1.tenant_id AND e.executor_id=$${actor}
+        AND e.status='ACTIVE' AND e.executor_type='human')
+    AND EXISTS (SELECT 1 FROM (
+      ${ownAssignmentLatestTaskSql}
+    ) task WHERE task.record_json::jsonb#>>'{payload,project_id}'=$${project}
+      AND task.record_json::jsonb#>>'{payload,group_id}'=$${group}
+      AND task.record_json::jsonb#>>'{payload,field_id}'=ANY($${fields}::text[]))`;
+}
 type AssignmentStatus = "ASSIGNED" | "ACCEPTED" | "ARRIVED" | "SUBMITTED" | "CANCELLED" | "EXPIRED";
 type AssignmentTimeoutStatus = "ON_TRACK" | "AT_RISK" | "OVERDUE" | "NONE";
 type ExecutorStatus = "ACTIVE" | "DISABLED";
@@ -291,7 +333,7 @@ function chooseSlaDefaults(cropCode: string, jobType: string): { accept_minutes:
     ?? SLA_DEFAULTS_FALLBACK;
 }
 
-async function insertAuditFact(pool: Pool, type: string, auth: AoActAuthContextV0, payload: any): Promise<string> {
+async function insertAuditFact(pool: Pick<Pool, "query">, type: string, auth: AoActAuthContextV0, payload: any): Promise<string> {
   const fact_id = randomUUID();
   await pool.query("INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)", [
     fact_id,
@@ -311,7 +353,7 @@ async function insertAuditFact(pool: Pool, type: string, auth: AoActAuthContextV
 
 let ensureHumanExecutorRuntimePromise: Promise<void> | null = null;
 
-async function ensureHumanExecutorRuntime(pool: Pool): Promise<void> {
+export async function ensureHumanExecutorRuntime(pool: Pool): Promise<void> {
   if (!ensureHumanExecutorRuntimePromise) {
     ensureHumanExecutorRuntimePromise = (async () => {
       await pool.query(`
@@ -506,7 +548,118 @@ async function validateExecutorCapabilityMatch(
   return { ok: true };
 }
 
-export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) {
+// The isolated reference FOP service may provide a live, already-issued
+// original manual-request lease and exact current qualifier. This is NOT an
+// action grant. The existing independently approved action, responsible human
+// and normal operator dispatch authentication are checked separately.
+// Commercial registration does not supply this port.
+type FopManualAssignmentLease = Awaited<ReturnType<ReturnType<typeof createManagerManualWorkRequestAuthorityV1>["authorize"]>>;
+type FopManualAssignmentPort = {
+  mode: "TEST_ONLY"; isolated_database: true; external_sources_disabled: true; production_hold: true; physical_execution: false;
+  isolated_action_principal?: "geox_runtime_v1";
+  readCurrent: (workId: string) => Promise<{ lease: FopManualAssignmentLease; qualification_sha256: string } | null>;
+};
+const fopMeasureRef = (v: unknown): v is string => typeof v === "string" && /^fop_measure_[0-9a-f]{64}$/.test(v);
+const fopAssignmentId = (workId: string) => "fop_wa_" + createHash("sha256").update(workId).digest("hex");
+const fopAssignmentHold = () => Error("FOP_MANUAL_ASSIGNMENT_NOT_CURRENT_OR_APPROVED");
+async function linkFopManualAssignmentV1(pool: Pool, auth: AoActAuthContextV0, port: FopManualAssignmentPort | undefined, body: any, authCurrent:()=>boolean) {
+  if(process.env.NODE_ENV!=="test" || process.env.GEOX_RUNTIME_ENV!=="test" || !port ||
+    port.mode!=="TEST_ONLY" || port.isolated_database!==true || port.external_sources_disabled!==true ||
+    port.production_hold!==true || port.physical_execution!==false || auth.role!=="operator" ||
+    !fopMeasureRef(body.origin_ref_id) || body.assignment_id!==fopAssignmentId(body.origin_ref_id) ||
+    body.status!==undefined&&body.status!=="ASSIGNED" || body.origin_type!==undefined&&body.origin_type!=="manual" ||
+    !normalizeId(body.act_task_id) || !normalizeId(body.executor_id)) throw fopAssignmentHold();
+  const workId=body.origin_ref_id, executorId=String(body.executor_id), taskId=String(body.act_task_id);
+  const first=await port.readCurrent(workId);
+  if(!first||!isIssuedManualWorkRequestLeaseV1(first.lease))throw fopAssignmentHold();
+  const {lease}=first, permit=lease.permit, scope=permit.scope;
+  const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
+  const sameScope=(p:any)=>scopeKeys.every(k=>p?.[k]===scope[k]);
+  if(!sameScope({...auth,field_id:scope.field_id})||!auth.allowed_field_ids.includes(scope.field_id))throw fopAssignmentHold();
+  const c:PoolClient=await pool.connect();
+  try{
+    await c.query("BEGIN");
+    const isolated=(await c.query("SELECT current_database() AS db,current_user AS principal,host(inet_server_addr()) AS addr,pg_catalog.has_schema_privilege(current_user,'public','CREATE') AS can_create")).rows[0];
+    const separate=port.isolated_action_principal==='geox_runtime_v1'&&permit.isolated_database_name==='geox_pv02_i1_test'&&permit.isolated_principal==='geox_i1_isolated_manager_v1';
+    if(port.isolated_action_principal!==undefined&&!separate||isolated?.db!==permit.isolated_database_name||isolated?.principal!==(separate?port.isolated_action_principal:permit.isolated_principal)||isolated?.can_create!==false||!/^geox_[a-z0-9_]*test[a-z0-9_]*$/.test(isolated?.db)||
+       !["127.0.0.1","::1"].includes(isolated?.addr))throw fopAssignmentHold();
+    const locked=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE",scopeKeys.map(k=>scope[k]));
+    if(locked.rows.length!==1)throw fopAssignmentHold();
+    await lease.assertLive();
+    const note=(await c.query("SELECT record_json FROM public.facts WHERE fact_id=$1 AND source='manager/field-program/production-measure/v1'",[workId])).rows[0]?.record_json;
+    const p=note?.payload,d=p?.work_draft,origin=autonomousWorkOriginV1.safeParse(p?.autonomous_creation);
+    const o=origin.success?origin.data:null,m=o?.manual_request,now=Date.now();
+    if(note?.type!=="field_program_note_v1"||p?.note_id!==workId||p?.author_id!==permit.owner_actor_id||
+       !sameScope(p)||!sameScope(d?.scope)||p?.program_id!==scope.program_id||p?.season_id!==scope.season_id||
+       d?.work_id!==workId||d?.program_fact_id!==scope.program_fact_id||d?.program_id!==scope.program_id||d?.season_id!==scope.season_id||
+       d?.action_authority!==false||d?.test_only!==true||d?.production_eligible!==false||d?.persisted!==true||
+       !o||!m||!isDeepStrictEqual(o,d?.autonomous_creation)||o.approval_ref!==permit.approval_ref||
+       o.program_fact_id!==scope.program_fact_id||o.basis_fact_id!==d?.basis_fact_id||o.service_subject!==permit.service_subject||
+       o.candidate_id!=="SOWING_REFERENCE"||d?.production_measure?.kind!=="SOWING"||
+       m.quantity_unit!=="SEEDS"||!Number.isSafeInteger(m.requested_quantity)||
+       m.qualification_sha256!==first.qualification_sha256||!o.conditional_window||
+       now<o.conditional_window.start_ms||now>=o.conditional_window.end_ms||now>=m.valid_until_ms||
+       !(permit.allowed_work.some(k=>k.kind==="SOWING"&&k.quantity_unit==="SEEDS"&&k.max_quantity>=m.requested_quantity)))throw fopAssignmentHold();
+    const current=(await c.query("SELECT fact_id,record_json FROM public.facts WHERE source='manager/field-program/v1' AND record_json->>'type'='field_program_v1' AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4 AND record_json#>>'{payload,program_id}'=$5 ORDER BY occurred_at DESC,fact_id DESC LIMIT 1",[...scopeKeys.map(k=>scope[k]),scope.program_id])).rows[0];
+    const season=(await c.query("SELECT status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[scope.tenant_id,scope.field_id,scope.season_id])).rows;
+    if(current?.fact_id!==scope.program_fact_id||current.record_json?.payload?.season_id!==scope.season_id||
+       !["DRAFT","ACTIVE"].includes(current.record_json?.payload?.status)||season.length!==1||!["PLANNED","ACTIVE"].includes(season[0].status))throw fopAssignmentHold();
+    // Lookup the original canonical task/plan/approval, not a caller-supplied
+    // task reference. The independently approved proposal must designate the
+    // exact work, current qualification, and named human (not a modeled crew).
+    const latest=async(type:string,key:string,value:string)=>(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE record_json->>'type'=$1 AND record_json#>>ARRAY['payload',$2]=$3 AND record_json#>>'{payload,tenant_id}'=$4 AND record_json#>>'{payload,project_id}'=$5 AND record_json#>>'{payload,group_id}'=$6 ORDER BY occurred_at DESC,fact_id DESC LIMIT 1",[type,key,value,scope.tenant_id,scope.project_id,scope.group_id])).rows[0];
+    const tr=await latest("ao_act_task_v0","act_task_id",taskId),task=tr?.record_json?.payload;
+    const planRow=await latest("operation_plan_v1","operation_plan_id",String(task?.operation_plan_id??"")),plan=planRow?.record_json?.payload;
+    const requestRow=await latest("approval_request_v1","request_id",String(task?.approval_request_id??"")),request=requestRow?.record_json?.payload;
+    const decision=(await c.query("SELECT source,record_json FROM public.facts WHERE fact_id=$1",[String(plan?.approval_decision_fact_id??"")])).rows[0];
+    const decisionPayload=decision?.record_json?.payload,proposal=request?.proposal;
+    const link={work_fact_id:workId,program_fact_id:scope.program_fact_id,qualification_sha256:m.qualification_sha256,executor_id:executorId};
+    const exact=(v:any)=>sameScope(v)&&v?.season_id===scope.season_id&&v?.program_id===scope.program_id;
+    if(tr?.source!=="api/control/ao_act"||planRow?.source!=="api/v1/approvals/approve"||requestRow?.source!=="api/v1/approvals/approve"||decision?.source!=="api/v1/approvals/approve"||!exact(task)||!exact(plan)||!exact(request)||
+       plan?.approval_request_id!==task?.approval_request_id||plan?.approval_decision!=="APPROVE"||
+       !["READY","READY_TO_DISPATCH"].includes(plan?.status)||plan?.receipt_fact_id||
+       request?.status!=="APPROVED"||decision?.record_json?.type!=="approval_decision_v1"||
+       !["APPROVE","APPROVED"].includes(decisionPayload?.decision)||decisionPayload?.approval_request_id!==request?.request_id||
+       !scopeKeys.slice(0,3).every(k=>decisionPayload?.[k]===scope[k])||
+       !request?.approved_by_actor_id||request.approved_by_actor_id!==decisionPayload.actor_id||
+       request.actor_id===decisionPayload.actor_id||request.token_id===decisionPayload.token_id||
+       !isDeepStrictEqual(proposal?.meta?.fop_manual_work_ref,link)||!isDeepStrictEqual(task?.meta?.fop_manual_work_ref,link)||
+       task?.action_type!=="SEED"||proposal?.action_type!=="SEED"||plan?.action_type!=="SEED"||
+       ![task.target,proposal.target,plan.target].every(t=>t?.kind==="field"&&t?.ref===scope.field_id)||
+       !isDeepStrictEqual(task.parameters,proposal.parameters)||!isDeepStrictEqual(plan.parameters,proposal.parameters)||
+       Object.keys(task.parameters??{}).length!==1||task.parameters?.seed_count!==m.requested_quantity||
+       !isDeepStrictEqual(task.time_window,proposal.time_window)||!Number.isSafeInteger(task.time_window?.start_ts)||!Number.isSafeInteger(task.time_window?.end_ts)||task.time_window.start_ts>=task.time_window.end_ts||task.time_window?.start_ts<o.conditional_window.start_ms||
+       task.time_window?.end_ts>o.conditional_window.end_ms||now<task.time_window?.start_ts||now>=task.time_window?.end_ts)throw fopAssignmentHold();
+    const employee=(await c.query("SELECT executor_id,capabilities FROM human_executor_index_v1 WHERE tenant_id=$1 AND executor_id=$2 AND executor_type='human' AND status='ACTIVE' FOR SHARE",[scope.tenant_id,executorId])).rows;
+    if(employee.length!==1||!hasAllCapabilities(normalizeCapabilities(parsePgJson(employee[0].capabilities)),["SOWING"]))throw fopAssignmentHold();
+    const prior=(await c.query("SELECT assignment_id,act_task_id,executor_id,status,origin_ref_id FROM work_assignment_index_v1 WHERE tenant_id=$1 AND (assignment_id=$2 OR act_task_id=$3 OR origin_ref_id=$4) FOR UPDATE",[scope.tenant_id,body.assignment_id,taskId,workId])).rows;
+    const recheck=await port.readCurrent(workId);
+    if(!recheck||!isIssuedManualWorkRequestLeaseV1(recheck.lease)||!isDeepStrictEqual(recheck.lease.permit,permit)||
+       recheck.qualification_sha256!==first.qualification_sha256||Date.now()>=task.time_window.end_ts)throw fopAssignmentHold();
+    await recheck.lease.assertLive();
+    const stillApproved=async()=>authCurrent()&&
+      (await latest("approval_request_v1","request_id",request.request_id))?.fact_id===requestRow.fact_id&&
+      (await latest("operation_plan_v1","operation_plan_id",plan.operation_plan_id))?.fact_id===planRow.fact_id&&
+      (await latest("ao_act_task_v0","act_task_id",taskId))?.fact_id===tr.fact_id&&Date.now()<task.time_window.end_ts;
+    if(!await stillApproved())throw fopAssignmentHold();
+    if(prior.length){
+      const r=prior[0];if(prior.length!==1||r.assignment_id!==body.assignment_id||r.act_task_id!==taskId||r.executor_id!==executorId||r.origin_ref_id!==workId)throw fopAssignmentHold();
+      await c.query("COMMIT");return {ok:true,assignment:r,idempotent_replay:true};
+    }
+    const assignedAt=new Date().toISOString(),stamp=Date.now(),end=task.time_window.end_ts;
+    const inserted=await c.query("INSERT INTO work_assignment_index_v1(tenant_id,assignment_id,act_task_id,executor_id,assigned_at,status,accept_deadline_ts,arrive_deadline_ts,origin_type,origin_ref_id,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,'ASSIGNED',$6,$6,'manual',$7,$8,$8) ON CONFLICT(tenant_id,assignment_id) DO NOTHING RETURNING assignment_id",[scope.tenant_id,body.assignment_id,taskId,executorId,assignedAt,end,workId,stamp]);
+    if(inserted.rowCount!==1)throw fopAssignmentHold();
+    const auditId=randomUUID();
+    await c.query("INSERT INTO work_assignment_audit_v1(tenant_id,audit_id,assignment_id,act_task_id,executor_id,status,occurred_at,actor_id,token_id,from_status,to_status,note) VALUES($1,$2,$3,$4,$5,'ASSIGNED',$6,$7,$8,NULL,'ASSIGNED','CREATE_OR_UPSERT')",[scope.tenant_id,auditId,body.assignment_id,taskId,executorId,assignedAt,auth.actor_id,auth.token_id]);
+    const assignment={assignment_id:body.assignment_id,act_task_id:taskId,executor_id:executorId,status:"ASSIGNED",origin_type:"manual",origin_ref_id:workId,assigned_at:assignedAt,accept_deadline_ts:end,arrive_deadline_ts:end};
+    const fact_id=await insertAuditFact(c,"work_assignment_upserted_v1",auth,{...assignment,audit_id:auditId,required_capabilities:["SOWING"],from_status:null,to_status:"ASSIGNED"});
+    await recheck.lease.assertLive();
+    if(!await stillApproved())throw fopAssignmentHold();
+    await c.query("COMMIT");return {ok:true,fact_id,assignment,idempotent_replay:false};
+  }catch(e){await c.query("ROLLBACK").catch(()=>{});throw e;}finally{c.release();}
+}
+
+export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool, isolatedFopManual?: FopManualAssignmentPort) {
   app.post("/api/v1/service-teams", async (req, reply) => {
     const auth = requireAoActScopeV0(req, reply, "devices.write");
     if (!auth) return;
@@ -663,6 +816,18 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
   });
 
   app.post("/api/v1/work-assignments", async (req, reply) => {
+    const origin=(req.body as any)?.origin_ref_id;
+    if(typeof origin==="string"&&origin.startsWith("fop_measure_")){
+      if(!isolatedFopManual||process.env.NODE_ENV!=="test"||process.env.GEOX_RUNTIME_ENV!=="test")return reply.status(409).send({ok:false,error:"FOP_MANUAL_ASSIGNMENT_NOT_CURRENT_OR_APPROVED"});
+      const auth=requireAoActScopeV0(req,reply,"action.task.dispatch");
+      if(!auth)return;
+      try{
+        await ensureHumanExecutorRuntime(pool);
+        const authCurrent=()=>isDeepStrictEqual(requireAoActScopeV0(req,reply,"action.task.dispatch"),auth);
+        const result=await linkFopManualAssignmentV1(pool,auth,isolatedFopManual,req.body,authCurrent);
+        return reply.send(result);
+      }catch{return reply.sent?reply:reply.status(409).send({ok:false,error:"FOP_MANUAL_ASSIGNMENT_NOT_CURRENT_OR_APPROVED"});}
+    }
     const auth = requireAoActScopeV0(req, reply, "ao_act.task.write");
     if (!auth) return;
     await ensureHumanExecutorRuntime(pool);
@@ -1242,7 +1407,7 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
   });
 
   app.get("/api/v1/work-assignments", async (req, reply) => {
-    const auth = requireAoActScopeV0(req, reply, "ao_act.index.read");
+    const auth = requireOwnAssignmentScope(req, reply, "ao_act.index.read", "action.read");
     if (!auth) return;
     await ensureHumanExecutorRuntime(pool);
 
@@ -1304,13 +1469,14 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
         OR ((status = 'ACCEPTED' OR status = 'ARRIVED') AND arrive_deadline_ts IS NULL)
       )`);
     }
+    const ownScope = ownAssignmentPredicate(auth, values);
     values.push(limit, offset);
 
     const listQ = await pool.query(
       `SELECT assignment_id, act_task_id, executor_id, assigned_at, status, accept_deadline_ts, arrive_deadline_ts, expired_ts, expired_reason, created_ts_ms, updated_ts_ms
        , dispatch_note, priority, origin_type, origin_ref_id, fallback_context
        FROM work_assignment_index_v1
-       WHERE ${filters.join(" AND ")}
+       WHERE ${filters.join(" AND ")}${ownScope}
        ORDER BY updated_ts_ms DESC, assignment_id ASC
        LIMIT $${values.length - 1} OFFSET $${values.length}`,
       values
@@ -1375,7 +1541,7 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
   });
 
   app.get("/api/v1/work-assignments/:assignmentId", async (req, reply) => {
-    const auth = requireAoActScopeV0(req, reply, "ao_act.index.read");
+    const auth = requireOwnAssignmentScope(req, reply, "ao_act.index.read", "action.read");
     if (!auth) return;
     await ensureHumanExecutorRuntime(pool);
 
@@ -1383,17 +1549,27 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     const assignment_id = normalizeId(params.assignmentId ?? params.assignment_id);
     if (!assignment_id) return badRequest(reply, "MISSING_OR_INVALID:assignment_id");
 
+    const values: any[] = [auth.tenant_id, assignment_id];
+    const ownScope = ownAssignmentPredicate(auth, values);
+    const taskProjection = ownAssignmentWorker(auth) ? `, (SELECT jsonb_build_object(
+      'field_id', task.record_json::jsonb#>>'{payload,field_id}',
+      'action_type', task.record_json::jsonb#>>'{payload,action_type}',
+      'operation_plan_id', task.record_json::jsonb#>>'{payload,operation_plan_id}',
+      'time_window_start_ts', task.record_json::jsonb#>'{payload,time_window,start_ts}',
+      'time_window_end_ts', task.record_json::jsonb#>'{payload,time_window,end_ts}',
+      'parameters', COALESCE(task.record_json::jsonb#>'{payload,parameters}',task.record_json::jsonb#>'{payload,parameter_json}'))
+      FROM (${ownAssignmentLatestTaskSql}) task) AS own_task` : "";
     const itemQ = await pool.query(
       `SELECT assignment_id, act_task_id, executor_id, assigned_at, status, accept_deadline_ts, arrive_deadline_ts, expired_ts, expired_reason, created_ts_ms, updated_ts_ms
-       , dispatch_note, priority, origin_type, origin_ref_id, fallback_context
+       , dispatch_note, priority, origin_type, origin_ref_id, fallback_context${taskProjection}
        FROM work_assignment_index_v1
-       WHERE tenant_id = $1 AND assignment_id = $2
+       WHERE tenant_id = $1 AND assignment_id = $2${ownScope}
        LIMIT 1`,
-      [auth.tenant_id, assignment_id]
+      values
     );
     if ((itemQ.rowCount ?? 0) < 1) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
 
-    return reply.send({ ok: true, assignment: normalizeAssignmentResponse(itemQ.rows[0]) });
+    return reply.send({ ok: true, assignment: {...normalizeAssignmentResponse(itemQ.rows[0]), ...(ownAssignmentWorker(auth) ? {own_task:itemQ.rows[0].own_task} : {})} });
   });
 
   app.get("/api/v1/operations/:id/handoff", async (req, reply) => {
@@ -1504,7 +1680,9 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     scope: "ao_act.task.write" | "ao_act.receipt.write",
     defaultNote: string
   ): Promise<any> {
-    const auth = requireAoActScopeV0(req, reply, scope);
+    const auth = targetStatus === "ACCEPTED" || targetStatus === "ARRIVED"
+      ? requireOwnAssignmentScope(req, reply, "ao_act.task.write", "action.task.dispatch")
+      : requireAoActScopeV0(req, reply, scope);
     if (!auth) return;
     await ensureHumanExecutorRuntime(pool);
 
@@ -1512,12 +1690,14 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     const assignment_id = normalizeId(params.assignmentId ?? params.assignment_id);
     if (!assignment_id) return badRequest(reply, "MISSING_OR_INVALID:assignment_id");
 
+    const lookup: any[] = [auth.tenant_id, assignment_id];
+    const ownScope = ownAssignmentPredicate(auth, lookup);
     const existingQ = await pool.query(
       `SELECT assignment_id, act_task_id, executor_id, status, accept_deadline_ts, arrive_deadline_ts, version_no
        FROM work_assignment_index_v1
-       WHERE tenant_id = $1 AND assignment_id = $2
+       WHERE tenant_id = $1 AND assignment_id = $2${ownScope}
        LIMIT 1`,
-      [auth.tenant_id, assignment_id]
+      lookup
     );
     const row = existingQ.rows?.[0];
     if (!row) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
@@ -1550,6 +1730,18 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     const note = noteFromBody || defaultNote;
     const nowIso = new Date().toISOString();
 
+    const updateValues: any[] = [auth.tenant_id, assignment_id, targetStatus, fromStatus, now, note, Number(row.version_no ?? 0)];
+    const exactTask = ownAssignmentWorker(auth) ? ` AND act_task_id=$${updateValues.push(act_task_id)} AND executor_id=$${updateValues.push(executor_id)}` : "";
+    let updateAuth = auth;
+    if (ownAssignmentWorker(auth)) {
+      const fresh = requireOwnAssignmentScope(req, reply, "ao_act.task.write", "action.task.dispatch");
+      if (!fresh) return;
+      if (fresh.actor_id !== auth.actor_id || fresh.role !== auth.role || fresh.token_id !== auth.token_id ||
+          fresh.tenant_id !== auth.tenant_id || fresh.project_id !== auth.project_id || fresh.group_id !== auth.group_id)
+        return reply.status(403).send({ok:false,error:"ASSIGNMENT_SCOPE_DENIED"});
+      updateAuth = fresh;
+    }
+    const updateScope = ownAssignmentPredicate(updateAuth, updateValues);
     const updateQ = await pool.query(
       `UPDATE work_assignment_index_v1
        SET status = $3,
@@ -1557,8 +1749,8 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
            expired_ts = CASE WHEN $3 IN ('CANCELLED','EXPIRED') THEN COALESCE(expired_ts, $5) ELSE NULL END,
            updated_ts_ms = $5,
            version_no = version_no + 1
-       WHERE tenant_id = $1 AND assignment_id = $2 AND status = $4 AND version_no = $7`,
-      [auth.tenant_id, assignment_id, targetStatus, fromStatus, now, note, Number(row.version_no ?? 0)]
+       WHERE tenant_id = $1 AND assignment_id = $2 AND status = $4 AND version_no = $7${exactTask}${updateScope}`,
+      updateValues
     );
     if ((updateQ.rowCount ?? 0) < 1) {
       return statusTransitionError(reply, 409, "CONFLICT", { from: fromStatus, to: targetStatus, current: fromStatus });
@@ -1609,12 +1801,25 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     const assignment_id = normalizeId(params.assignmentId ?? params.assignment_id);
     if (!assignment_id) return badRequest(reply, "MISSING_OR_INVALID:assignment_id");
 
-    const existingQ = await pool.query(
-      `SELECT assignment_id, act_task_id, executor_id, status, version_no
+    if (ownAssignmentWorker(auth) && (!auth.actor_id || auth.allowed_field_ids.length === 0)) {
+      return reply.status(403).send({ ok: false, error: "ASSIGNMENT_SCOPE_DENIED" });
+    }
+    const workerClient = ownAssignmentWorker(auth) ? await pool.connect() : null;
+    const assignmentDb = workerClient ?? pool;
+    let workerCommitted = false;
+    try {
+    if (workerClient) {
+      await workerClient.query("BEGIN");
+      await workerClient.query("SET LOCAL lock_timeout = '5s'");
+    }
+    const lookup: any[] = [auth.tenant_id, assignment_id];
+    const ownScope = ownAssignmentPredicate(auth, lookup);
+    const existingQ = await assignmentDb.query(
+      `SELECT assignment_id, act_task_id, executor_id, status, version_no, origin_ref_id
        FROM work_assignment_index_v1
-       WHERE tenant_id = $1 AND assignment_id = $2
-       LIMIT 1`,
-      [auth.tenant_id, assignment_id]
+       WHERE tenant_id = $1 AND assignment_id = $2${ownScope}
+       LIMIT 1${workerClient ? " FOR UPDATE" : ""}`,
+      lookup
     );
     const assignment = existingQ.rows?.[0];
     if (!assignment) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
@@ -1647,6 +1852,24 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     const start_ts = Number(body.execution_time?.start_ts ?? body.start_ts ?? now);
     const end_ts = Number(body.execution_time?.end_ts ?? body.end_ts ?? now);
     if (!Number.isFinite(start_ts) || !Number.isFinite(end_ts) || start_ts > end_ts) return badRequest(reply, "EXECUTION_TIME_INVALID");
+
+    // An isolated linked FOP SEED task has an explicit actual result, never
+    // the requested dose as a default. Normal B-Line receipts are unchanged.
+    if (fopMeasureRef(assignment.origin_ref_id)) {
+      const link = taskPayload.meta?.fop_manual_work_ref, count = body.observed_parameters?.seed_count, planned = taskPayload.parameters?.seed_count;
+      const window = taskPayload.time_window, reportedStatus = String(body.status ?? "").toLowerCase();
+      if (!isolatedFopManual || process.env.NODE_ENV !== "test" || process.env.GEOX_RUNTIME_ENV !== "test" ||
+          auth.role !== "operator" || auth.actor_id !== assignment.executor_id || fromStatus !== "ARRIVED" ||
+          link?.work_fact_id !== assignment.origin_ref_id || link.executor_id !== auth.actor_id ||
+          taskPayload.action_type !== "SEED" || !Number.isSafeInteger(planned) || planned <= 0 ||
+          !Number.isSafeInteger(count) || count < 0 || count > planned ||
+          (count > 0 ? reportedStatus !== "executed" : reportedStatus !== "not_executed" || String(body.exception?.type ?? "NONE") === "NONE") ||
+          body.execution_coverage?.kind !== "field" || body.execution_coverage?.ref !== taskPayload.field_id ||
+          !Number.isSafeInteger(window?.start_ts) || !Number.isSafeInteger(window?.end_ts) ||
+          start_ts < window.start_ts || end_ts >= window.end_ts || end_ts > now) {
+        return reply.status(409).send({ok:false,error:"FOP_WORKER_FEEDBACK_NOT_BOUND_OR_VALID"});
+      }
+    }
 
     const issues: FieldValidationIssue[] = [];
     const worker_count = readNonNegativeNumber(body.labor?.worker_count, "labor.worker_count", issues, { max: 2000 });
@@ -1836,7 +2059,15 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
       execution_time: receiptParsed.data.payload.execution_time,
       execution_coverage: receiptParsed.data.payload.execution_coverage,
       labor: receiptParsed.data.payload.labor,
-      resource_usage: receiptParsed.data.payload.resource_usage,
+      // Original receipt contract requires explicit nullable quantities.
+      // Missing human declarations remain unknown, never zero.
+      resource_usage: {
+        ...receiptParsed.data.payload.resource_usage,
+        fuel_l: receiptParsed.data.payload.resource_usage.fuel_l ?? null,
+        electric_kwh: receiptParsed.data.payload.resource_usage.electric_kwh ?? null,
+        water_l: receiptParsed.data.payload.resource_usage.water_l ?? null,
+        chemical_ml: receiptParsed.data.payload.resource_usage.chemical_ml ?? null,
+      },
       exception: receiptParsed.data.payload.exception,
       location_summary: receiptParsed.data.payload.location_summary,
       evidence_meta: receiptParsed.data.payload.evidence_meta,
@@ -1859,6 +2090,18 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
       delegatedPayload.logs_refs = [{ kind: "human_submission", ref: `work-assignment://${assignment_id}/${now}` }];
     }
 
+    if (workerClient) {
+      const fresh = requireAoActScopeV0(req, reply, "ao_act.receipt.write");
+      if (!fresh) return;
+      if (fresh.actor_id !== auth.actor_id || fresh.role !== auth.role || fresh.token_id !== auth.token_id ||
+          fresh.tenant_id !== auth.tenant_id || fresh.project_id !== auth.project_id || fresh.group_id !== auth.group_id ||
+          !fresh.allowed_field_ids.length) return reply.status(403).send({ok:false,error:"ASSIGNMENT_SCOPE_DENIED"});
+      const verifyValues: any[] = [auth.tenant_id, assignment_id, act_task_id, assignment.executor_id, fromStatus, Number(assignment.version_no ?? 0)];
+      const verifyScope = ownAssignmentPredicate(fresh, verifyValues);
+      const verified = await workerClient.query(`SELECT assignment_id FROM work_assignment_index_v1
+        WHERE tenant_id=$1 AND assignment_id=$2 AND act_task_id=$3 AND executor_id=$4 AND status=$5 AND version_no=$6${verifyScope}`, verifyValues);
+      if (verified.rows.length !== 1) return reply.status(404).send({ok:false,error:"NOT_FOUND"});
+    }
     const delegated = await app.inject({
       method: "POST",
       url: "/api/v1/actions/receipt",
@@ -1878,25 +2121,27 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
     }
 
     const nowIso = new Date().toISOString();
-    const updateQ = await pool.query(
+    const updateValues: any[] = [auth.tenant_id, assignment_id, fromStatus, Date.now(), Number(assignment.version_no ?? 0)];
+    const updateScope = ownAssignmentPredicate(auth, updateValues);
+    const updateQ = await assignmentDb.query(
       `UPDATE work_assignment_index_v1
        SET status = 'SUBMITTED', expired_reason = NULL, expired_ts = NULL, updated_ts_ms = $4, version_no = version_no + 1
-       WHERE tenant_id = $1 AND assignment_id = $2 AND status = $3 AND version_no = $5`,
-      [auth.tenant_id, assignment_id, fromStatus, Date.now(), Number(assignment.version_no ?? 0)]
+       WHERE tenant_id = $1 AND assignment_id = $2 AND status = $3 AND version_no = $5${updateScope}`,
+      updateValues
     );
     if ((updateQ.rowCount ?? 0) < 1) {
       return statusTransitionError(reply, 409, "CONFLICT", { from: fromStatus, to: "SUBMITTED", current: fromStatus });
     }
 
     const audit_id = randomUUID();
-    await pool.query(
+    await assignmentDb.query(
       `INSERT INTO work_assignment_audit_v1
        (tenant_id, audit_id, assignment_id, act_task_id, executor_id, status, occurred_at, actor_id, token_id, from_status, to_status, note)
        VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz,$8,$9,$10,$11,$12)`,
       [auth.tenant_id, audit_id, assignment_id, act_task_id, String(assignment.executor_id ?? ""), "SUBMITTED", nowIso, auth.actor_id, auth.token_id, fromStatus, "SUBMITTED", `RECEIPT_FACT:${String(delegatedJson.fact_id ?? "")}`]
     );
 
-    const fact_id = await insertAuditFact(pool, "work_assignment_submitted_v1", auth, {
+    const fact_id = await insertAuditFact(assignmentDb, "work_assignment_submitted_v1", auth, {
       assignment_id,
       act_task_id,
       executor_id: String(assignment.executor_id ?? ""),
@@ -1908,6 +2153,7 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
       audit_id,
     });
 
+    if (workerClient) { await workerClient.query("COMMIT"); workerCommitted = true; }
     return reply.send({
       ok: true,
       fact_id,
@@ -1917,6 +2163,12 @@ export function registerHumanExecutorV1Routes(app: FastifyInstance, pool: Pool) 
       receipt_fact_id: String(delegatedJson.fact_id ?? ""),
       receipt: delegatedJson,
     });
+    } finally {
+      if (workerClient) {
+        if (!workerCommitted) await workerClient.query("ROLLBACK").catch(() => {});
+        workerClient.release();
+      }
+    }
   });
 
   app.get("/api/v1/work-assignments/:assignment_id/audit", async (req, reply) => {

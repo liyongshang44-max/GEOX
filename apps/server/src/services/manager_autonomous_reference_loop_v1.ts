@@ -113,8 +113,8 @@ export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports
   !Number.isSafeInteger(window.interval_ms)||window.interval_ms<1000||window.interval_ms>3600000)
   throw Error('AUTONOMOUS_TEST_WINDOW_INVALID');
  const w:Window=structuredClone(window);let busy=false,stopped=false,last=start,timer:ReturnType<typeof setInterval>|undefined;
- async function tick(eventRef?:string){
-  if(eventRef!==undefined&&!id(eventRef))throw Error('AUTONOMOUS_EVENT_REF_INVALID');
+ async function tick(eventRef?:string,scienceReadyWake=false){
+  if(eventRef!==undefined&&!id(eventRef)||scienceReadyWake&&eventRef===undefined)throw Error('AUTONOMOUS_EVENT_REF_INVALID');
   if(busy||stopped)return null;busy=true;
   try{
    const now=ports.clock();if(!Number.isSafeInteger(now)||now<last)throw Error('AUTONOMOUS_CLOCK_INVALID');last=now;
@@ -122,7 +122,9 @@ export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports
    if(before&&(!sameScope(before.scope,w.scope)||before.approval_ref!==w.approval_ref||before.test_only!==true||before.action_authority!==false||before.production_hold!==true||!Number.isSafeInteger(before.revision)||before.revision<1))throw Error('AUTONOMOUS_CHECKPOINT_SCOPE_INVALID');
    if(before?.state==='STOPPED'){stopped=true;return null;}
    const granted=now<w.valid_until_ms&&await ports.grantCurrent();
-   if(granted&&before&&before.next_check_at_ms!==null&&now<before.next_check_at_ms&&(!eventRef||eventRef===before.source_event_ref))return null;
+   // A typed readiness wake changes scheduling only. The same original observation
+    // remains the evidence identity, and the full live snapshot/grant checks below remain mandatory.
+    if(!scienceReadyWake&&granted&&before&&before.next_check_at_ms!==null&&now<before.next_check_at_ms&&(!eventRef||eventRef===before.source_event_ref))return null;
    let p:{state:State;reason:string;candidate_ids:string[]},program_fact_id:string|null=null,plan_review:AutonomousSeasonPlanReviewV1|null=null,draft_result:DraftResult|null=null,environment_reference:AutonomousEnvironmentReferenceV1|undefined,next_check_override:number|null=null,typedSourceRef:string|null=null;
    if(!granted)p={state:'STOPPED',reason:now>=w.valid_until_ms?'APPROVAL_EXPIRED':'AUTHORITY_REVOKED',candidate_ids:[]};
    else{

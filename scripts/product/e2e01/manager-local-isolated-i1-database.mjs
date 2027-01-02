@@ -11,7 +11,8 @@ const roles={pool:'geox_i1_isolated_manager_v1',writerPool:'geox_runtime_v1',rea
 const newPool=(user,password)=>new Pool({host,port,database:db,user,password,max:8,application_name:'GEOX-D23-ISOLATED-'+user});
 const ident=async pool=>(await pool.query("SELECT current_database() db,session_user::text role,current_user::text current_role,host(inet_server_addr()) ip,inet_server_port() port,version() version FROM pg_roles WHERE rolname=current_user")).rows[0];
 const verify=async(pool,role)=>{const r=await ident(pool);assert.equal(r.db,db);assert.equal(r.role,role);assert.equal(r.current_role,role);assert.equal(r.ip,host);assert.equal(r.port,port);assert.match(r.version,/PostgreSQL 17\.12/);};
-export async function bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword,connectionFile,root}){
+export async function bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword,connectionFile,root,referenceManual=false}){
+ if(referenceManual)assert(process.env.NODE_ENV==='test'&&process.env.GEOX_RUNTIME_ENV==='test');
  const admin=newPool('agent',adminPassword);try{
  await verify(admin,'agent');assert.equal((await admin.query("SELECT to_regclass('public.facts') r")).rows[0].r,null);
  assert.equal((await admin.query("SELECT extversion FROM pg_extension WHERE extname='pgcrypto'")).rows[0].extversion,'1.3');
@@ -91,6 +92,46 @@ export async function bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword,c
  OR (source='api/skill_registry/v1' AND record_json->>'type' IN ('skill_definition_v1','skill_binding_v1')));
  CREATE POLICY isolated_i1_runtime ON public.facts TO geox_runtime_v1 USING(true) WITH CHECK(true);
  CREATE POLICY isolated_reader ON public.facts FOR SELECT TO geox_i1_isolated_reader_v1 USING(true);`);
+ if(referenceManual){
+  // Existing isolated roles only. The manager may retain the original
+  // reference note and read the exact linked task/receipt. The independent
+  // source/control runtime owns writes, never the manager reference role.
+  const {ensureHumanExecutorRuntime}=await import(pathToFileURL(resolve(root,'apps/server/src/routes/human_executors_v1.ts')).href);
+  const {ensureAoActReceiptTaskGuardV1}=await import(pathToFileURL(resolve(root,'apps/server/src/routes/control_ao_act.ts')).href);
+  const {ensureDerivedSensingStateProjectionV1}=await import(pathToFileURL(resolve(root,'apps/server/src/services/derived_sensing_state_service_v1.ts')).href);
+  const {ensureFieldFertilityStateProjectionV1}=await import(pathToFileURL(resolve(root,'apps/server/src/projections/field_fertility_state_v1.ts')).href);
+  await admin.query(await readFile(resolve(root,'apps/server/db/migrations/2026_06_21_operation_plan_index_v1.sql'),'utf8'));
+  await ensureHumanExecutorRuntime(admin);
+  await ensureDerivedSensingStateProjectionV1(admin);
+  await ensureFieldFertilityStateProjectionV1(admin);
+  await admin.query('CREATE SCHEMA geox_b3a_receipt_v1');
+  await ensureAoActReceiptTaskGuardV1(admin);
+  await admin.query(`
+   CREATE POLICY isolated_manager_manual_reference_note ON public.facts FOR INSERT TO geox_i1_isolated_manager_v1 WITH CHECK(
+    source='manager/field-program/production-measure/v1' AND record_json->>'type'='field_program_note_v1'
+    AND record_json#>'{payload,work_draft}' @> '{"test_only":true,"action_authority":false,"production_eligible":false,"production_measure":{"kind":"SOWING"}}'::jsonb
+    AND record_json#>'{payload,autonomous_creation,manual_request}' IS NOT NULL
+    AND record_json#>>'{payload,created_by_principal_kind}'='SERVICE_ACCOUNT');
+   GRANT SELECT ON public.work_assignment_index_v1,public.work_assignment_audit_v1 TO geox_i1_isolated_manager_v1;
+   GRANT USAGE ON SCHEMA geox_b3a_receipt_v1 TO geox_i1_isolated_manager_v1,geox_runtime_v1;
+   GRANT SELECT ON geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 TO geox_i1_isolated_manager_v1;
+   GRANT SELECT,INSERT ON geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 TO geox_runtime_v1;
+   GRANT SELECT,INSERT,UPDATE ON public.service_team_index_v1,public.human_executor_index_v1,public.work_assignment_index_v1,public.operation_handoff_v1,public.work_assignment_reassign_log_v1,public.work_assignment_audit_v1,public.operation_plan_index_v1,public.derived_sensing_state_index_v1,public.field_fertility_state_v1 TO geox_runtime_v1;
+   GRANT SELECT ON ALL TABLES IN SCHEMA geox_manager_v1 TO geox_runtime_v1;
+   GRANT UPDATE(field_id) ON public.field_index_v1 TO geox_runtime_v1;
+   GRANT UPDATE(season_id) ON public.field_season_index_v1 TO geox_runtime_v1;
+   ALTER TABLE public.field_index_v1 ENABLE ROW LEVEL SECURITY;
+   ALTER TABLE public.field_season_index_v1 ENABLE ROW LEVEL SECURITY;
+   CREATE POLICY isolated_manual_manager_field ON public.field_index_v1 TO geox_i1_isolated_manager_v1 USING(true) WITH CHECK(true);
+   CREATE POLICY isolated_manual_manager_season ON public.field_season_index_v1 TO geox_i1_isolated_manager_v1 USING(true) WITH CHECK(true);
+   CREATE POLICY isolated_manual_runtime_field_read ON public.field_index_v1 FOR SELECT TO geox_runtime_v1 USING(true);
+   CREATE POLICY isolated_manual_runtime_field_lock ON public.field_index_v1 FOR UPDATE TO geox_runtime_v1 USING(true) WITH CHECK(false);
+   CREATE POLICY isolated_manual_runtime_season_read ON public.field_season_index_v1 FOR SELECT TO geox_runtime_v1 USING(true);
+   CREATE POLICY isolated_manual_runtime_season_lock ON public.field_season_index_v1 FOR UPDATE TO geox_runtime_v1 USING(true) WITH CHECK(false);
+   CREATE POLICY isolated_manual_reader_field ON public.field_index_v1 FOR SELECT TO geox_i1_isolated_reader_v1,geox_i1_isolated_installation_v1 USING(true);
+   CREATE POLICY isolated_manual_reader_season ON public.field_season_index_v1 FOR SELECT TO geox_i1_isolated_reader_v1,geox_i1_isolated_installation_v1 USING(true);
+  `);
+ }
  // Actual PG lock-only role preflight. Temporary synthetic row is never
  // committed and never enters facts; no customer field/device is created.
  const lock=await admin.connect();
@@ -118,14 +159,15 @@ export async function bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword,c
   assert.equal((await lock.query("SELECT count(*)::int n FROM public.device_index_v1 WHERE tenant_id='TEST_ONLY-preflight'")).rows[0].n,0);
   console.log('D23_MANAGER_DEVICE_ROW_LOCK_ONLY_PASS',JSON.stringify({lock:true,actual_update_denied:true,temporary_row_rolled_back:true,no_fact:true}));
  }finally{await lock.query('ROLLBACK').catch(()=>{});lock.release();}
- await writeFile(connectionFile,JSON.stringify({schema:'geox.manager.local-isolated-i1-connection.v1',database:db,host,port,secrets}),{flag:'wx',mode:0o600});
- const p=await openManagerLocalIsolatedI1DatabaseV1({connectionFile});await p.close();
+ await writeFile(connectionFile,JSON.stringify({schema:'geox.manager.local-isolated-i1-connection.v1',database:db,host,port,secrets,...(referenceManual?{reference_manual:true}:{})}),{flag:'wx',mode:0o600});
+ const p=await openManagerLocalIsolatedI1DatabaseV1({connectionFile,referenceManual});await p.close();
  console.log('D23_ISOLATED_PG_BOOTSTRAP_OK',JSON.stringify({database:db,host,port,empty_business_database:true,manager_protected_pair_insert_denied:true,reader_read_only:true}));
  }finally{await admin.end();}
 }
-export async function openManagerLocalIsolatedI1DatabaseV1({connectionFile}){
+export async function openManagerLocalIsolatedI1DatabaseV1({connectionFile,referenceManual=false}){
  const info=await lstat(connectionFile);assert(info.isFile()&&!info.isSymbolicLink()&&(info.mode&0o077)===0&&info.size<4096);
- const c=JSON.parse(await readFile(connectionFile,'utf8'));assert.equal(c.schema,'geox.manager.local-isolated-i1-connection.v1');assert.equal(c.database,db);assert.equal(c.host,host);assert.equal(c.port,port);
+ const c=JSON.parse(await readFile(connectionFile,'utf8'));assert.equal(c.schema,'geox.manager.local-isolated-i1-connection.v1');assert.equal(c.database,db);assert.equal(c.host,host);assert.equal(c.port,port);assert.equal(c.reference_manual===true,referenceManual);
+ if(referenceManual)assert(process.env.NODE_ENV==='test'&&process.env.GEOX_RUNTIME_ENV==='test');
  const p=Object.fromEntries(Object.entries(roles).map(([k,r])=>[k,newPool(r,c.secrets[r])]));
  const close=()=>Promise.all(Object.values(p).map(x=>x.end()));
  try{for(const [k,r] of Object.entries(roles))await verify(p[k],r);
@@ -133,6 +175,10 @@ export async function openManagerLocalIsolatedI1DatabaseV1({connectionFile}){
  assert.equal((await p.pool.query("SELECT count(*)::int n FROM public.facts WHERE fact_id='denied-native'")).rows[0].n,0);
  const acl=(await p.readerPool.query("SELECT rolsuper,has_schema_privilege(current_user,'public','CREATE') schema_create,has_table_privilege(current_user,'public.facts','INSERT') writing FROM pg_roles WHERE rolname=current_user")).rows[0];
  assert.deepEqual(acl,{rolsuper:false,schema_create:false,writing:false});
+ if(referenceManual){
+  const acl=(await p.pool.query("SELECT has_schema_privilege(current_user,'public','CREATE') can_create,has_table_privilege(current_user,'public.work_assignment_index_v1','SELECT') assignment_read,has_table_privilege(current_user,'public.work_assignment_index_v1','INSERT') assignment_insert,has_table_privilege(current_user,'public.work_assignment_index_v1','UPDATE') assignment_update,has_table_privilege(current_user,'geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','SELECT') receipt_read,has_table_privilege(current_user,'geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','INSERT') receipt_insert")).rows[0];
+  assert.deepEqual(acl,{can_create:false,assignment_read:true,assignment_insert:false,assignment_update:false,receipt_read:true,receipt_insert:false});
+ }
  return {...p,close};
  }catch(e){await close();throw e;}
 }

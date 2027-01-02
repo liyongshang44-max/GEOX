@@ -104,13 +104,32 @@ export function createManagerManualWorkResourceAdapterV1(config:ManualWorkResour
    const p=livePermit(scope);if(!p)return null;
    const m=structuredClone(await config.material.read(scope)),h=structuredClone(await config.human.read(scope)),now=clock();
    if(!currentSource(m,p,now)||!currentSource(h,p,now)||m.approval_ref===h.approval_ref||m.source_ref===h.source_ref||!validMaterials(m)||!validHumans(h)||!liveInputs(p,m,h))return null;
-   const until=Math.min(p.valid_until_ms,m.valid_until_ms,h.valid_until_ms),entries=new Map<string,{m:MatRow;h:HumanRow;windows:Window[]}>();
+   const until=Math.min(p.valid_until_ms,m.valid_until_ms,h.valid_until_ms),entries=new Map<string,{m:MatRow;h:HumanRow;windows:Window[];effective_quantity:number}>();
    for(const [candidate,k] of Object.entries(kinds)){
     if(!p.allowed_work.some(x=>x.kind===k.kind&&x.quantity_unit===k.unit))continue;
     const mats=m.rows.filter(x=>x.candidate_id===candidate),people=h.rows.filter(x=>x.kind===k.kind&&x.quantity_unit===k.unit);
-    if(mats.length!==1||people.length!==1||mats[0].available_quantity===null)continue;
-    const w=intersect(mats[0],people[0],until,now,allowStarted);
-    if(w.length>0)entries.set(candidate,{m:mats[0],h:people[0],windows:w});
+    if(mats.length!==1||!people.length||mats[0].available_quantity===null||
+       new Set(people.map(r=>r.team_ref)).size!==people.length||new Set(people.map(r=>r.human_capability_ref)).size!==people.length||
+       people.some((r,i)=>people.slice(i+1).some(v=>v.equipment.some(e=>r.equipment.some(z=>z.equipment_ref===e.equipment_ref)))))continue;
+    // The existing source may describe more than one independent crew.
+    // A completely occupied crew is not a competing available resource;
+    // use the uniquely available crew, never an arbitrary tie-break or a
+    // new assignment. Multiple available candidates remain unqualified.
+    const available=people.flatMap(person=>{
+     const w=intersect(mats[0],person,until,now,allowStarted);
+     return w.length?[{person,w}]:[];
+    });
+    if(available.length!==1)continue;
+    const {person,w}=available[0];
+    // The original reference Plan consumes executable modeled resource
+    // capacity, not merely material stock. A proven crew throughput and
+    // original duration already bound the later qualification. Apply the
+    // same bound before planning so a known shortfall does not look feasible.
+    const crewCapacity=person.throughput_quantity_per_hour*person.duration_ms/3600000;
+    if(!Number.isFinite(crewCapacity))continue;
+    const capacity=k.unit==='SEEDS'?Math.floor(crewCapacity):crewCapacity;
+    const effective_quantity=Math.min(mats[0].available_quantity!,capacity);
+    entries.set(candidate,{m:mats[0],h:person,windows:w,effective_quantity});
    }
    // Source identity is stable for this exact independent retained proof,
    // regardless of candidate ordering or advancing time within its window.
@@ -122,7 +141,7 @@ export function createManagerManualWorkResourceAdapterV1(config:ManualWorkResour
   if(!Array.isArray(request.candidate_ids)||request.candidate_ids.length>128||!request.candidate_ids.every(id))return null;
   const {scope,program_fact_id}=request,full={...scope,program_fact_id},x=await current(full);
   if(!x)return null;
-  const rows=[...x.entries].filter(([candidate])=>request.candidate_ids.includes(candidate)).map(([candidate_id,v])=>({candidate_id,resource_ref:v.m.resource_ref,quantity_unit:v.m.quantity_unit,available_quantity:v.m.available_quantity,duration_ms:v.h.duration_ms,windows:v.windows}));
+  const rows=[...x.entries].filter(([candidate])=>request.candidate_ids.includes(candidate)).map(([candidate_id,v])=>({candidate_id,resource_ref:v.m.resource_ref,quantity_unit:v.m.quantity_unit,available_quantity:v.effective_quantity,duration_ms:v.h.duration_ms,windows:v.windows}));
   if(!rows.length||!liveInputs(x.p,x.m,x.h))return null;
   return {scope,program_fact_id,source_ref:x.source_ref,observed_at_ms:Math.min(x.m.observed_at_ms,x.h.observed_at_ms),valid_until_ms:x.until,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows};
  }
@@ -132,7 +151,7 @@ export function createManagerManualWorkResourceAdapterV1(config:ManualWorkResour
    const x=await current(scope,release),line=plan.lines.filter(z=>z.candidate_id===candidate_id),l=line[0],entry=x?.entries.get(candidate_id),now=clock();
    if(!x||!entry||!Object.hasOwn(kinds,candidate_id)||!same({...plan.scope,program_fact_id:plan.program_fact_id},scope)||plan.resource_source_ref!==x.source_ref||line.length!==1||
     l.status!=='CONDITIONAL_SCHEDULE_REFERENCE'||l.engineering_qualification||l.measure.kind!==entry.h.kind||l.quantity_unit!==entry.m.quantity_unit||l.resource_ref!==entry.m.resource_ref||
-    !number(l.required_quantity)||l.required_quantity<=0||l.resource_available_quantity!==entry.m.available_quantity||entry.m.available_quantity!<l.required_quantity||
+    !number(l.required_quantity)||l.required_quantity<=0||l.resource_available_quantity!==entry.effective_quantity||entry.effective_quantity<l.required_quantity||entry.m.available_quantity!<l.required_quantity||
     !l.proposed_window||!window(l.proposed_window)||l.proposed_window.end_ms-l.proposed_window.start_ms!==entry.h.duration_ms||!entry.windows.some(w=>covers(w,l.proposed_window!))||
     l.required_quantity>entry.h.throughput_quantity_per_hour*entry.h.duration_ms/3600000||(!release&&currentPreview.status!=='CURRENT_REFERENCE_PREVIEW')||currentPreview.input_sha256!==plan.source_science_sha256||
     currentPreview.persisted!==release||currentPreview.test_only!==true||currentPreview.production_eligible!==false||currentPreview.action_authority!==false||!Array.isArray(currentPreview.candidates))return [];

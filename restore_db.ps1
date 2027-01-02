@@ -64,7 +64,7 @@ try {
     Invoke-DockerChecked 'CREATE_NEW_ONLY' @('exec', $container, 'createdb', "--username=$DbUser", '--no-password', '--', $DatabaseName) | Out-Null
   }
   $restoreArgs = @('exec', $container, 'pg_restore', '--format=custom', "--username=$DbUser",
-    "--dbname=$DatabaseName", '--no-password', '--single-transaction', '--exit-on-error', '--no-owner')
+    "--dbname=$DatabaseName", '--no-password', '--single-transaction', '--exit-on-error')
   if (-not $CreateDb) { $restoreArgs += @('--clean', '--if-exists') }
   Invoke-DockerChecked 'RESTORE_TRANSACTION' ($restoreArgs + @($archive)) | Out-Null
 } finally {

@@ -84,3 +84,39 @@ test('a persisted mixed-plan WAIT water reason still reaches the independent sch
   const row=logs.mock.calls.find(c=>c.arguments[0]==='LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES');assert(row);const d=JSON.parse(String(row.arguments[1]));assert.equal(d.aggregate_reason,'NO_APPLICABLE_CURRENT_IRRIGATION_REFERENCE');assert.equal(d.candidates[0].candidate_id,'SOWING_REFERENCE');assert.equal(d.candidates[0].status,'CONDITIONAL_SCHEDULE_REFERENCE');assert.equal(d.candidates[0].engineering_reference_present,false);assert.equal(d.next_check_at_ms,now+5000);assert.equal(d.action_authority,false);
  }finally{runtime.stop();await runtime.settled();}
 });
+
+test('same-observation scientific readiness is read immediately after busy work, coalesces latest readiness without changing evidence identity',async()=>{
+ const {createManagerAutonomousVirtualRuntimeV1}=await import('./manager_autonomous_virtual_runtime_v1.js');
+ for(const delay of [0,43522]){
+  let now=1000000,grant=true,checkpoint:AutonomousReferenceCheckpointV1|null=null,ready=false;
+  let notify!:(ref:string,version?:string)=>void,error:unknown,reads:number[]=[],reviewed:string[]=[],actions=0;
+  let started!:()=>void,release!:()=>void;
+  const busy=new Promise<void>(r=>{started=r}),unlocked=new Promise<void>(r=>{release=r});
+  const fail=async()=>{actions++;throw Error('NO_ACTION_AUTHORITY');};
+  const runtime=createManagerAutonomousVirtualRuntimeV1({scope,approval_ref:'science-ready-test',valid_until_ms:now+100000,interval_ms:5000,test_only:true,production_hold:true},{
+   reference:{clock:()=>now,grantCurrent:async()=>grant,readCheckpoint:async()=>checkpoint,
+    persist:async(rev,cp)=>{assert.equal(rev,checkpoint?.revision??0);checkpoint=cp;},
+    readSnapshot:async()=>{reads.push(now-1000000);return {scope,program_fact_id:'p',program_status:'ACTIVE',test_only:true,action_authority:false,production_plan:{program_fact_id:'p',season_id:scope.season_id,sources:{current_science_preview:{status:'CURRENT_REFERENCE_PREVIEW',action_authority:false,test_only:true,production_eligible:false,persisted:false,candidates:ready?[{candidate_id:'IRRIGATION_REVIEW',action_authority:false,measure:{}}]:[]}}}};},
+    projectSeasonPlan:async()=>{if(reads.length===1){started();await unlocked;}return null;}},
+   virtual:{clock:()=>now,grantCurrent:async()=>false,claim:fail,finish:fail},resolveVirtualInputs:async cp=>{reviewed.push(cp.source_event_ref!);return null;},applyModeledReceipt:fail,
+   subscribe:fn=>{notify=fn;fn('obs1');return()=>{};},onOutcome(){actions++;},onError(e){error=e;}
+  });
+  try{
+   runtime.start();await busy;
+   if(!delay){release();await runtime.settled();}
+   now+=1000;ready=true;
+   notify('obs1'); // old repeated observation must not force a reread
+   if(!delay){await runtime.settled();assert.deepEqual(reads,[0]);}
+   notify('obs1','a'.repeat(64));notify('obs1','a'.repeat(64));notify('obs1','b'.repeat(64));
+   if(delay){now=1000000+delay;release();}
+   await runtime.settled();assert.ifError(error);
+   assert.deepEqual(reads,[0,delay||1000]);assert.deepEqual(reviewed,['obs1']);assert.equal((checkpoint as AutonomousReferenceCheckpointV1|null)?.source_event_ref,'obs1');
+   assert.equal((checkpoint as AutonomousReferenceCheckpointV1|null)?.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');
+   assert.equal((checkpoint as AutonomousReferenceCheckpointV1|null)?.action_authority,false);
+   now+=1000;notify('obs1','c'.repeat(64));await runtime.settled();
+   assert.deepEqual(reads,[0,delay||1000,(delay||1000)+1000]);assert.deepEqual(reviewed,['obs1','obs1']);
+   const before=reads.length;grant=false;notify('obs1','d'.repeat(64));await runtime.settled();
+   assert.equal(reads.length,before);assert.equal((checkpoint as AutonomousReferenceCheckpointV1|null)?.state,'STOPPED');assert.equal(actions,0);
+  }finally{release();runtime.stop();await runtime.settled();}
+ }
+});

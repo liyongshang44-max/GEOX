@@ -14,10 +14,15 @@ import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_a
 import {createManagerAutonomousProductTrialV1} from '../src/services/manager_autonomous_product_trial_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-const [root,phase]=process.argv.slice(2);assert(['first','resume'].includes(phase));const input=JSON.parse(await readFile(join(root,'input.json'),'utf8'));assert(input.test_only&&input.production_hold);const active=input.active_irrigation===true;
+import {composeLocalCustomerAutonomousTrialV1} from '../../../scripts/product/e2e01/manager-local-customer-host.mjs';
+import {prepareManagerLocalIsolatedAutonomyV1} from '../../../scripts/product/e2e01/manager-local-isolated-autonomy.mjs';
+import {d40ManualSowingOwnerAdmission} from './manager_local_manual_sowing_admission_fixture.mjs';
+const [root,phase]=process.argv.slice(2);assert(['first','resume'].includes(phase));const input=JSON.parse(await readFile(join(root,'input.json'),'utf8'));assert(input.test_only&&input.production_hold);const active=input.active_irrigation===true,reference=input.reference_only===true;assert(!active||!reference);const manualEmpty=input.manual_request_empty===true;assert(!manualEmpty||reference);
 const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite(join(root,'db'));
 const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};let queue=Promise.resolve();const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>release=ok);await prior;return {query,release};}};
 const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=new Date(input.until+60000).toISOString(),owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY product restart',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-restart-owner',expires_at:expires,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS']};
+const manualOwned=manualEmpty?d40ManualSowingOwnerAdmission({now:input.created,lead_ms:90000,window_ms:70000,duration_ms:30000,missing_source:true,missing_resources:true}):null;
+if(manualOwned){owner.approval_ref=manualOwned.approval_ref;owner.field_grants.push('READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD');}
 const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id,scope={...profile.scope,field_id:A,season_id:'TEST_ONLY-season',program_id:'TEST_ONLY-program'},program_fact_id='TEST_ONLY-program-fact',exact={...scope,program_fact_id},actor='fdw_'+subject,device=active?'TEST_ONLY-rootzone-scenario-probe':'TEST_ONLY-restart-soil-probe',tank='TEST_ONLY-water-reservoir',station='TEST_ONLY-weather-station';
 const p={fact_id:program_fact_id,occurred_at:new Date(input.created).toISOString(),source:'manager/field-program/v1',payload:{...scope,crop_code:'CORN',status:'DRAFT',name:'TEST_ONLY restart',created_ts:input.created,updated_ts:input.created,goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},targets:{yield_kg_per_ha:10000,seasonal_irrigation_mm:null,planned_area_ha:10,yield_target_basis:{product_type:'GRAIN_MAIZE',moisture_pct:null,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null}};
 if(active){const sowDate=new Date(input.created-80*86400000).toISOString().slice(0,10);Object.assign(p.payload,{manager_reported_sowing:{earliest_date:sowDate,latest_date:sowDate},crop_skill_snapshot:builtinCropSkillV1('CORN'),variety_code:'TEST_ONLY-virtual-maize-cultivar'});p.payload.targets.planned_area_ha=20;p.payload.constraints.max_irrigation_mm_per_day=85;}
@@ -26,10 +31,10 @@ if(phase==='first'){
  await query('INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,area_ha,area_m2,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,10,100000,\'ACTIVE\',$5,$5)',[scope.tenant_id,scope.project_id,scope.group_id,A,input.created]);
  await query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,'CORN','2025-01-01','2035-12-31','PLANNED',$4,$4)",[scope.tenant_id,A,scope.season_id,input.created]);
  await query('INSERT INTO public.facts VALUES($1,$2::timestamptz,$3,$4::jsonb)',[p.fact_id,p.occurred_at,p.source,JSON.stringify({type:'field_program_v1',payload:p.payload})]);
- if(active){const polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.208,52.1],[5.208,52.104],[5.2,52.104],[5.2,52.1]]]};await query('INSERT INTO public.field_polygon_v1 VALUES($1,$2,$3::jsonb,$4)',[scope.tenant_id,A,JSON.stringify(polygon),input.created]);await query('UPDATE public.field_index_v1 SET area_ha=20,area_m2=200000,geojson_json=$1::jsonb WHERE tenant_id=$2 AND field_id=$3',[JSON.stringify(polygon),scope.tenant_id,A]);}
+ if(active||reference){const polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.208,52.1],[5.208,52.104],[5.2,52.104],[5.2,52.1]]]};await query('INSERT INTO public.field_polygon_v1 VALUES($1,$2,$3::jsonb,$4)',[scope.tenant_id,A,JSON.stringify(polygon),input.created]);await query('UPDATE public.field_index_v1 SET area_ha=20,area_m2=200000,geojson_json=$1::jsonb WHERE tenant_id=$2 AND field_id=$3',[JSON.stringify(polygon),scope.tenant_id,A]);}
  await db.exec(await readFile(new URL('../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
  await db.exec('CREATE TABLE IF NOT EXISTS device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id)); CREATE TABLE IF NOT EXISTS device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint)');
- for(const d of active?[device,tank,station]:[device])await query('INSERT INTO public.device_binding_index_v1 VALUES($1,$2,$3,$4)',[scope.tenant_id,d,A,input.created]);
+ for(const d of reference?[]:active?[device,tank,station]:[device])await query('INSERT INTO public.device_binding_index_v1 VALUES($1,$2,$3,$4)',[scope.tenant_id,d,A,input.created]);
 }
 const manager={...profile.scope,field_id:A,actor_id:actor,action:'WRITE_FIELD_PROGRAM',credential_ref:'TEST_ONLY-manager-credential',mapping_version:'fdw-local-mapping-v1'},readManager={...manager,action:'READ_FIELD_PROGRAM'};
 let emitted=null,service=null,hostError=null,preparations=0,activeEffects=[],activeOutcomes=[];
@@ -70,11 +75,42 @@ const prepareActive=async(consent,current,retained)=>{
   subscribe(fn){notify=fn;fn(latest);return ()=>{notify=null;timers.forEach(clearTimeout);};},onOutcome(o){activeOutcomes.push({status:o.status,reason:o.reason??null,receipt_id:o.receipt?.receipt_id??null});},onError(e){hostError=e;console.error('PRODUCT_ACTIVE_RESTART_HOST_ERROR',e.message);}
  }};
 };
-const composition={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,resolve(s,a){if(digest(s)!==digest(exact)||a!==actor||Date.now()>=input.until)return null;return {scope:exact,actor_id:actor,owner_ref:'TEST_ONLY-restart-owner',valid_until_ms:input.until,max_runtime_ms:180000,interval_ms:1000,max_model_water_m3:active?12000:1,max_model_operations:active?2:1,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};},prepare:(c,current)=>prepare(c,current,null),recovery:{list:()=>[{scope:exact,actor_id:actor}],prepare}};
+// Use the actual common customer runtime and independent weather adapter in
+// the no-device lane, with no device registration, action, extra START or
+// test-script scheduling of an agricultural task.
+let referenceRuntime=null,admitted=true;
+if(reference){
+ const weather={field_id:A,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',boundary_mode:'CURRENT_SAVED_BOUNDARY',status:'ACTIVE',approval_ref:'TEST_ONLY-restart-weather',valid_until:new Date(input.until).toISOString()};
+ owner.r2_field_weather_source=weather;
+ const readAdmission=()=>admitted?(manualOwned?{...manualOwned,simulated_weather:true}:{approval_ref:owner.approval_ref,expires_at:new Date(input.until).toISOString(),reference_only:true,continuous_reference:true,simulated_weather:true,max_runtime_ms:180000}):null;
+ const readPolicy=()=>admitted?owner:{...owner,status:'REVOKED'};
+ referenceRuntime=prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:weather});
+}
+const composition=reference?composeLocalCustomerAutonomousTrialV1({customer:profile,pool,readPolicy:()=>admitted?owner:{...owner,status:'REVOKED'},referenceRuntime:referenceRuntime.referenceRuntime}):{mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,resolve(s,a){if(digest(s)!==digest(exact)||a!==actor||Date.now()>=input.until)return null;return {scope:exact,actor_id:actor,owner_ref:'TEST_ONLY-restart-owner',valid_until_ms:input.until,max_runtime_ms:180000,interval_ms:1000,max_model_water_m3:active?12000:1,max_model_operations:active?2:1,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};},prepare:(c,current)=>prepare(c,current,null),recovery:{list:()=>[{scope:exact,actor_id:actor}],prepare}};
 const app=Fastify(),credential='TEST_ONLY-restart-manager-token';
 const managerAuth={async authorize(token,field,action){assert.equal(token,credential);assert.equal(field,A);assert(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'].includes(action));return {...manager,action};},assertCurrent(g,field,action){assert.equal(g.actor_id,actor);assert.equal(g.credential_ref,manager.credential_ref);assert.equal(field,A);assert.equal(g.action,action);assert.equal(owner.status,'ACTIVE');}};
 registerManagerAutonomousProductTrialV1(app,pool,managerAuth,composition);const route='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
 const read=async()=>{const r=await app.inject({method:'GET',url:route,headers:{authorization:'Bearer '+credential}});assert.equal(r.statusCode,200,r.body);return r.json().item;};
+if(reference&&phase==='resume'&&composition.recovery){
+ assert.deepEqual(await composition.recovery.list(),[{scope:exact,actor_id:actor}]);admitted=false;assert.deepEqual(await composition.recovery.list(),[]);admitted=true;
+ if(manualEmpty){
+  // A retained unknown prior work note, including one without a valid
+  // payload, is a conservative reconciliation blocker. Never create a
+  // fake successful request or allow recovery of it.
+  const note={type:'field_program_note_v1',payload:{...scope,author_id:actor}};
+  await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',['TEST_ONLY-unreconciled-note',new Date().toISOString(),'manager/field-program/production-measure/v1',JSON.stringify(note)]);
+  assert.deepEqual(await composition.recovery.list(),[]);
+  await query('DELETE FROM public.facts WHERE fact_id=$1',['TEST_ONLY-unreconciled-note']);
+  await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',['TEST_ONLY-unreconciled-soil-note',new Date().toISOString(),'manager/field-program/soil-work/v1',JSON.stringify(note)]);
+  assert.deepEqual(await composition.recovery.list(),[]);
+  await query('DELETE FROM public.facts WHERE fact_id=$1',['TEST_ONLY-unreconciled-soil-note']);
+  await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',['TEST_ONLY-foreign-note',new Date().toISOString(),'manager/field-program/production-measure/v1',JSON.stringify({...note,payload:{...note.payload,field_id:'TEST_ONLY-other-field'}})]);
+  assert.deepEqual(await composition.recovery.list(),[{scope:exact,actor_id:actor}]);
+  await query('DELETE FROM public.facts WHERE fact_id=$1',['TEST_ONLY-foreign-note']);
+  console.log('PASS_MANUAL_RECOVERY_PRIOR_NOTE_RECONCILIATION_BLOCK_TWO_LANES_FOREIGN_FIELD_UNAFFECTED');
+ }
+}
+referenceRuntime?.start();
 await app.ready(); // boot hook starts recovery without a browser or POST
 
 const wait=async fn=>{const end=Date.now()+80000;while(Date.now()<end){if(hostError)throw hostError;const r=await fn();if(r)return r;await new Promise(r=>setTimeout(r,250));}throw Error('PRODUCT_RESTART_TIMEOUT '+JSON.stringify({phase,active,emitted,activeEffects,activeOutcomes,checkpoint:await model(),receipts:await receipts(),lifecycle:await read()}));};
@@ -83,18 +119,28 @@ const model=async()=>{const r=(await query("SELECT record_json#>'{payload,body,e
 try{
  if(phase==='first'){
   const started=await app.inject({method:'POST',url:route,headers:{authorization:'Bearer '+credential},payload:{action:'START',program_fact_id,confirm_simulation:true}});assert.equal(started.statusCode,200,started.body);
-  const cp=await wait(async()=>{const x=await model();return x?.source_event_ref===emitted&&(active?x.state==='REVIEW_REQUIRED'&&(await receipts()).length===1:x.state==='WAIT')?x:null;});
-  const accepted=await read();assert.equal(accepted.state,'RUNNING');await writeFile(join(root,'first.json'),JSON.stringify({pid:process.pid,approval_ref:cp.approval_ref,revision:cp.revision,source:emitted,consent_until:accepted.valid_until_ms,preparations,first_receipt:active?(await receipts())[0].receipt_id:null,test_only:true}));
+  const cp=await wait(async()=>{const x=await model();return reference?x?.environment_reference?.status==='RETAINED_WEATHER_REFERENCE'&&x.state==='WAIT'?x:null:x?.source_event_ref===emitted&&(active?x.state==='REVIEW_REQUIRED'&&(await receipts()).length===1:x.state==='WAIT')?x:null;});
+  const accepted=await read();assert.equal(accepted.state,'RUNNING');if(manualEmpty){assert.equal(accepted.manual_work_request,true);assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source IN ('manager/field-program/production-measure/v1','manager/field-program/soil-work/v1')")).rows[0].n,0);}await writeFile(join(root,'first.json'),JSON.stringify({pid:process.pid,approval_ref:cp.approval_ref,revision:cp.revision,source:emitted,first_weather_result_sha256:reference?cp.environment_reference.trace.result_sha256:null,consent_until:accepted.valid_until_ms,preparations,first_receipt:active?(await receipts())[0].receipt_id:null,test_only:true}));
   await new Promise(()=>{});throw Error('EXPECTED_SIGKILL');
  }
  const first=JSON.parse(await readFile(join(root,'first.json'),'utf8'));assert.notEqual(first.pid,process.pid);
+ if(reference&&!composition.recovery){const held=await read();assert.fail('NORMAL_REFERENCE_BOOT_RECOVERY_MISSING: '+held.state+' '+held.reason);}
+
  if(active)await wait(async()=>activeEffects.length===2&&(await receipts()).length===2);
- await wait(async()=>{const cp=await model();return cp?.source_event_ref===emitted&&cp.revision>first.revision&&cp.state==='WAIT'?cp:null;});
- const cp=await wait(async()=>{const x=await model();return x?.source_event_ref===emitted&&x.revision>first.revision&&x.state==='WAIT'?x:null;});assert.equal(cp.approval_ref,first.approval_ref);assert.notEqual(emitted,first.source);
+ const cp=await wait(async()=>{const x=await model();return x&&x.revision>first.revision&&x.state==='WAIT'&&(reference?x.environment_reference?.status==='RETAINED_WEATHER_REFERENCE'&&x.environment_reference.trace.result_sha256!==first.first_weather_result_sha256:x.source_event_ref===emitted)?x:null;});assert.equal(cp.approval_ref,first.approval_ref);if(!reference)assert.notEqual(emitted,first.source);
  const count=await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'");assert.equal(count.rows[0].n,1);assert.equal((await read()).valid_until_ms,first.consent_until);
  const stop=createManagerAutonomousProductTrialV1(pool,composition);await stop.revoke(manager,p,()=>assert(owner.status==='ACTIVE'));await stop.close();
  const terminal=await wait(async()=>{const s=await read();return s.state==='STOPPED'?s:null;});
- const recorded=await receipts();if(active){assert.equal(recorded.length,2);assert.equal(recorded[0].receipt_id,first.first_receipt);assert.equal(activeEffects.length,2);assert.equal(activeEffects[0].receipt_id,first.first_receipt);assert.notEqual(activeEffects[1].receipt_id,first.first_receipt);assert(activeOutcomes.some(o=>o.status==='REPLAY'&&o.receipt_id===first.first_receipt));}
- await writeFile(join(root,'final.json'),JSON.stringify({status:active?'PASS_ACTIVE_PRODUCT_SIGKILL_REPLAY_AND_NEXT_INDEPENDENT_ACTION_TEST_ONLY':'PASS_NORMAL_PRODUCT_SIGKILL_BOOT_RECOVERY_SAME_CONSENT_TEST_ONLY',first_pid:first.pid,resumed_pid:process.pid,approval_ref:cp.approval_ref,first_revision:first.revision,resumed_revision:cp.revision,independent_raw_observations:[first.source,emitted],user_authorizations:1,manager_actions_during_background:0,actual_process_restart:true,boot_recovery_route:true,modeled_receipts:recorded,modeled_effects:activeEffects,modeled_outcomes:activeOutcomes,actual_scientific_action_established:false,actual_customer_acceptance:false,physical_execution:false,test_only:true,production_hold:true,terminal_state:terminal.state,terminal_reason:terminal.reason}));
+ const recorded=await receipts();
+ let referenceEvidence={};
+ if(reference){
+  const device_bindings=(await query('SELECT count(*)::int n FROM public.device_binding_index_v1')).rows[0].n;
+  const raw_device_facts=(await query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type' IN ('raw_telemetry_v1','device_observation_v1')")).rows[0].n;
+  assert.deepEqual(await composition.recovery.list(),[]);assert.equal(recorded.length,0);assert.equal(device_bindings,0);assert.equal(raw_device_facts,0);
+  if(manualEmpty){assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source IN ('manager/field-program/production-measure/v1','manager/field-program/soil-work/v1')")).rows[0].n,0);}
+  referenceEvidence={...(manualEmpty?{manual_permit_present:true,manual_work_notes:0,unknown_prior_note_recovery_denied:true,prior_soil_note_recovery_denied:true,foreign_field_not_blocked:true}:{}),first_weather_result_sha256:first.first_weather_result_sha256,resumed_weather_result_sha256:cp.environment_reference.trace.result_sha256,device_bindings,raw_device_facts};
+ }
+ if(active){assert.equal(recorded.length,2);assert.equal(recorded[0].receipt_id,first.first_receipt);assert.equal(activeEffects.length,2);assert.equal(activeEffects[0].receipt_id,first.first_receipt);assert.notEqual(activeEffects[1].receipt_id,first.first_receipt);assert(activeOutcomes.some(o=>o.status==='REPLAY'&&o.receipt_id===first.first_receipt));}
+ await writeFile(join(root,'final.json'),JSON.stringify({status:reference?'PASS_NO_DEVICE_REFERENCE_SIGKILL_BOOT_RECOVERY_SAME_CONSENT_TEST_ONLY':active?'PASS_ACTIVE_PRODUCT_SIGKILL_REPLAY_AND_NEXT_INDEPENDENT_ACTION_TEST_ONLY':'PASS_NORMAL_PRODUCT_SIGKILL_BOOT_RECOVERY_SAME_CONSENT_TEST_ONLY',first_pid:first.pid,resumed_pid:process.pid,approval_ref:cp.approval_ref,first_revision:first.revision,resumed_revision:cp.revision,independent_raw_observations:reference?[]:[first.source,emitted],...referenceEvidence,user_authorizations:1,manager_actions_during_background:0,actual_process_restart:true,boot_recovery_route:true,modeled_receipts:recorded,modeled_effects:activeEffects,modeled_outcomes:activeOutcomes,actual_scientific_action_established:false,actual_customer_acceptance:false,physical_execution:false,test_only:true,production_hold:true,terminal_state:terminal.state,terminal_reason:terminal.reason}));
  console.log('PASS_NORMAL_PRODUCT_SIGKILL_BOOT_RECOVERY_SAME_CONSENT_TEST_ONLY');
-}finally{await app.close();await db.close();}
+}finally{await app.close();await referenceRuntime?.close();await db.close();}

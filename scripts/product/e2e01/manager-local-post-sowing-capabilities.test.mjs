@@ -164,7 +164,7 @@ test('an independently ready original irrigation observation is delivered before
   refresh:async()=>{if(harvestBlocked){harvestEntered?.();await new Promise(r=>releaseHarvest=r);}},close:waitOnly,latestObservationRef:waitOnly,planning:{mode:'TEST_ONLY',readSimulatedResources:waitOnly},harvestModel:{readCurrentQualifications:waitOnly,readCurrentSelection:waitOnly,runClaim:waitOnly,emitCommittedRaw:waitOnly,observationCurrent:()=>live,current:{grantCurrent:()=>live,windowCurrent:waitOnly,stateCurrent:waitOnly,runCurrent:waitOnly},observation:{db:{},bindings:[{test_only:true}]}}};
  const registry={IRRIGATION:{...flags,kind:'IRRIGATION',supportsPolicy:()=>live,preparePorts:async()=>water},HARVEST:{...flags,kind:'HARVEST',supportsPolicy:()=>live,preparePorts:async()=>harvest}};
  const p=createManagerLocalPostSowingCapabilityPortsV1({registry,infrastructure:{readerPool:{query:async(_q,[id])=>({rows:rows.has(id)?[rows.get(id)]:[]})}},profile,consent:c,current:()=>live,serviceCurrent:async()=>live,readAdmission:()=>({modeled_work:policy}),installation:{readDeviceBinding:async()=>({device_id:device,field_bound_ts_ms:now-1})},service:{},readSettledSowingOrigin:async()=>origin,readCurrentProgram:waitOnly,readCurrentThermalIdentity:waitOnly,readCurrentSnapshot:waitOnly,readModeledSowingEffectProof:async()=>proof,readModeledJointPEffectCurrent:async()=>true});
- const signals=[],receiptRef=ref=>{signals.push(ref);assert.equal(p.latestObservationRef(),ref);};
+ const signals=[],versions=[],receiptRef=(ref,version)=>{signals.push(ref);versions.push(version);assert.match(version,/^[a-f0-9]{64}$/);assert.equal(p.latestObservationRef(),ref);};
  const entered=new Promise(r=>harvestEntered=r),initial=p.refresh(receiptRef);await entered;
  try{
   assert.deepEqual(signals,[obs],'science ready notification must not wait for the independent harvest source');
@@ -173,7 +173,10 @@ test('an independently ready original irrigation observation is delivered before
  await p.refresh(receiptRef);assert.deepEqual(signals,[obs],'same ready source does not repeatedly trigger work');
  held=true;await p.refresh(receiptRef);assert.deepEqual(signals,[obs]);held=false;
  await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs],'same observation may be re-evaluated after an actual science hold');
- foreign=true;await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs]);foreign=false;
- rows.delete(raw);await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs],'missing original raw denies notification');
- rows.set(raw,row);live=false;await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs]);assert.equal(p.latestObservationRef(),null);await p.close();
+ assert.equal(versions[0],versions[1]);
+ ready.stageKc.crop_water_use_sha256='sha256:'+'b'.repeat(64);
+ await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs,obs]);assert.notEqual(versions[2],versions[1]);
+ foreign=true;await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs,obs]);foreign=false;
+ rows.delete(raw);await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs,obs],'missing original raw denies notification');
+ rows.set(raw,row);live=false;await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs,obs]);assert.equal(p.latestObservationRef(),null);await p.close();
 });

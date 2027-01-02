@@ -2,6 +2,7 @@ import {cropThermalReferencesChangedV1} from "../../../../packages/crop-skills/s
 import {compareDeclaredResourceWindowV1,planResourceAdvisoryV1,projectManagerAffectedWorkV1,overlapsSowingWorkDateV1} from "../domain/program/manager_plan_resource_review_v1.js";
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
+import {readBoundWorkerAssignmentStatusV1} from "../domain/program/manager_manual_modeled_effect_v1.js";
 import {listMeasureReviewsV1,reviewInputV1,validManualRequestFeedbackV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
 import {fieldWeatherLocationFromReaderV1,type ManagerFieldObserveContextConfigV1} from "./manager_field_observe_context_v1.js";
 import {fieldWeatherDisplayDeadlineV1,validExactFieldWeatherGridV1} from "../services/weather_provider_v1.js";
@@ -861,7 +862,9 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;canWrite=false;}
    const manualOrigin=work.draft.autonomous_creation?.manual_request?work.draft.autonomous_creation:null;
    const manualCurrent=()=>!!manualOrigin&&manualOrigin.manual_request!.valid_until_ms>Date.now()&&sources?.manualWorkRequestCurrent?.(a,program,work_id,manualOrigin)===true;
-   const editable=canWrite&&(!work.draft.autonomous_creation||manualCurrent())&&program.fact_id===work.draft.program_fact_id&&program.payload.status==="DRAFT"&&
+   const workerAssignment=manualOrigin?.manual_request?.release&&work.draft.production_measure.kind==="SOWING"?
+     await readBoundWorkerAssignmentStatusV1(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,season_id:work.draft.season_id,program_id,program_fact_id:work.draft.program_fact_id},work):null;
+   const editable=canWrite&&!workerAssignment&&(!work.draft.autonomous_creation||manualCurrent())&&program.fact_id===work.draft.program_fact_id&&program.payload.status==="DRAFT"&&
      !!period&&["PLANNED","ACTIVE"].includes(period.status);
    const all=await listMeasureReviewsV1(c,w.scope,program_id),present=all.get(work_id),events=present?.events??[];
    const edited=await recordProductionMeasureFeedbackV1(c,w.scope,program_id,work_id,undefined,w.ports,false,works);
@@ -874,7 +877,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     !all.get(x.fact_id)?.events.length&&![...all.values()].some(r=>r.events.some(e=>e.input.action==="REVISE"&&e.input.successor_id===x.fact_id)));
    const state=present?.state??{status:"OPEN" as const,last_id:null,pause_id:null,recheck_id:null,observation_on:null};
    const view=()=>({program_id,program_fact_id:work.draft.program_fact_id,season_id:work.draft.season_id,work_id,editable:editable&&!edited,
-    events,state,inspections:selectable,recheck_inspections:selectableRecheckInspectionsV1(state,events,selectable),
+    events,state,...(workerAssignment?{worker_assignment_status:workerAssignment}:{}),inspections:selectable,recheck_inspections:selectableRecheckInspectionsV1(state,events,selectable),
     successors:manualOrigin?[]:currentSuccessors.map(x=>({id:x.fact_id,date:x.draft.declared_work_window?.start_date??null})),...(manualOrigin?{manual_request:manualOrigin.manual_request,manual_request_window:manualOrigin.conditional_window,manual_request_resource_ref:manualOrigin.resource_source_ref,feedback_semantics:'MANAGER_DECLARATION_NOT_EXECUTION_ACCEPTANCE',allowed_actions:['OBSERVE','CANCEL','COMPLETE'],actual_consumption:null,actual_operating_result:null}:{}),action_authority:false});
    const check=async()=>{
     current();
@@ -886,6 +889,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     authority.assertCurrent(fresh,field,"READ_FIELD_WORK_RECORD");current();
    };
    if(!write){await check();return view();}
+   if(workerAssignment)hold("MANUAL_REQUEST_WORKER_FEEDBACK_OWNS_RESULT");
    if(!editable||edited)hold("MEASURE_REVIEW_NOT_CURRENT");
    const input=reviewInputV1.parse(req.body);
    if(!validManualRequestFeedbackV1(manualOrigin??undefined,input,Date.now()))hold('MANUAL_REQUEST_FEEDBACK_INVALID');

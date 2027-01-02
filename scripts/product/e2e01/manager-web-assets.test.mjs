@@ -74,6 +74,21 @@ test('R2 launch preflight requires an exact source and output receipt',t=>{
  writeFileSync(join(assets,'entry-1.js'),'changed after build');
  assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide'),/WEB_BUILD_OUTPUT_DIGEST_MISMATCH/);
 });
+test('unchanged dirty source survives a Git object abbreviation change, while source edits still require rebuild',t=>{
+ const {dir,dist,git,source}=sourceFixture(t);
+ writeFileSync(source,'dirty candidate');
+ git('config','core.abbrev','7');
+ const before=managerWebSourceIdentity(dir);
+ writeManagerWebBuildReceipt(dir,dist,'r2-decide',before);
+ // Fetching unrelated objects can increase Git's automatic abbreviation length.
+ // The actual source/tree/HEAD and built output have not changed.
+ git('config','core.abbrev','12');
+ assert.deepEqual(managerWebSourceIdentity(dir),before);
+ assert.deepEqual(verifyManagerWebBuild(dir,dist,'r2-decide',{allowDirty:true}),readManagerWebAssets(dist));
+ writeFileSync(source,'real source edit');
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide',{allowDirty:true}),/WEB_BUILD_SOURCE_VERSION_MISMATCH/);
+});
+
 test('a fresh clean checkout at a different exact HEAD cannot reuse the old UI',t=>{
  const {dir,dist,git,source}=sourceFixture(t);
  writeManagerWebBuildReceipt(dir,dist,'r2-decide',managerWebSourceIdentity(dir));

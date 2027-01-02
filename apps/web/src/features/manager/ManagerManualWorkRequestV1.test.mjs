@@ -4,8 +4,8 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 const src=ts.createSourceFile('ManagerDecisionWorkbenchV1.tsx',readFileSync(new URL('./ManagerDecisionWorkbenchV1.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const fn=(name)=>src.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(src);
-const js=ts.transpileModule(fn('validManualWorkRead')+'\n'+fn('manualCompletionEvidence'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-const {validManualWorkRead,manualCompletionEvidence}=new Function('id','isSha',js+'\nreturn {validManualWorkRead,manualCompletionEvidence};')(s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(s),s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s));
+const js=ts.transpileModule(fn('validManualWorkRead')+'\n'+fn('manualCompletionEvidence')+'\n'+fn('manualRequestDeliveryReadoutV1'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+const {validManualWorkRead,manualCompletionEvidence,manualRequestDeliveryReadoutV1}=new Function('id','isSha',js+'\nreturn {validManualWorkRead,manualCompletionEvidence,manualRequestDeliveryReadoutV1};')(s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(s),s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s));
 const now=Date.parse('2026-12-28T10:00:00Z'),window={start_ms:now-60000,end_ms:now+60000},day='2026-12-28',m={semantics:'SYSTEM_REQUEST_FOR_HUMAN_EXECUTION_TEST_ONLY',qualification_ref:'qualified',qualification_sha256:'a'.repeat(64),human_capability_ref:'human',source_ref:'independent-source',requested_quantity:10,quantity_unit:'KG_PRODUCT',valid_until_ms:now+120000,test_only:true,physical_execution:false,action_authority:false,real_method_qualification:false};
 test('existing request read contract is strict and never treats a plain plan or unsafe flags as a request',()=>{
  assert.equal(validManualWorkRead(m,window,'resource'),true);
@@ -26,4 +26,10 @@ test('current observed release requires an explicit world-clock completion insta
  assert.deepEqual(manualCompletionEvidence(m2,window,day,'9','record',now,completed_at),{actual_quantity:9,quantity_unit:'KG_PRODUCT',evidence_ref:'record',completed_at});
  for(const instant of [undefined,new Date(release.released_at_ms-1).toISOString(),new Date(now+1).toISOString(),new Date(window.end_ms).toISOString(),'2026-12-28T10:00:00'])assert.equal(manualCompletionEvidence(m2,window,day,'9','record',now,instant),null);
  assert.equal(manualCompletionEvidence(m,window,day,'9','record',now,completed_at),null);
+});
+
+test('an original human request never proves assignment, delivery or acceptance',()=>{
+ assert.deepEqual(manualRequestDeliveryReadoutV1(null),{assignment:'待指派负责人',delivery:'送达未核实',acceptance:'接单未核实'});
+ assert.deepEqual(manualRequestDeliveryReadoutV1('staff'),{assignment:'负责人已声明（未核实指派）',delivery:'送达未核实',acceptance:'接单未核实'});
+ for(const unknown of [undefined,'',{},0])assert.deepEqual(manualRequestDeliveryReadoutV1(unknown),{assignment:'负责人未核实',delivery:'送达未核实',acceptance:'接单未核实'});
 });

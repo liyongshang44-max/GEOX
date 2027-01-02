@@ -61,10 +61,37 @@ test('independently retained current material and human/ordinary machinery capac
  pl=await plan(preview);await supplyScience(pl);assert.equal((await qualify(pl)).length,1);
  // Human capacity insufficient within independent available work slot.
  human=await store('human',{...humanBody,source_version:'v2',rows:humanBody.rows.map(x=>x.kind==='BASE_FERTILIZATION'?{...x,throughput_quantity_per_hour:100}:x)});
- pl=await plan(preview);await supplyScience(pl);assert.equal((await qualify(pl)).length,0);
+ pl=await plan(preview);assert.equal(pl.lines[0].status,'HOLD_SHORTFALL');
+ assert.equal(pl.lines[0].resource_available_quantity,100*30000/3600000);
+ await supplyScience(pl);assert.equal((await qualify(pl)).length,0);
+ // The known fertilization shortfall must not stop the independent feasible
+ // sowing line even though both refer to a crew with an overlapping window.
+ const independentPreview={...preview,candidates:[base,sow]},independentPlan=await plan(independentPreview);
+ assert.equal(independentPlan.lines.find(x=>x.candidate_id===base.candidate_id).status,'HOLD_SHORTFALL');
+ assert.equal(independentPlan.lines.find(x=>x.candidate_id===sow.candidate_id).status,'CONDITIONAL_SCHEDULE_REFERENCE');
+ science=await store('science',{...source('TEST_ONLY-independent-sowing-science'),semantics:'INDEPENDENT_TEST_ONLY_SCIENTIFIC_REFERENCE_PROOF',real_method_qualification:false,candidate_id:sow.candidate_id,plan_semantic_sha256:independentPlan.semantic_sha256,source_science_sha256:independentPlan.source_science_sha256,source_candidate_result_sha256:sow.source_result_sha256,source_evidence_sha256:digest('independent sowing proof'),measure_sha256:digest(sow.measure)});
+ assert.equal((await adapter.readCurrentQualifications(scope,independentPlan,sow.candidate_id,independentPreview)).length,1);
  // Actual current commitment occupies the entire independent window.
  human=await store('human',{...humanBody,source_version:'v3',rows:humanBody.rows.map(x=>x.kind==='BASE_FERTILIZATION'?{...x,commitments:[win]}:x)});
  assert.equal((await plan(preview)).lines[0].status,'AWAIT_RESOURCE');
+ // Independently retained alternatives: select the only current available
+ // crew, not the occupied one. Ambiguity and duplicate identities remain HOLD.
+ const originalCrew=humanBody.rows.find(x=>x.kind==='BASE_FERTILIZATION'),alternate={...originalCrew,team_ref:'crew-B',human_capability_ref:'crew-B-fertilization-capability',equipment:originalCrew.equipment.map(e=>({...e,equipment_ref:'alternate-trailer',availability_ref:'alternate-ready'}))};
+ human=await store('human',{...humanBody,source_version:'crew-choice',rows:[...humanBody.rows.map(x=>x.kind==='BASE_FERTILIZATION'?{...x,commitments:[win]}:x),alternate]});
+ const choicePlan=await plan(preview);await supplyScience(choicePlan);
+ const [choice]=await qualify(choicePlan);assert(choice);assert.equal(choice.human_capability_ref,alternate.human_capability_ref);
+ human=await store('human',{...humanBody,source_version:'crew-ambiguous',rows:[...humanBody.rows,alternate]});
+ assert.equal((await plan(preview)).lines[0].status,'AWAIT_RESOURCE');
+ human=await store('human',{...humanBody,source_version:'crew-duplicate',rows:[...humanBody.rows,{...alternate,team_ref:originalCrew.team_ref,commitments:[win]}]});
+ assert.equal((await plan(preview)).lines[0].status,'AWAIT_RESOURCE');
+ human=await store('human',{...humanBody,source_version:'crew-equipment-conflict',rows:[...humanBody.rows.map(x=>x.kind==='BASE_FERTILIZATION'?{...x,commitments:[win]}:x),{...alternate,equipment:originalCrew.equipment}]});
+ assert.equal((await plan(preview)).lines[0].status,'AWAIT_RESOURCE');
+ // Fractional worker capacity cannot manufacture a fractional seed or
+ // positive work when the current independent slot fits fewer than required.
+ human=await store('human',{...humanBody,source_version:'seed-capacity',rows:humanBody.rows.map(x=>x.kind==='SOWING'?{...x,throughput_quantity_per_hour:6000001}:x)});
+ const sowCapacity=await plan({...preview,candidates:[sow]});
+ assert.equal(sowCapacity.lines[0].resource_available_quantity,50000);
+ assert.equal(sowCapacity.lines[0].status,'HOLD_SHORTFALL');
  human=await store('human',{...humanBody,source_version:'v4'});
  const multi={...preview,candidates:[base,sow]},overlap=await plan(multi);assert(overlap.lines.every(x=>x.status==='CONDITIONAL_SCHEDULE_REFERENCE'));await supplyScience(overlap);
  assert.equal((await qualify(overlap,multi)).length,0); // same human team, overlapping proposed slots

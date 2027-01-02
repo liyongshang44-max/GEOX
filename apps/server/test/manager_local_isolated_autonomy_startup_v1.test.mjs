@@ -8,14 +8,17 @@ import {once} from 'node:events';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {lstatSync,readFileSync} from 'node:fs';
+import {lstatSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {startIsolatedManagerInfrastructureV1} from '../../../scripts/product/e2e01/manager-local-isolated-infrastructure.mjs';
 import {createManagerLocalIndependentManualEffectProviderV1} from '../../../scripts/product/e2e01/manager-local-independent-manual-effect.mjs';
 import {chromium,expect} from '@playwright/test';
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
 import {d40ManualSowingOwnerAdmission} from './manager_local_manual_sowing_admission_fixture.mjs';
 import {readIsolatedManagerAdmissionV1} from '../../../scripts/product/e2e01/manager-local-isolated-infrastructure.mjs';
-const effectMode=process.env.GEOX_TEST_C_MANUAL_EFFECT==='1';
+const nativeManual=process.env.GEOX_TEST_C_NATIVE_MANUAL_HOST==='1';
+const nativeRecovery=process.env.GEOX_TEST_C_NATIVE_MANUAL_RECOVERY==='1';if(nativeRecovery&&!nativeManual)throw Error('NATIVE_MANUAL_RECOVERY_REQUIRES_ISOLATION');
+const effectMode=process.env.GEOX_TEST_C_MANUAL_EFFECT==='1',effectRestart=process.env.GEOX_TEST_C_MANUAL_EFFECT_RESTART==='1';if(nativeManual&&(!effectMode||effectRestart||process.env.NODE_ENV!=='test'||process.env.GEOX_RUNTIME_ENV!=='test'))throw Error('NATIVE_MANUAL_REFERENCE_TEST_BOUNDARY');if(effectRestart&&!effectMode)throw Error('MANUAL_EFFECT_RESTART_REQUIRES_ORIGINAL_EFFECT_TEST');
 const intentMode=process.env.GEOX_TEST_D36_PENDING_INTENT==='1',observationMode=process.env.GEOX_TEST_D37_OBSERVATION==='1',manualMode=effectMode||process.env.GEOX_TEST_D40_MANUAL_SOWING==='1';
 if([intentMode,observationMode,manualMode].filter(Boolean).length>1)throw Error('SEPARATE_INDEPENDENT_CUSTOMER_SCENARIOS_REQUIRED');
 const stopFromPlan=process.env.GEOX_TEST_D45_STOP_FROM_PLAN==='1';
@@ -33,8 +36,13 @@ const admission=()=>{if(manualMode)return d40ManualSowingOwnerAdmission(effectMo
 if(process.argv.includes('--C-independent-human-effect-host')){
  const dir=process.env.HOME;assert(effectMode&&dir&&pg);
  const privateJson=name=>{try{const path=join(dir,name),st=lstatSync(path);if(!st.isFile()||st.isSymbolicLink()||(st.mode&0o077)!==0||st.size>16384)return null;return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}};
- const registeredManualEffectProvider=createManagerLocalIndependentManualEffectProviderV1({readIndependentEffectAdmission:()=>privateJson('effect-admission.json'),readIndependentAcceptance:()=>privateJson('effect-acceptance.json')});
- await startIsolatedManagerInfrastructureV1({admissionPath:join(dir,'admission.json'),pglitePath:resolve(pg),root:process.cwd(),registeredManualEffectProvider});
+ const registeredManualEffectProvider=createManagerLocalIndependentManualEffectProviderV1({readIndependentEffectAdmission:()=>privateJson('effect-admission.json'),readIndependentAcceptance:()=>privateJson('effect-acceptance.json'),...(effectRestart||nativeRecovery?{
+  // Test-only independent source custody, written by the effect provider
+  // only after the original observation completed; never by the manager.
+  retainIndependentCompletion:proof=>{const out=join(dir,'effect-completion.json');writeFileSync(out+'.tmp',JSON.stringify(proof),{mode:0o600,flag:'wx'});renameSync(out+'.tmp',out);},
+  readIndependentCompletion:()=>privateJson('effect-completion.json')
+ }: {})});
+ await startIsolatedManagerInfrastructureV1({admissionPath:join(dir,'admission.json'),pglitePath:nativeRecovery?join(dir,'native-connection.json'):resolve(pg),root:process.cwd(),registeredManualEffectProvider,registeredManualEffectRestartFixture:effectRestart,registeredNativeManualReference:nativeRecovery});
 }else{
 test('ordinary startup admission fails closed when authority, isolation or expiry is absent',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'geox-d21-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
@@ -60,16 +68,36 @@ test('ordinary startup admission fails closed when authority, isolation or expir
  }
 });
 test('normal manager executable starts with empty admitted infrastructure, one authorization and autonomous reference after logout', {skip:!pg,timeout:manualMode?1800000:continuous?590000:120000},async t=>{
- const dir=await mkdtemp(join(tmpdir(),'geox-d21-startup-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
+ const dir=nativeRecovery?process.env.GEOX_TEST_C_NATIVE_RECOVERY_DIR:await mkdtemp(join(tmpdir(),'geox-d21-startup-'));if(nativeRecovery){const st=lstatSync(dir);assert(st.isDirectory()&&!st.isSymbolicLink()&&(st.mode&0o077)===0);}else t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
  const approved=admission();await writeFile(file,JSON.stringify(approved),{mode:0o600});
  let effectAdmission;
  if(effectMode){const a=approved.observation_reference,m=a.manual_sowing;effectAdmission={schema:'geox.local-owner-independent-manual-effect-model.v1',status:'ACTIVE',workspace_approval_ref:approved.approval_ref,manual_request_approval_ref:a.approval_ref,effect_approval_ref:'TEST_ONLY-C-independent-effect-approval',source_ref:'TEST_ONLY-C-external-human-model-source',source_version:'v1',operation_ref:'TEST_ONLY-C-external-human-operation',material_approval_ref:m.material.approval_ref,human_approval_ref:m.human.approval_ref,seed_quality_approval_ref:m.seed_quality.approval_ref,approved_at_ms:Date.now(),valid_until_ms:a.valid_until_ms-10000,test_only:true,production_hold:true,physical_execution:false,action_authority:false};await writeFile(join(dir,'effect-admission.json'),JSON.stringify(effectAdmission),{mode:0o600});}
  const ledger=createManagerBusinessInterventionLedgerV1({scenario:manualMode?'TEST_ONLY-D40-independent-current-modeled-human-work':observationMode?'TEST_ONLY-D37-independent-observation-request':intentMode?'TEST_ONLY-D36-pending-target-real-period-normal-executable':continuous?'TEST_ONLY-D31-continuous-reference-normal-executable':'TEST_ONLY-D21-normal-executable-reference'});ledger.recordEnvironmentPrerequisite('EXPLICIT_TEST_ONLY_OWNER_ADMISSION');if(observationMode)ledger.recordEnvironmentPrerequisite('INDEPENDENT_MODELED_SOURCE_AND_HUMAN_OBSERVATION_ADMISSION', 'COMPLETED',{source_schedule_predeclared:true,no_device:true,actual_customer:false});if(manualMode)ledger.recordEnvironmentPrerequisite('INDEPENDENT_MODELED_FORECAST_CURRENT_ENVIRONMENT_SEED_LOT_MATERIAL_HUMAN_WORK_ADMISSION','COMPLETED',{predeclared_source_schedule:true,no_smart_device:true,actual_customer:false,capacity_not_dose:true});ledger.recordTechnicalAction('START_NORMAL_MANAGER_EXECUTABLE');
- const child=spawn(process.execPath,effectMode?['--import','tsx',new URL(import.meta.url).pathname,'--C-independent-human-effect-host']:['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,resolve(pg)],{cwd:process.cwd(),env:{PATH:process.env.PATH,HOME:dir,NODE_ENV:'test',...(effectMode?{GEOX_TEST_C_MANUAL_EFFECT:'1',GEOX_TEST_SOWING_PGLITE_MODULE:pg}:{}),GEOX_TEST_ISOLATED_MANAGER_EPHEMERAL_PORT:'1',...(continuous&&!sourceAbsent?{GEOX_TEST_SIMULATED_WEATHER_WARMUP_MS:'90000'}:{})},stdio:['ignore','pipe','pipe']});
- let log='',ready;const readyPromise=new Promise((ok,fail)=>{let timer=setTimeout(()=>fail(Error('STARTUP_NOT_READY '+log.replace(/ticket=[a-f0-9]+/g,'ticket=REDACTED'))),20000);const seen=b=>{log+=b.toString();const m=/LOGIN_URL=(http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64})\n/.exec(log);if(m){clearTimeout(timer);ready=m[1];ok(ready);}};child.stdout.on('data',seen);child.stderr.on('data',seen);child.once('exit',(code)=>{clearTimeout(timer);fail(Error('STARTUP_EXIT_'+code+' '+log.replace(/ticket=[a-f0-9]+/g,'ticket=REDACTED')));});});
- t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(3000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}});
- const login=await readyPromise,address=new URL(login).origin;
- assert.match(log,/PASS_ISOLATED_MANAGER_NORMAL_STARTUP/);
+ let child,log='',login,address,nativeHost,nativeDb,nativeAcceptance=null;
+ const launch=async()=>{
+  if(nativeManual){
+   const connectionFile=join(dir,'native-connection.json');
+   const {bootstrapManagerLocalIsolatedI1DatabaseV1,openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+   await bootstrapManagerLocalIsolatedI1DatabaseV1({adminPassword:readFileSync(process.env.GEOX_NATIVE_REF_ADMIN_PASSWORD_FILE,'utf8').trim(),connectionFile,root:process.cwd(),referenceManual:true});
+   nativeDb=await openManagerLocalIsolatedI1DatabaseV1({connectionFile,referenceManual:true});
+   t.after(()=>nativeDb.close());
+   const originalLog=console.log;console.log=(...xs)=>{log+=xs.join(' ')+'\n';if(!String(xs[0]).startsWith('LOGIN_URL='))originalLog(...xs);};
+   t.after(()=>{console.log=originalLog;});
+   const registeredManualEffectProvider=createManagerLocalIndependentManualEffectProviderV1({readIndependentEffectAdmission:()=>effectAdmission,readIndependentAcceptance:()=>nativeAcceptance,...(nativeRecovery?{
+    retainIndependentCompletion:proof=>{const out=join(dir,'effect-completion.json');writeFileSync(out+'.tmp',JSON.stringify(proof),{mode:0o600,flag:'wx'});renameSync(out+'.tmp',out);},
+    readIndependentCompletion:()=>{try{return JSON.parse(readFileSync(join(dir,'effect-completion.json'),'utf8'));}catch{return null;}}
+   }:{})});
+   nativeHost=await startIsolatedManagerInfrastructureV1({admissionPath:file,pglitePath:connectionFile,root:process.cwd(),registeredNativeManualReference:true,registeredManualEffectProvider});
+   t.after(()=>nativeHost.stop());
+   login=/LOGIN_URL=(http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64})\n/.exec(log)?.[1];assert(login);address=new URL(login).origin;return;
+  }
+  const proc=spawn(process.execPath,effectMode?['--import','tsx',new URL(import.meta.url).pathname,'--C-independent-human-effect-host']:['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,resolve(pg)],{cwd:process.cwd(),env:{PATH:process.env.PATH,HOME:dir,NODE_ENV:'test',...(effectMode?{GEOX_TEST_C_MANUAL_EFFECT:'1',GEOX_TEST_SOWING_PGLITE_MODULE:pg,...(effectRestart?{GEOX_TEST_C_MANUAL_EFFECT_RESTART:'1'}:{})}:{}),GEOX_TEST_ISOLATED_MANAGER_EPHEMERAL_PORT:'1',...(continuous&&!sourceAbsent?{GEOX_TEST_SIMULATED_WEATHER_WARMUP_MS:'90000'}:{})},stdio:['ignore','pipe','pipe']});
+  child=proc;let local='';
+  const readyPromise=new Promise((ok,fail)=>{const timer=setTimeout(()=>fail(Error('STARTUP_NOT_READY '+local.replace(/ticket=[a-f0-9]+/g,'ticket=REDACTED'))),20000);const seen=b=>{local+=b.toString();log+=b.toString();const m=/LOGIN_URL=(http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64})\n/.exec(local);if(m){clearTimeout(timer);ok(m[1]);}};proc.stdout.on('data',seen);proc.stderr.on('data',seen);proc.once('exit',(code)=>{clearTimeout(timer);fail(Error('STARTUP_EXIT_'+code+' '+local.replace(/ticket=[a-f0-9]+/g,'ticket=REDACTED')));});});
+  t.after(async()=>{if(proc.exitCode===null&&proc.signalCode===null){proc.kill('SIGTERM');await Promise.race([once(proc,'exit'),delay(3000)]);if(proc.exitCode===null&&proc.signalCode===null)proc.kill('SIGKILL');}});
+  login=await readyPromise;address=new URL(login).origin;assert.match(local,/PASS_ISOLATED_MANAGER_NORMAL_STARTUP/);
+ };
+ await launch();
  const browser=await chromium.launch({executablePath:process.env.GEOX_TEST_MANAGER_CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
  // Read-only network observation distinguishes an actual rejected/stalled
  // native read from an assertion that starts while the existing screen loads.
@@ -192,6 +220,62 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   assert(rawSources.find(x=>x.tag==='PREVIOUS_TEMPERATURE').observed_at_ms<forecast.start_at_ms);assert(rawSources.find(x=>x.tag==='CURRENT_ENVIRONMENT').observed_at_ms>=world.current_environment.current_available_at_ms);ledger.endBackground();
   Object.assign(partial,{stage:'INDEPENDENT_CURRENT_SOURCE_RETAINED',independent_sources:rawSources,current_reference:current,background_isolated_server_api_mutations:mutationCount()-closedBefore});await savePartial();
   const open=async()=>{context=await createContext();page=await context.newPage();page.setDefaultTimeout(20000);await page.goto(login);};
+  if(nativeManual){
+   // Independent observer only reads the original system-generated request.
+   // The manager logs out before this point and does not reopen to relay it.
+   const work=await until(async()=>{const rows=(await nativeDb.readerPool.query("SELECT fact_id,record_json FROM public.facts WHERE source='manager/field-program/production-measure/v1' AND record_json#>>'{payload,work_draft,program_fact_id}'=$1",[p.fact_id])).rows;return rows.length===1?rows[0]:null;},forecast.start_at_ms+90000,'NATIVE_C_ORIGINAL_WORK_NOT_PUBLISHED');
+   const draft=work.record_json.payload.work_draft,origin=draft.autonomous_creation,m=origin.manual_request,workId=work.fact_id;
+   assert.equal(draft.action_authority,false);assert.equal(m.requested_quantity,current.quantity);assert.equal(m.release.reference_sha256,current.reference_sha256);assert.equal(origin.basis_fact_id,priorBasis.basis_fact_id);
+   const {default:Fastify}=await import('fastify'),{registerCoreModule}=await import('../src/modules/core/registerCoreModule.ts'),{registerHumanExecutorV1Routes}=await import('../src/routes/human_executors_v1.ts'),{registerAoActV1Routes}=await import('../src/routes/control_ao_act.ts'),{registerApprovalRequestV1Routes}=await import('../src/routes/control_approval_request_v1.ts'),{registerAuthV1Routes}=await import('../src/routes/auth_v1.ts');
+   const control=Fastify();t.after(()=>control.close());registerCoreModule(control);
+   const scope=Object.fromEntries(['tenant_id','project_id','group_id','field_id','season_id','program_id'].map(k=>[k,p.payload[k]]));
+   const actor=(role,id,scopes)=>({token:'native-c-isolated-token-'+id,token_id:'native-c-isolated-id-'+id,actor_id:id,role,revoked:false,tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,allowed_field_ids:[scope.field_id],scopes});
+   const tokens=[actor('admin','directory-owner',['devices.write']),actor('agronomist','requester',['prescription.submit_approval']),actor('approver','independent-approver',['approval.decide']),actor('operator','authorized-dispatcher',['action.task.create','action.task.dispatch']),actor('operator','named-worker',['action.read','action.task.dispatch','ao_act.receipt.write','action.receipt.submit'])];
+   const oldJson=process.env.GEOX_TOKENS_JSON,oldInternal=process.env.GEOX_INTERNAL_TASK_ISSUER_TOKEN;
+   process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens});process.env.GEOX_INTERNAL_TASK_ISSUER_TOKEN=tokens[3].token;
+   t.after(()=>{if(oldJson===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldJson;if(oldInternal===undefined)delete process.env.GEOX_INTERNAL_TASK_ISSUER_TOKEN;else process.env.GEOX_INTERNAL_TASK_ISSUER_TOKEN=oldInternal;});
+   registerHumanExecutorV1Routes(control,nativeDb.writerPool,nativeHost.manualAssignmentPort);registerAoActV1Routes(control,nativeDb.writerPool);registerApprovalRequestV1Routes(control,nativeDb.writerPool);registerAuthV1Routes(control);
+   const base=await control.listen({host:'127.0.0.1',port:0});
+   const request=async(i,method,url,payload)=>{const r=await fetch(base+url,{method,headers:{authorization:'Bearer '+tokens[i].token,'content-type':'application/json'},...(payload===undefined?{}:{body:JSON.stringify(payload)})});return {statusCode:r.status,body:await r.text()};};
+   const good=async(...args)=>{const r=await request(...args);assert.equal(r.statusCode,200,r.body);return JSON.parse(r.body);};
+   await good(0,'POST','/api/v1/human-executors',{executor_id:'named-worker',display_name:'isolated worker',status:'ACTIVE',capabilities:['SOWING']});
+   const proof=await nativeHost.manualAssignmentPort.readCurrent(workId);assert(proof,'NORMAL_HOST_CURRENT_MANUAL_ASSIGNMENT_PROOF');assert.equal(proof.lease.permit.isolated_principal,'geox_i1_isolated_manager_v1');assert.equal(proof.qualification_sha256,m.qualification_sha256);
+   const assignment_id='fop_wa_'+createHash('sha256').update(workId).digest('hex'),link={work_fact_id:workId,program_fact_id:p.fact_id,qualification_sha256:m.qualification_sha256,executor_id:'named-worker'},path='/api/v1/work-assignments',window=origin.conditional_window;
+   const proposed={...scope,issuer:{kind:'human',id:'requester',namespace:'fixture'},action_type:'SEED',target:{kind:'field',ref:scope.field_id},time_window:{start_ts:window.start_ms,end_ts:window.end_ms},parameter_schema:{keys:[{name:'seed_count',type:'number'}]},parameters:{seed_count:m.requested_quantity},constraints:{},meta:{program_id:scope.program_id,season_id:scope.season_id,field_id:scope.field_id,allow_auto_task_issue:true,fop_manual_work_ref:link}};
+   const pending=await good(1,'POST','/api/v1/approvals/request',proposed);
+   const body={assignment_id,act_task_id:'not-yet-approved',executor_id:'named-worker',origin_ref_id:workId};assert.equal((await request(3,'POST',path,body)).statusCode,409);
+   const approvedTask=await good(2,'POST','/api/v1/approvals/approve',{request_id:pending.request_id,program_id:scope.program_id,season_id:scope.season_id,field_id:scope.field_id,decision:'APPROVE'});
+   assert(approvedTask.act_task_id);body.act_task_id=approvedTask.act_task_id;
+   const answer=await good(3,'POST',path,body);assert.equal(answer.assignment.executor_id,'named-worker');
+   assert.equal((await good(4,'POST','/api/v1/auth/login',{token:tokens[4].token})).actor_id,'named-worker');
+   await good(4,'POST',path+'/'+assignment_id+'/accept',{});assert.equal((await good(3,'POST',path,body)).assignment.status,'ACCEPTED');await good(4,'POST',path+'/'+assignment_id+'/arrive',{});
+   const worker=await good(4,'GET',path+'/'+assignment_id);assert.equal(worker.assignment.status,'ARRIVED');
+   const started=worker.assignment.updated_ts_ms;assert(Number.isSafeInteger(started));
+   nativeAcceptance={schema:'geox.independent-modeled-human-acceptance.v1',approval_ref:effectAdmission.effect_approval_ref,operation_ref:effectAdmission.operation_ref,program_fact_id:p.fact_id,work_id:workId,request_qualification_sha256:m.qualification_sha256,accepted_at_ms:Date.now(),test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+   if(nativeRecovery)await writeFile(join(dir,'effect-acceptance.json'),JSON.stringify(nativeAcceptance),{mode:0o600,flag:'wx'});
+   const independent=await until(()=>markers('C_INDEPENDENT_MODELED_HUMAN_EFFECT_RETAINED').find(x=>x.work_id===workId),window.end_ms-15000,'NATIVE_C_INDEPENDENT_EFFECT_NOT_RETAINED');
+   const completed=Date.parse(independent.completed_at),quantity=independent.placed_seeds;
+   const submitted=await good(4,'POST',path+'/'+assignment_id+'/submit',{status:'executed',execution_time:{start_ts:started,end_ts:completed},execution_coverage:{kind:'field',ref:scope.field_id},labor:{duration_minutes:Math.max(1,Math.ceil((completed-started)/60000)),worker_count:1},resource_usage:{consumables:[{name:'种子',amount:quantity,unit:'SEEDS'}]},observed_parameters:{seed_count:quantity},logs_refs:[{kind:'manual_ref',ref:'isolated-worker-observation'}],exception:{type:'NONE'}});
+   assert(submitted.receipt_fact_id);assert.equal(submitted.status,'SUBMITTED');
+   const readCheckpoint=async()=>{const rows=(await nativeDb.readerPool.query("SELECT record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 1",[p.fact_id])).rows;return rows[0]?.record_json?.payload?.body?.event?.checkpoint;};
+   const settled=await until(async()=>{const cp=await readCheckpoint();const e=cp?.draft_result?.verified_modeled_effects?.[0];return e?.worker_receipt?.receipt_fact_id===submitted.receipt_fact_id?{cp,e}:null;},window.end_ms,'NATIVE_C_NORMAL_HOST_DID_NOT_CONSUME_WORKER_RECEIPT');
+   assert.equal(settled.e.modeled_quantity,quantity);assert.equal(settled.e.source_facts.length,3);assert.equal(settled.e.actual_quantity,null);assert.equal(settled.cp.draft_result.work_ids.length,0);assert.equal(mutationCount(),closedBefore);
+   const next=await until(async()=>{const cp=await readCheckpoint();return cp?.revision>settled.cp.revision&&cp.draft_result?.verified_modeled_effects?.[0]?.effect_sha256===settled.e.effect_sha256?cp:null;},window.end_ms,'NATIVE_C_NEXT_AUTONOMOUS_RECHECK_NOT_PROVED');
+   assert.equal(next.draft_result.work_ids.length,0);const managerBackgroundMutations=mutationCount()-closedBefore;assert.equal(managerBackgroundMutations,0);
+   assert.equal((await nativeDb.readerPool.query("SELECT count(*)::int n FROM public.facts WHERE source='manager/field-program/production-measure-review/v1'")).rows[0].n,0);
+   await open();const final=await read();assert.equal(final.program_fact_id,p.fact_id);assert.equal(final.manual_request_review.verified_modeled_effects[0].worker_receipt.receipt_fact_id,submitted.receipt_fact_id);
+   const reviewPath=workPath+'/'+workId+'/review',view=await page.evaluate(path=>fetch(path).then(r=>r.json()).then(x=>x.item),reviewPath);assert.equal(view.worker_assignment_status,'SUBMITTED');assert.equal(view.editable,false);
+   const result={status:'PASS_NORMAL_NATIVE_REFERENCE_HOST_WORKER_EFFECT_NEXT_RECHECK_TEST_ONLY',actual_manager_start_authorizations:1,manager_feedback:0,manager_background_mutations:managerBackgroundMutations,work_id:workId,worker_receipt:submitted.receipt_fact_id,quantity,source_facts:3,verified_revision:settled.cp.revision,next_revision:next.revision,actual_quantity:null,physical_execution:false,actual_business_complete:false};
+   console.log(JSON.stringify(result));if(process.env.GEOX_TEST_C_NATIVE_RESULT)await writeFile(process.env.GEOX_TEST_C_NATIVE_RESULT,JSON.stringify(result,null,2));
+   if(nativeRecovery){
+    // A separate recovery process must see the same original source custody
+    // and database, never an orderly STOP or a fresh START authorization.
+    await browser.close();
+    await writeFile(join(dir,'crash-proof.json'),JSON.stringify({...result,process_id:process.pid}),{mode:0o600,flag:'wx'});
+    process.kill(process.pid,'SIGKILL');
+   }
+   return;
+  }
   await open();
   const published=await until(async()=>{const x=await readWorks();assert.equal(x.status,200);const w=x.item.find(r=>r.draft?.autonomous_creation?.manual_request?.release);return w?{w,count:x.item.length}:null;},forecast.start_at_ms+90000,'D40_NO_ORIGINAL_MANUAL_WORK_REQUEST');
   const w=published.w,origin=w.draft.autonomous_creation,m=origin.manual_request;
@@ -256,6 +340,25 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   assert.equal(held.manual_request_review.actual_consumption,null);assert.equal(held.manual_request_review.actual_operating_result,null);assert.equal((await readWorks()).item.length,1);
   if(effectMode){const verified=held.manual_request_review.verified_modeled_effects;assert.equal(verified.length,1);assert.equal(verified[0].work_id,w.fact_id);assert.equal(verified[0].modeled_quantity,independentEffect.placed_seeds);assert.deepEqual(verified[0].source_facts.map(x=>x.fact_id).sort(),independentEffect.source_facts.map(x=>x.fact_id).sort());assert.equal(verified[0].actual_quantity,null);assert.equal(verified[0].actual_cost,null);assert.equal(verified[0].actual_operating_fact_written,false);const next=await until(async()=>{const q=await read();return q?.manual_request_review?.checkpoint_revision>held.manual_request_review.checkpoint_revision&&q.manual_request_review.verified_modeled_effects?.length===1?q:null;},origin.conditional_window.end_ms,'C_NO_SAME_PLAN_NEXT_RECHECK_AFTER_EFFECT');assert.equal(next.program_fact_id,p.fact_id);assert(next.manual_request_review.next_check_at_ms!==null);assert.equal((await readWorks()).item.length,1);partial.next_same_plan_recheck=next.manual_request_review;await expect(page.getByText(/独立模型效果已核对/).first()).toBeVisible({timeout:10000});}
   Object.assign(partial,{stage:effectMode?'MODELED_EFFECT_VERIFIED_RECHECK_READ_BACK':'EFFECT_UNVERIFIED_RECHECK_READ_BACK',declared_completed_at:feedback.manual_execution_evidence.completed_at,declared_quantity:feedback.manual_execution_evidence.actual_quantity,minimum_modeled_wall_elapsed_ms:minimumElapsed,actual_declaration_elapsed_ms:reportedAt-m.release.released_at_ms,review_state:reported.state.status,effect_hold:held.manual_request_review});await savePartial();
+  if(effectRestart){
+   const prior=partial.next_same_plan_recheck,oldPid=child.pid,priorMutationCount=mutationCount();
+   await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();
+   ledger.recordTechnicalAction('SETTLED_MANUAL_RECOVERY_BROWSER_CLOSED',{browser_closed:true,session_logged_out:true});
+   const exited=once(child,'exit');child.kill('SIGKILL');assert.equal((await exited)[1],'SIGKILL');
+   await launch();assert.notEqual(child.pid,oldPid);
+   // The original host owns epoch takeover (30s); the test never calls
+   // START, re-issues the work or recreates independent effects.
+   await delay(35000);assert.equal(mutationCount(),priorMutationCount);ledger.recordTechnicalAction('SETTLED_MANUAL_RECOVERY_BROWSER_CLOSED_VERIFIED',{observed_isolated_server_api_mutations:0});
+   await open();
+   const recovered=await until(async()=>{const q=await read();return q?.state==='RUNNING'&&q.manual_request_review?.checkpoint_revision>prior.checkpoint_revision&&q.manual_request_review?.verified_modeled_effects?.length===1?q:null;},Math.min(initial.valid_until_ms-3000,Date.now()+30000),'C_NO_SETTLED_MANUAL_SIGKILL_RECOVERY');
+   assert.equal(recovered.program_fact_id,p.fact_id);assert.equal(recovered.valid_until_ms,initial.valid_until_ms);
+   assert.equal(recovered.manual_request_review.verified_modeled_effects[0].effect_sha256,prior.verified_modeled_effects[0].effect_sha256);
+   const after=await readWorks();assert.equal(after.status,200);assert.equal(after.item.length,1);assert.equal(after.item[0].fact_id,w.fact_id);
+   assert.equal(markers('C_INDEPENDENT_MODELED_HUMAN_STARTED').length,1);assert.equal(markers('C_INDEPENDENT_MODELED_HUMAN_EFFECT_RETAINED').length,1);
+   partial.actual_process_restart={old_pid:oldPid,resumed_pid:child.pid,prior_checkpoint_revision:prior.checkpoint_revision,resumed_checkpoint_revision:recovered.manual_request_review.checkpoint_revision,original_work_id:w.fact_id,consent_expiry_unchanged:true,original_effect_sha256:prior.verified_modeled_effects[0].effect_sha256,background_api_mutations:0};await savePartial();
+   console.log('PASS_C_SETTLED_MANUAL_SIGKILL_RECOVERY',JSON.stringify(partial.actual_process_restart));
+   await openManualCard();
+  }
   // The existing original work card opens the production-plan panel, whose
   // current-plan authorization region already contains STOP. The farm-home
   // navigation does not exist in this panel; do not leave the work or
@@ -269,7 +372,7 @@ test('normal manager executable starts with empty admitted infrastructure, one a
   const stopped=await until(async()=>{const q=await read();return q?.state==='STOPPED'?q:null;},Date.now()+15000,'D40_STOP_NOT_CONFIRMED');partial.terminal_state=stopped.state;partial.stage='STOPPED';await savePartial();ledger.recordManagerInputAction('STOP_AUTHORIZATION',{channel:'BROWSER_UI'});await context.close();
   const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_INDEPENDENT_CURRENT_MODELED_HUMAN_WORK',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'FUTURE_BASIS_NO_RELEASE'},{stage:'INDEPENDENT_CURRENT_MODELED_SOURCE'},{stage:'SYSTEM_RELEASED_MANUAL_WORK'},{stage:'ACTUAL_WALL_DURATION_TEST_ONLY_HUMAN_DECLARATION'},{stage:effectMode?'MODEL_EFFECT_VERIFIED_AND_NEXT_CHECK':'EFFECT_UNVERIFIED_RECHECK'},{stage:'TERMINAL_STOP'}],uncompleted:['REAL_CLIENT','REAL_EXECUTION',...(effectMode?[]:['INDEPENDENT_EFFECT']),'ACTUAL_CONSUMPTION_COST_YIELD']}});
   assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='MANUAL_WORK_EXECUTION_DECLARATION'&&e.outcome==='HTTP_SUCCESS').length,1);
-  const report={status:effectMode?'PASS_C_NORMAL_INDEPENDENT_MODELED_HUMAN_EFFECT_TEST_ONLY':'PASS_D40_NORMAL_MANUAL_WORK_REQUEST_TEST_ONLY',...(effectMode?{independent_modeled_effect:independentEffect,external_modeled_human_operator_actions:1,next_same_plan_recheck:partial.next_same_plan_recheck}:{}),program_fact_id:p.fact_id,prior_basis_fact_id:priorBasis.basis_fact_id,request_fact_id:w.fact_id,requested_quantity:m.requested_quantity,minimum_modeled_wall_elapsed_ms:minimumElapsed,actual_declaration_elapsed_ms:reportedAt-m.release.released_at_ms,independent_sources:markers('D40_MANUAL_MODEL_SOURCE_RETAINED'),effect_hold:held.manual_request_review,terminal_state:stopped.state,background_isolated_server_api_mutations:0,actual_effect:null,actual_consumption:null,actual_operating_result:null,physical_execution:false,production_hold:true,ledger:evidence};
+  const report={status:effectMode?'PASS_C_NORMAL_INDEPENDENT_MODELED_HUMAN_EFFECT_TEST_ONLY':'PASS_D40_NORMAL_MANUAL_WORK_REQUEST_TEST_ONLY',...(effectMode?{independent_modeled_effect:independentEffect,external_modeled_human_operator_actions:1,next_same_plan_recheck:partial.next_same_plan_recheck,...(effectRestart?{actual_process_restart:partial.actual_process_restart}:{})}:{}),program_fact_id:p.fact_id,prior_basis_fact_id:priorBasis.basis_fact_id,request_fact_id:w.fact_id,requested_quantity:m.requested_quantity,minimum_modeled_wall_elapsed_ms:minimumElapsed,actual_declaration_elapsed_ms:reportedAt-m.release.released_at_ms,independent_sources:markers('D40_MANUAL_MODEL_SOURCE_RETAINED'),effect_hold:held.manual_request_review,terminal_state:stopped.state,background_isolated_server_api_mutations:0,actual_effect:null,actual_consumption:null,actual_operating_result:null,physical_execution:false,production_hold:true,ledger:evidence};
   if(process.env.GEOX_TEST_D40_STARTUP_OUTPUT)await writeFile(process.env.GEOX_TEST_D40_STARTUP_OUTPUT,JSON.stringify(report,null,2),{mode:0o600});console.log(JSON.stringify({...report,ledger:evidence.summary}));if(partialPath)await rm(partialPath,{force:true});return;
   }catch(error){
    // No cleanup is represented as a successful STOP or feedback. Observe only

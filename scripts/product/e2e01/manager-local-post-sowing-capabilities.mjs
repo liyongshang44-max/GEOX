@@ -300,7 +300,7 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
      if(!ready){announcedIrrigationReady=null;continue;}
      const pin=digest([e.ref,result.logical_time,result.world_source_ref,result.stageKc.crop_water_use_sha256,result.single_facility_refill_support_admitted===true]);
      if(pin!==announcedIrrigationReady&&typeof onIrrigationReady==='function'&&live()){
-      latest=e;announcedIrrigationReady=pin;onIrrigationReady(e.ref);
+      latest=e;announcedIrrigationReady=pin;onIrrigationReady(e.ref,pin);
      }
     }
    }catch{if(k==='IRRIGATION')announcedIrrigationReady=null;/* independent current source unavailable; no action permission */}
