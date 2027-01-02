@@ -193,3 +193,74 @@ test('native PostgreSQL wall-clock renewal survives an independent source read l
  assert.equal(await maintenance.pulse(),false);assert.equal(lost,1);await assert.rejects(other.claim(),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);
  console.log('PASS_NATIVE_REAL_WALL_LEASE_DURING_INDEPENDENT_READ',JSON.stringify({elapsed_ms:elapsed,original_lease_ms:30000,renewals:latest.ordinal-initial.ordinal,same_original_consent:true,competitor_denied:true,revocation_stops:true,test_only:true,actual_operation:false}));
 });
+
+// The post-sowing producer reads the work journal under REPEATABLE READ.
+// A renewal committed by the original independent host while that read is
+// in progress is not visible in its old snapshot. Do not mistake a current
+// same-host epoch for a revoked grant; never accept an actually expired,
+// replaced or terminated authority. No simulated field fact is manufactured.
+test('native read-only work journal remains usable across original same-host lease renewal', {skip:!process.env.GEOX_I1_REAL_CONNECTION_FILE},async t=>{
+ const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+ const {createIsolatedAutonomousProductJournalV1}=await import('../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts');
+ const infrastructure=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});t.after(()=>infrastructure.close());
+ const pool=infrastructure.pool,results={};
+ for(const mode of ['renewed','renewed_new_checkpoint','expired','replaced','terminal','revoked']){
+  const base=Date.now(),until=base+120000,scope={tenant_id:'TEST_ONLY-native-post-sow-read',project_id:'p',group_id:'g',field_id:'f-'+mode,season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='approval-'+mode,actor='owner';
+  let wall=base,live=true,hook=null;
+  const flags={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
+  await pool.query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,status,created_ts_ms,updated_ts_ms) VALUES ($1,$2,$3,$4,'ACTIVE',$5,$5)",[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id,base]);
+  const consent={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:base,valid_until_ms:until,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+  const put=async(db,event,reason)=>{const body={consent,event,reason};await db.query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',['fop_product_trial_'+digest([scope,approval,event]),'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event,body,body_sha256:digest(body)}})]);};
+  await put(pool,'CONSENT',null);
+  const cfg={pool,scope,approval_ref:approval,actor_id:actor,valid_until_ms:until,lease_duration_ms:30000,clock:()=>wall,...flags},host=createProductHostEpochV1(cfg),other=createProductHostEpochV1(cfg);assert(await host.claim());
+  const instrumented={connect:async()=>{const db=await pool.connect();return {release:()=>db.release(),query:async(sql,values)=>{const r=await db.query(sql,values);if(hook&&sql.includes("record_json#>>'{payload,kind}'='CHECKPOINT'")&&sql.includes('ORDER BY')){const h=hook;hook=null;await h();}return r;}};}};
+  const journal=createIsolatedAutonomousProductJournalV1({...cfg,pool:instrumented,max_model_water_m3:10,max_model_operations:2,require_product_consent_journal:true,host_epoch:host,grantCurrent:()=>live});
+  const checkpoint={scope,approval_ref:approval,revision:1,source_event_ref:'obs-1',program_fact_id:'prf',state:'REVIEW_REQUIRED',reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',checked_at_ms:wall,next_check_at_ms:wall+1000,candidate_ids:['IRRIGATION_REVIEW'],test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+  await journal.checkpoint.persist(0,checkpoint);
+  wall=base+18000;
+  hook=async()=>{
+   if(mode==='renewed'||mode==='renewed_new_checkpoint'||mode==='terminal'||mode==='revoked')assert(await host.renew());
+   if(mode==='renewed_new_checkpoint'){const writer=createIsolatedAutonomousProductJournalV1({...cfg,max_model_water_m3:10,max_model_operations:2,require_product_consent_journal:true,host_epoch:host,grantCurrent:()=>live});await writer.checkpoint.persist(1,{...checkpoint,revision:2,checked_at_ms:wall,next_check_at_ms:wall+1000,source_event_ref:'obs-2'});}
+   wall=base+32000;
+   if(mode==='replaced')assert(await other.claim());
+   if(mode==='revoked')live=false;
+   if(mode==='terminal'){const db=await pool.connect();try{await db.query('BEGIN');await db.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);await put(db,'TERMINAL','AUTHORITY_REVOKED');await db.query('COMMIT');}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}}
+  };
+  const result=await journal.readWorkReceiptState({scope,actor_id:actor});
+  assert.equal(!!result,mode==='renewed'||mode==='renewed_new_checkpoint',mode);
+  if(result){if(mode==='renewed_new_checkpoint'){assert.equal(result.checkpoint.revision,2);assert.equal(result.checkpoint.source_event_ref,'obs-2');}else assert.deepEqual(result.checkpoint,checkpoint);assert.deepEqual(result.work_receipts,[]);}
+  const rows=(await pool.query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-host-epoch/test-only/v1' AND record_json#>>'{payload,approval_ref}'=$1",[approval])).rows[0].n;
+  assert.equal(rows,mode==='expired'?1:2,'read must not renew or acquire an epoch');
+  results[mode]=result?'CURRENT':'HOLD';
+ }
+ console.log('PASS_NATIVE_WORK_RECEIPT_SNAPSHOT_LEASE',JSON.stringify({results,original_lease_ms:30000,read_writes:0,test_only:true}));
+});
+
+// Actual real wall-clock reproduction: original field/consent and normal
+// read-only work journal, with an independent 32s DB read (longer than its
+// 30s epoch). Original heartbeat still owns renewals, no accelerated clock.
+test('native actual wall work journal read crosses original finite epoch without stopping same host', {skip:!process.env.GEOX_I1_REAL_CONNECTION_FILE,timeout:90000},async t=>{
+ const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+ const {createProductHostEpochMaintenanceV1}=await import('../src/services/manager_autonomous_product_host_epoch_v1.ts');
+ const {createIsolatedAutonomousProductJournalV1}=await import('../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts');
+ const infrastructure=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});t.after(()=>infrastructure.close());
+ const pool=infrastructure.pool,now=Date.now(),until=now+120000,scope={tenant_id:'TEST_ONLY-actual-wall-journal',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='actual-wall-grant',actor='owner';
+ await pool.query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,status,created_ts_ms,updated_ts_ms) VALUES ($1,$2,$3,$4,'ACTIVE',$5,$5)",[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id,now]);
+ const consent={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:now,valid_until_ms:until,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+ const body={consent,event:'CONSENT',reason:null};
+ await pool.query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',['fop_product_trial_'+digest([scope,approval,'CONSENT']),'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event:'CONSENT',body,body_sha256:digest(body)}})]);
+ const cfg={pool,scope,approval_ref:approval,actor_id:actor,valid_until_ms:until,lease_duration_ms:30000,clock:Date.now,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
+ const host=createProductHostEpochV1(cfg),initial=await host.claim();assert(initial);
+ let delay=false,readPasses=0,lost=0;
+ const instrumented={connect:async()=>{const db=await pool.connect();return {release:()=>db.release(),query:async(sql,values)=>{const r=await db.query(sql,values);if(sql.includes("record_json#>>'{payload,kind}'='CHECKPOINT'")&&sql.includes('ORDER BY')){readPasses++;if(delay){delay=false;await db.query('SELECT pg_sleep(32)');}}return r;}};}};
+ const journal=createIsolatedAutonomousProductJournalV1({...cfg,pool:instrumented,max_model_water_m3:10,max_model_operations:2,require_product_consent_journal:true,host_epoch:host,grantCurrent:()=>lost===0});
+ const checkpoint={scope,approval_ref:approval,revision:1,source_event_ref:'obs-1',program_fact_id:'prf',state:'REVIEW_REQUIRED',reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',checked_at_ms:Date.now(),next_check_at_ms:Date.now()+1000,candidate_ids:['IRRIGATION_REVIEW'],test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ await journal.checkpoint.persist(0,checkpoint);
+ const maint=createProductHostEpochMaintenanceV1({interval_ms:5000,renewCurrent:()=>host.renew(),onLost(){lost++;}});t.after(()=>maint.stop());maint.start();
+ const start=Date.now(),before=readPasses;delay=true;
+ const result=await journal.readWorkReceiptState({scope,actor_id:actor}),elapsed=Date.now()-start;
+ assert(elapsed>=32000);assert.equal(lost,0);assert(result);assert.deepEqual(result.checkpoint,checkpoint);assert.equal(readPasses-before,2,'fresh complete historical read only after the old final epoch was stale');
+ const latest=await host.readLatest();assert(latest.ordinal>initial.ordinal);assert.equal(latest.host_epoch_id,initial.host_epoch_id);assert.equal(latest.valid_until_ms,until);assert(latest.lease_until_ms>Date.now());
+ await maint.stop();await host.assertCurrent(pool);
+ console.log('PASS_NATIVE_ACTUAL_WALL_WORK_RECEIPT_READ',JSON.stringify({elapsed_ms:elapsed,original_lease_ms:30000,original_host_renewals:latest.ordinal-initial.ordinal,read_passes:readPasses-before,still_current:true,test_only:true}));
+});

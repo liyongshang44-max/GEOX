@@ -254,7 +254,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   const end=iso(Date.parse(H)+72*hr),recorded=raw.body.actual_retained_at;
   const waterUse={scope:base,available_at:recorded,valid_until:end,ref:{ref:'test:'+raw.fact_id+':water-use',hash:raw.body.content_sha256},mapping:w.mapping,schedule:w.schedule};
   directWater={grantHash:grant.hash,evidence:structuredClone(direct),waterUse:structuredClone(waterUse)};
-  mark('world_current');const standardReference=await readDirectStandardReference({scope,logical_time:H,phenotype:direct.phenotype,cropIdentity:id,waterUse});mark('standard_reference');
+  mark('world_current');const standardReference=await readDirectStandardReference({scope,logical_time:H,settledSnapshot:direct.settledSnapshot,phenotype:direct.phenotype,cropIdentity:id,waterUse});mark('standard_reference');
   if(!standardReference||!directProofCurrent(direct,waterUse,standardReference)||!permitCurrent(grant.hash))return deny('I1_SCIENCE_DIRECT_STANDARD_REFERENCE_NOT_CURRENT');
   mark('standard_current');const cropWaterUse={identity:id,...b,direct:{...direct,standardReference},waterUse,world_source:{fact_id:raw.fact_id,content_sha256:raw.body.content_sha256,actual_retained_at:recorded,semantics:'INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY'}};
   // The original resolver's live() synchronously checks the three exact

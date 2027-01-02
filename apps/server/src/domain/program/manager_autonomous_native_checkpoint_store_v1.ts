@@ -728,6 +728,38 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   need(consent.n_top_work_approval_ref===top&&(top===undefined||top!==consent.owner_ref&&digest(consent.work_limits)===digest(workLimits)),'PRODUCT_N_TOP_MODELED_CONSENT_MISMATCH');
   need(config.grantCurrent(),'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
  }
+ // A standalone historical read uses its original repeatable snapshot for
+ // every fact and proof. A same-host lease renewal committed on another
+ // connection is intentionally invisible in that snapshot. Only if the
+ // *final* epoch assertion reports NOT_CURRENT, release the read-only
+ // transaction and reprove the same durable consent and exact original
+ // host epoch once from a fresh snapshot. Never renew/acquire authority,
+ // retry a write, accept a replaced host, or escape a supplied transaction.
+ async function standaloneHistoricalRead<T>(read:(c:PoolClient)=>Promise<T|null>):Promise<T|null>{
+  const original=await connection(async c=>{
+   const value=await read(c);if(value===null)return null;
+   await assertDurableProductConsent(c);
+   let recheck=false;
+   try{await config.host_epoch?.assertCurrent(c);}catch(e){
+    if(!(e instanceof Error)||e.message!=='PRODUCT_HOST_EPOCH_NOT_CURRENT'||!config.host_epoch||!grant())throw e;
+    recheck=true;
+   }
+   return grant()?{value,recheck}:null;
+  });
+  if(!original)return null;
+  if(original.recheck){
+   // Do not return an old work/receipt snapshot merely because the epoch
+   // is current again. The same original read must prove the latest facts
+   // in the fresh snapshot too; a new claim or checkpoint must be visible.
+   const fresh=await connection(async c=>{
+    const value=await read(c);if(value===null)return null;
+    await assertDurableProductConsent(c);await config.host_epoch!.assertCurrent(c);
+    return grant()?value:null;
+   });
+   return grant()?fresh:null;
+  }
+  return grant()?original.value:null;
+ }
  async function append(c:PoolClient,event:ModelEvent){
   if(harvest!==undefined||combination!==undefined)need(config.host_epoch,'PRODUCT_HARVEST_HOST_FENCE_REQUIRED');
   if(event.kind!=='CHECKPOINT'||event.checkpoint.state!=='STOPPED'){await assertDurableProductConsent(c);await config.host_epoch?.assertCurrent(c);}else await config.host_epoch?.assertOwner(c);
@@ -842,10 +874,16 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     // This binds verified historical model work/effects, never a current
     // irrigation/harvest device authority or an actual physical effect.
     const prior_operations_sha256=priorOperationsHash(w.receipts,waterEffects);
-    await assertDurableProductConsent(c);await config.host_epoch!.assertCurrent(c);
     return grant()?{receipt:structuredClone(r),sowing_effect_ref:genericModeledSowingEffectFactIdV1(e),sowing_effect_sha256:e.content_sha256,sowing_effect_retained_at_ms:e.retained_at_ms,modeled_seed_placement_effect_verified:true as const,modeled_p_placement_effect_verified:r.prepared.joint_side_band_p?true:null,prior_operations_verified:true as const,prior_operations_sha256,test_only:true as const,physical_execution:false as const}:null;
    };
-   try{return tx===undefined?await connection(read):await read(context!.client);}catch{return null;}
+   try{
+    if(tx===undefined)return await standaloneHistoricalRead(read);
+    const value=await read(context!.client);if(!value)return null;
+    // A supplied original transaction must keep all original live checks
+    // inside that very transaction, never open a second connection.
+    await assertDurableProductConsent(context!.client);await config.host_epoch.assertCurrent(context!.client);
+    return grant()?value:null;
+   }catch{return null;}
   },
   async readCurrentJointPModeledEffectState(input:{scope:Scope;actor_id:string}){
    if(joint===undefined||!config.host_epoch||!keys.every(k=>input.scope[k]===scope[k])||input.actor_id!==config.actor_id||!grant())return null;
@@ -894,11 +932,10 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   },
   async readWorkReceiptState(input:{scope:Scope;actor_id:string}){
    if(!config.require_product_consent_journal||!keys.every(k=>input.scope[k]===scope[k])||input.actor_id!==config.actor_id||!grant()||transactionReadContext.getStore()?.active)return null;
-   try{return await connection(async c=>{
+   try{return await standaloneHistoricalRead(async c=>{
     await assertDurableProductConsent(c);await config.host_epoch?.assertCurrent(c);
     const checkpoint=await latestCheckpoint(c);if(!checkpoint||checkpoint.state==='STOPPED')return null;
     const work=await workOperations(c);
-    await assertDurableProductConsent(c);await config.host_epoch?.assertCurrent(c);
     return grant()?{scope,approval_ref:approval,valid_until_ms:until,checkpoint,work_receipts:work.receipts,work_pending:work.pending.length>0,test_only:true as const,physical_execution:false as const}:null;
    });}catch{return null;}
   },

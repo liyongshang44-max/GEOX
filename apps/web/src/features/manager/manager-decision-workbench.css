@@ -181,9 +181,14 @@
 
 /* The work queue leads both visual and keyboard order; map remains adjacent
    and stays on the existing, independently authorized default basemap. */
-.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);align-items:start}
+/* Preserve the location of the field catalogue during asynchronous map,
+   plan and weather reads. The work/map cards retain their original order and
+   scroll internally; completed reads must not move a customer's click target. */
+.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);grid-template-rows:minmax(0,1fr);align-items:start;block-size:clamp(500px,75vh,760px)}
+.r2CustomerApp .gxHomeWorkFirst>.gxCard{max-block-size:100%;min-block-size:0;box-sizing:border-box;overflow:auto;overscroll-behavior:contain}
+.r2CustomerApp .gxFarmWeatherOverview{block-size:clamp(240px,38vh,400px);box-sizing:border-box;overflow:auto;overscroll-behavior:contain}
 .r2CustomerApp .gxHomeWork>p{margin:0 0 10px;font-size:14px}
-@media(max-width:740px){.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxHomeWork .gxQueue{max-height:300px;overflow:auto;overscroll-behavior:contain}}
+@media(max-width:740px){.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr);grid-template-rows:360px 520px;block-size:auto}.r2CustomerApp .gxHomeWork .gxQueue{max-height:300px;overflow:auto;overscroll-behavior:contain}}
 /* A saved plan is one workspace, not a half-width isolated summary card. */
 @media(min-width:900px){
  .r2CustomerApp .r2DecisionFlow[data-view=plan]>.gxContents>*{grid-column:1/-1;min-width:0}

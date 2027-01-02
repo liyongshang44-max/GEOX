@@ -43,6 +43,8 @@ const autonomousProductTrial=process.env.GEOX_TEST_AUTONOMOUS_PRODUCT_TRIAL==='1
 const productActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_ACTIVATION==='1';
 const harvestActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_HARVEST==='1';
 const sameSeasonActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_SAME_SEASON==='1';
+const statusReadbackFastProbe=process.env.GEOX_TEST_STATUS_READBACK_FAST_PROBE==='1';
+if(statusReadbackFastProbe&&!sameSeasonActivation)throw Error('Status readback probe requires the existing isolated same-season manager fixture');
 const crossHostRevoke=process.env.GEOX_TEST_PRODUCT_TRIAL_CROSS_HOST_REVOKE==='1';if(crossHostRevoke&&!sameSeasonActivation)throw Error('Cross-host revoke requires same-season activation');
 const preseasonActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_PRESEASON==='1'||sameSeasonActivation;
 if(harvestActivation&&(productActivation||preseasonActivation||autonomousReferenceLoop||continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Harvest observation requires independent normal manager trial');
@@ -73,7 +75,7 @@ function makeSowingPreviewPdf(){
   'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
  return {name:'TEST_ONLY-maize-preview.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf)};
 }
-test(economicsReference?'R2 explicit historical comparison source and declared economics readout':dynamicRecovery?'R2 non-maize planned-season exact draft recovery':qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original basis and work replay':continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
+test(statusReadbackFastProbe?'R2 existing operating status readback: one in-flight request during visibility changes':economicsReference?'R2 explicit historical comparison source and declared economics readout':dynamicRecovery?'R2 non-maize planned-season exact draft recovery':qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original basis and work replay':continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
  await mkdir(output,{recursive:true});
  const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(autonomousNativeProcess?join(output,'TEST_ONLY-native-process-db'):undefined),app=Fastify();
  const intervention=createManagerBusinessInterventionLedgerV1({scenario:sameSeasonActivation?'TEST_ONLY_SAME_SEASON_BROWSER':productActivation?'TEST_ONLY_MIDSEASON_BROWSER':preseasonActivation?'TEST_ONLY_PRESEASON_BROWSER':harvestActivation?'TEST_ONLY_HARVEST_BROWSER':'TEST_ONLY_SAME_PLAN_BROWSER'});
@@ -404,6 +406,76 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   await expect(life).toHaveCount(0);
   await activation.setup(p);intervention.recordEnvironmentPrerequisite('INDEPENDENT_SCENARIO_AND_DEVICE_ADMISSION_FOR_SAVED_PLAN','COMPLETED',{test_fixture_requires_plan_specific_setup:true});
   await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible({timeout:12000});
+  if(statusReadbackFastProbe){
+   let inFlightGets=0,hold=true;
+   const firstGet=Promise.withResolvers(),releaseGet=Promise.withResolvers();
+   const observeGet=async route=>{if(route.request().method()==='GET'&&hold){inFlightGets++;firstGet.resolve();await releaseGet.promise;}await route.continue();};
+   await page.route('**/autonomous-trial',observeGet);
+   try{
+    await tab('季内经营');
+    await Promise.race([firstGet.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('NO_OPERATING_STATUS_GET')),5000))]);
+    const observedBefore=inFlightGets;
+    await page.evaluate(()=>{document.dispatchEvent(new Event('visibilitychange'));document.dispatchEvent(new Event('visibilitychange'));});
+    await new Promise(r=>setTimeout(r,200));const observedAfter=inFlightGets;
+    const loading=await page.getByRole('region',{name:'自主试运行经营结果',exact:true}).getByRole('status').count();
+    console.log('OPERATING_STATUS_SAME_MOUNT_SLOW_GETS',JSON.stringify({observedBefore,observedAfter,visibleLoadingStatus:loading}));
+    hold=false;releaseGet.resolve();
+    assert.equal(observedAfter,observedBefore,'visibility refresh must join the current outstanding status GET');
+    assert.equal(loading,1,'pending readback must visibly report reading, not look like zero results');
+    const card=page.getByRole('region',{name:'自主试运行经营结果',exact:true});
+    await expect(card.getByText('等待一次授权')).toBeVisible();
+    // A truly hung GET is cancelled and recovered by the existing read-only
+    // retry; manager must not refresh the page or repeat a consent.
+    await page.unroute('**/autonomous-trial',observeGet);
+    let attempts=0;
+    const held=Promise.withResolvers(),retry=Promise.withResolvers(),free=Promise.withResolvers();
+    const hang=async route=>{if(route.request().method()!=='GET')return route.continue();
+      if(++attempts===1){held.resolve();await free.promise;await route.continue().catch(()=>{});}else{retry.resolve();await route.continue();}};
+    await page.route('**/autonomous-trial',hang);
+    try{
+      const cancelled=page.waitForEvent('requestfailed',{predicate:r=>new URL(r.url()).pathname.endsWith('/autonomous-trial')&&r.method()==='GET',timeout:20000});
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      await held.promise;await cancelled;free.resolve();
+      await Promise.race([retry.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('NO_AUTOMATIC_STATUS_RETRY_AFTER_TIMEOUT')),7000))]);
+      await expect(card.getByText('等待一次授权')).toBeVisible();
+      assert.equal(attempts,2,'one cancelled read and one automatic fresh retry');
+      console.log('OPERATING_STATUS_TIMEOUT_RECOVERED',{attempts,no_manager_write:true});
+    }finally{free.resolve();await page.unroute('**/autonomous-trial',hang);}
+    // Fresh manager login: keep original GET responses for the work/map
+    // and weather panels pending until the real catalogue is in the viewport.
+    // The authorized reads then complete; the same physical point must still
+    // belong to the catalogue button, not an updating sibling.
+    const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+token,'x-fdw-csrf':token}});
+    assert.equal(logout.statusCode,200);assert.equal(token,null);await browser.close();
+    browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+    const rc=await browser.newContext({viewport:{width:1440,height:1000}});
+    await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
+    const review=await rc.newPage();review.setDefaultTimeout(12000);
+    const homeHeld=Promise.withResolvers(),homeRelease=Promise.withResolvers();
+    const holdReads=async r=>{const path=new URL(r.request().url()).pathname;if(r.request().method()==='GET'&&(/\/programs$|\/geometry$/.test(path))){homeHeld.resolve();await homeRelease.promise;}await r.continue();};
+    await review.route('**/api/v1/manager/**',holdReads);
+    try{
+      await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();
+      const choice=review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/});
+      await expect(choice).toBeVisible();await homeHeld.promise;await choice.scrollIntoViewIfNeeded();
+      const initial=await choice.boundingBox(),coords={x:initial.x+initial.width/2,y:initial.y+initial.height/2};
+      const snapshot=()=>review.evaluate(({x,y})=>{
+       const el=document.querySelector('[aria-label="田块目录"] .gxName'),top=document.elementFromPoint(x,y);
+       return {y:el?.getBoundingClientRect().y,hit:!!el?.contains(top),workHeight:document.querySelector('.gxHomeWorkFirst')?.getBoundingClientRect().height,weatherHeight:document.querySelector('[aria-label="农场天气与待核对事项"]')?.getBoundingClientRect().height};
+      },coords);
+      const before=await snapshot();assert(before.hit);
+      homeRelease.resolve();
+      // Actual authorized source reads and React rendering may occur separately.
+      await expect(review.getByRole('region',{name:'田块分布',exact:true}).getByText(/已登记原生边界/)).toBeVisible({timeout:12000});
+      const samples=[];for(let i=0;i<15;i++){await new Promise(r=>setTimeout(r,100));samples.push(await snapshot());}
+      console.log('CATALOG_RELOGIN_STABLE',JSON.stringify({before,samples}));
+      assert(samples.every(s=>s.hit&&Math.abs(s.y-before.y)<2),'async home reads must not displace the field catalogue click target');
+      await choice.click();await review.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'季内经营',exact:true}).click();
+      await expect(review.getByRole('region',{name:'自主试运行经营结果',exact:true}).getByText('等待一次授权')).toBeVisible();
+    }finally{homeRelease.resolve();await review.unroute('**/api/v1/manager/**',holdReads);}
+    return;
+   }finally{hold=false;releaseGet.resolve();await page.unroute('**/autonomous-trial',observeGet).catch(()=>{});}
+  }
   await tab('方案概览');
   await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
   if(!sameSeasonActivation)await expect(life.getByText(/本次不授权模拟灌溉/)).toBeVisible();

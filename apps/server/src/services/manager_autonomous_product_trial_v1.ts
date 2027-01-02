@@ -265,11 +265,26 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  const persistentTerminal=async(c:ProductTrialConsentV1,reason:string,expectedEpoch?:HostEpoch,fieldWriteTurn?:ProductFieldWriteTurnV1)=>{const run=()=>connected(async db=>{
   try{await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='5s'");const lock=await db.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',keys.slice(0,4).map(k=>c.scope[k]));if(lock.rows.length!==1)throw Error('TRIAL_FIELD_LOCK');await expectedEpoch?.assertOwner(db);await insert(db,{consent:c,event:'TERMINAL',reason});await db.query('COMMIT');}catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}
  });return fieldWriteTurn?fieldWriteTurn.run(run):run();};
+ // Only the first actual authority loss is recorded, using bounded
+ // existing diagnostic fields. Do not conflate a read failure with
+ // observed manager revocation or a science/provider timeout.
+ const currentDenials=new WeakSet<Live>();
+ const currentFailureReason=(e:unknown)=>{const code=(e as {code?:unknown})?.code;
+  const known=new Set(['PRODUCT_DURABLE_CONSENT_NOT_CURRENT','PRODUCT_HOST_EPOCH_NOT_CURRENT','PRODUCT_HOST_EPOCH_EXPIRED_DURING_RENEWAL','PRODUCT_HOST_EPOCH_OWNER_REVOKED','PRODUCT_HOST_EPOCH_FIELD_LOCK','PRODUCT_HOST_EPOCH_SEQUENCE','PRODUCT_HOST_EPOCH_INTEGRITY','PRODUCT_HOST_EPOCH_CAS','PRODUCT_FIELD_WRITE_TURN_REENTRANT','PRODUCT_TRIAL_JOURNAL_INVALID']);
+  return e instanceof Error&&known.has(e.message)?e.message:code==='55P03'?'FIELD_LOCK_TIMEOUT':code==='57014'?'DATABASE_QUERY_CANCELLED':'CURRENT_AUTHORITY_READ_UNAVAILABLE';};
+ const localFailureReason=(l:Live)=>clock()>=l.consent.valid_until_ms?'ORIGINAL_CONSENT_WINDOW_ENDED':'LOCAL_POLICY_OR_STATE_NOT_CURRENT';
+ const noteCurrentDenial=(l:Live,phase:'HOST_RENEWAL'|'READ_ONLY_CURRENT',reason:string)=>{
+  if(closing||!l.current||currentDenials.has(l)||!l.consent.generic_capability_set_approval_ref)return;
+  currentDenials.add(l);
+  console.log('LOCAL_AUTONOMOUS_HOST_CURRENT_DENIED',JSON.stringify({phase,reason,checked_at_ms:clock(),remaining_ms:Math.max(0,l.consent.valid_until_ms-clock()),test_only:true,action_authority:false,physical_execution:false}));
+ };
  const liveUnderConsent=async(l:Live)=>{
-  if(!current(l))return false;
+  if(!current(l)){noteCurrentDenial(l,'HOST_RENEWAL',localFailureReason(l));return false;}
+  let reason='DURABLE_LATEST_CONSENT_NOT_CURRENT';
   try{
    const r=await connected(c=>latest(c,l.consent.scope));
    if(r?.event==='CONSENT'&&digest(r.consent)===digest(l.consent)&&current(l)&&l.epoch){
+    reason='ORIGINAL_HOST_EPOCH_RENEWAL_REJECTED';
     // Concurrent heartbeat and normal reader checks may share one *same
     // live consent* renewal; never share state across actors or epochs.
     if(l.fieldWriteTurn){
@@ -277,7 +292,8 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      if(await l.epochRenewInFlight&&current(l))return true;
     }else if(await l.epoch.renew())return true;
    }
-  }catch{/* fail closed */}
+  }catch(e){reason=currentFailureReason(e);}
+  noteCurrentDenial(l,'HOST_RENEWAL',reason);
   l.current=false;if(l.state==='RUNNING')l.state='STOPPING';return false;
  };
  // Mixed capability readers do not renew or acquire a field write lock
@@ -285,8 +301,9 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  // Every invocation still checks exact durable latest consent and epoch
  // before and after, on the same scoped read-only transaction.
  const readConsentWithoutRenewal=async(l:Live)=>{
-  if(!current(l)||!l.epoch)return false;
-  return readMixedProductHostConsentCurrentV1(()=>connected(async db=>{
+  if(!current(l)||!l.epoch){noteCurrentDenial(l,'READ_ONLY_CURRENT',!l.epoch?'ORIGINAL_HOST_EPOCH_UNAVAILABLE':localFailureReason(l));return false;}
+  let reason='READ_ONLY_CURRENT_NOT_ESTABLISHED';
+  const active=await readMixedProductHostConsentCurrentV1(()=>connected(async db=>{
    try{
     await db.query('BEGIN READ ONLY');
     const sameConsent=async()=>{const r=await latest(db,l.consent.scope);return r?.event==='CONSENT'&&digest(r.consent)===digest(l.consent)&&current(l);};
@@ -296,8 +313,10 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     await l.epoch!.assertCurrent(db);
     await db.query('COMMIT');
     return current(l);
-   }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}
+   }catch(e){reason=currentFailureReason(e);await db.query('ROLLBACK').catch(()=>{});throw e;}
   }),()=>current(l));
+  if(!active)noteCurrentDenial(l,'READ_ONLY_CURRENT',current(l)?reason:localFailureReason(l));
+  return active;
  };
  const readUnderConsent=async(l:Live)=>{
   if(!l.consent.generic_capability_set_approval_ref||!l.epochMaintenance)return liveUnderConsent(l);

@@ -78,7 +78,7 @@ export function prepareManagerLocalStandardModelClimateSourceV1({writerPool,read
   const [wr,rr]=await Promise.all([writerPool.query(query),readerPool.query(query)]),a=wr.rows[0],b=rr.rows[0];
   return process.env.NODE_ENV!=='production'&&process.env.MCFT_I1_TEST_ONLY==='1'&&wr.rows.length===1&&rr.rows.length===1&&a.db==='geox_pv02_i1_test'&&a.sr==='geox_runtime_v1'&&a.cr===a.sr&&a.rolsuper===false&&a.ddl===false&&a.writing===true&&b.db===a.db&&b.sr==='geox_i1_isolated_reader_v1'&&b.cr===b.sr&&b.rolsuper===false&&b.ddl===false&&b.writing===false;
  }
- async function ctx(request){
+ async function ctx(request,allowCurrentPair=false){
   if(!live()||!instant(request?.logical_time)||!request.logical_time.endsWith(':00:00.000Z')||!same(request.scope,s,zoneKeys))return null;
   const H=request.logical_time,h=Date.parse(H),u=request.waterUse;
   if(!u||!same(u.scope,s,['tenant_id','project_id','group_id','field_id','season_id','zone_id'])||!id(u.ref?.ref)||!/^sha256:[0-9a-f]{64}$/.test(u.ref?.hash)||!instant(u.available_at)||!instant(u.valid_until)||u.available_at>H||Date.parse(u.valid_until)<h+72*3600000||assertWaterUseSourceCurrent(u)!==true)return null;
@@ -86,8 +86,15 @@ export function prepareManagerLocalStandardModelClimateSourceV1({writerPool,read
   // snapshot after asynchronous role admission. Consume the same pair,
   // rather than independently launching a thermal read that can finish
   // against a different snapshot. All current and request pins below remain.
+  // The immediately preceding direct ADR read can supply its exact
+  // already verified thermal/phenotype pair. It is an initial hint only:
+  // the original live provider assertions must still succeed now and
+  // after the other independent inputs. The final after-SQL context
+  // never takes this shortcut and independently re-reads the full pair.
+  const offered=allowCurrentPair?request.settledSnapshot:null;
+  const useOffered=checked(offered)&&checked(request.phenotype)&&request.phenotype.settled_source_snapshot_sha256===offered.content_sha256&&settledThermalSource.assertCurrentSettledThermalHistory(offered)===true&&phenotypeSource.assertPhenotypeCurrent(request.phenotype,offered)===true;
   const [pair,i,orig,review]=await Promise.all([
-   typeof phenotypeSource.readCurrentPhenotypeWithSnapshot==='function'?phenotypeSource.readCurrentPhenotypeWithSnapshot():Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotypeSource.readCurrentPhenotype()]).then(([settledSnapshot,phenotype])=>({settledSnapshot,phenotype})),
+   useOffered?{settledSnapshot:offered,phenotype:request.phenotype}:typeof phenotypeSource.readCurrentPhenotypeWithSnapshot==='function'?phenotypeSource.readCurrentPhenotypeWithSnapshot():Promise.all([settledThermalSource.readCurrentSettledThermalHistory(),phenotypeSource.readCurrentPhenotype()]).then(([settledSnapshot,phenotype])=>({settledSnapshot,phenotype})),
    readCurrentCropIdentity(),readIndependentModelClimateOriginal(),readReviewedFAOReferenceAdmission()]);
   const snap=pair?.settledSnapshot,p=pair?.phenotype;
   // The current actual native ambient source is already read and verified
@@ -162,7 +169,7 @@ export function prepareManagerLocalStandardModelClimateSourceV1({writerPool,read
    const retained=await lookupRetained(request);
    if(retained!==undefined)return retained?finish(retained.p,retained.x,publish):null;
    // Original creation path retains both independent before/after contexts.
-   const x=await ctx(request);if(!x||!pinCurrent(x))return null;
+   const x=await ctx(request,true);if(!x||!pinCurrent(x))return null;
    const model=await support(x,publish);if(!model||!pinCurrent(x))return null;
    const ref=refId('reference',x.pin),body=t=>referenceBody(x,model,ref,t);
    let p=await read(ref,referenceType);

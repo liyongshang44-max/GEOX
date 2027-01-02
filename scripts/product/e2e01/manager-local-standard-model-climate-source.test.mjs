@@ -55,9 +55,15 @@ test('actual official 2025 original is a separate attributed CC-BY reference, p 
 // it validated after its asynchronous native role and observation checks.
 // Exercise that composition against the original climate persistence, not a
 // replacement climate decision, with disposable native SQL and fixture ports.
-test('standard climate consumes the exact phenotype thermal pair when independent reads split across snapshots',{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE||!process.env.GEOX_FAO56_REV2025_ORIGINAL},async tt=>{
- const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE),db=new PGlite();tt.after(()=>db.close());
- await db.exec('CREATE TABLE facts(fact_id text PRIMARY KEY,occurred_at timestamptz,source text,record_json jsonb)');
+for(const mode of process.env.GEOX_I1_REAL_CONNECTION_FILE?['PGlite','changed-after-SQL','native-PG']:['PGlite','changed-after-SQL'])test('standard climate consumes the exact phenotype thermal pair when independent reads split across snapshots '+mode,{skip:!process.env.GEOX_TEST_SOWING_PGLITE_MODULE||!process.env.GEOX_FAO56_REV2025_ORIGINAL},async tt=>{
+ let db,infrastructure;
+ if(mode==='native-PG'){
+  const {openManagerLocalIsolatedI1DatabaseV1}=await import('./manager-local-isolated-i1-database.mjs');
+  infrastructure=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});tt.after(()=>infrastructure.close());db=infrastructure.readerPool;
+ }else{
+  const {PGlite}=await import(process.env.GEOX_TEST_SOWING_PGLITE_MODULE);db=new PGlite();tt.after(()=>db.close());
+  await db.exec('CREATE TABLE facts(fact_id text PRIMARY KEY,occurred_at timestamptz,source text,record_json jsonb)');
+ }
  const {fao56Rev2025StandardMaizeReferenceV1:d,fao56Rev2025PublisherDocumentV1:publisher}=await import('./manager-local-standard-model-climate-source.mjs');
  const document=readFileSync(process.env.GEOX_FAO56_REV2025_ORIGINAL),reference=seal({scope,...flags,...d,...publisher,source_method_id:'FAO56-GRAIN-MAIZE-ROOT-ZONE-REFERENCE',publisher:'FAO',approval_ref:'independent-reviewed-reference',rights_evidence_ref:'FAO-CD6621EN-rights-page',rights_evidence_sha256:sha(document),source_ref:'FAO-CD6621EN-original',source_evidence_sha256:sha(document),approved_at_ms:now-1000,valid_until_ms:H+60000});
  assert.equal(sha(document),d.source_original_sha256);
@@ -70,7 +76,7 @@ test('standard climate consumes the exact phenotype thermal pair when independen
  const request={scope,logical_time:new Date(H).toISOString(),waterUse,phenotype:ph,cropIdentity:identity};
  let allowed=true,thermals=0,pairs=0,plainPh=0,current=null,pairedSnapshot=currentSnapshot,activeReference=true;
  const role=writing=>({rows:[{db:'geox_pv02_i1_test',sr:writing?'geox_runtime_v1':'geox_i1_isolated_reader_v1',cr:writing?'geox_runtime_v1':'geox_i1_isolated_reader_v1',rolsuper:false,ddl:false,writing}]});
- const pool=writing=>({async query(sql,args){if(sql.includes('FROM pg_roles'))return role(writing);if(!writing)assert.match(sql,/^SELECT /i);const r=await db.query(sql,args);return {...r,rowCount:r.affectedRows??r.rows.length};}});
+ const pool=writing=>infrastructure?(writing?infrastructure.writerPool:infrastructure.readerPool):({async query(sql,args){if(sql.includes('FROM pg_roles'))return role(writing);if(!writing)assert.match(sql,/^SELECT /i);const r=await db.query(sql,args);return {...r,rowCount:r.affectedRows??r.rows.length};}});
  const source=prepare({writerPool:pool(true),readerPool:pool(false),scope,consent,current:()=>allowed,sourceCurrent:()=>allowed,worldAdmission:world,
   settledThermalSource:{async readCurrentSettledThermalHistory(){thermals++;current=earlier;return structuredClone(earlier);},assertCurrentSettledThermalHistory:r=>allowed&&current!==null&&digest(r)===digest(current)},
   phenotypeSource:{async readCurrentPhenotype(){plainPh++;await new Promise(r=>setImmediate(r));current=currentSnapshot;return structuredClone(ph);},async readCurrentPhenotypeWithSnapshot(){pairs++;await new Promise(r=>setImmediate(r));current=pairedSnapshot;return {phenotype:structuredClone(ph),settledSnapshot:structuredClone(pairedSnapshot)};},assertPhenotypeCurrent:(p,s)=>allowed&&digest(p)===digest(ph)&&p.settled_source_snapshot_sha256===s.content_sha256&&digest(s)===digest(current)},
@@ -78,12 +84,23 @@ test('standard climate consumes the exact phenotype thermal pair when independen
   readIndependentModelClimateOriginal:()=>bytes,readReviewedFAOReferenceAdmission:()=>reference,readFAOReferenceOriginals:()=>({document}),assertFAOReferenceAdmissionCurrent:r=>allowed&&activeReference&&digest(r)===digest(reference),assertWaterUseSourceCurrent:u=>allowed&&digest(u)===digest(waterUse)});
  const count=async()=>Number((await db.query('SELECT count(*) n FROM facts')).rows[0].n);
  const oldEnv=process.env.MCFT_I1_TEST_ONLY;process.env.MCFT_I1_TEST_ONLY='1';tt.after(()=>{if(oldEnv===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=oldEnv;source.close();});
- const p=await source.prepareCurrentStandardReference(request);
+ // The directly preceding ADR read already delivered this exact
+ // independently current pair. The standard reference must still obtain
+ // its full fresh after-SQL pair; do not repeat the initial pair read.
+ current=currentSnapshot;
+ if(mode==='changed-after-SQL')pairedSnapshot=earlier;
+ const p=await source.prepareCurrentStandardReference({...request,settledSnapshot:currentSnapshot});
+ if(mode==='changed-after-SQL'){
+  assert.equal(p,null,'a newer or foreign final pair may not be replaced with the offered earlier pair');
+  assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),false);assert.equal(pairs,1);
+  console.log('TEST_ONLY_CLIMATE_AFTER_SQL_CHANGED_HOLD',JSON.stringify({paired_reads:pairs,returned_current:false,facts:await count()}));
+  return;
+ }
  console.log('TEST_ONLY_CLIMATE_EXACT_PAIR',JSON.stringify({retained:!!p,paired_reads:pairs,independent_thermal_reads:thermals,plain_phenotype_reads:plainPh,facts:await count()}));
  assert.ok(p,'exact paired provider must not reject the current correct plan/phenotype just because an independently started read saw the older snapshot');
  assert.equal(p.settled_source_snapshot_sha256,currentSnapshot.content_sha256);assert.equal(p.phenotype_sha256,ph.content_sha256);assert.equal(await count(),2);
- assert.equal(thermals,0);assert.equal(plainPh,0);assert.ok(pairs>=2);assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),true);
- assert.deepEqual(await source.readCurrentStandardReference(request),p);assert.equal(await count(),2);
+ assert.equal(thermals,0);assert.equal(plainPh,0);assert.equal(pairs,1,'same-call current pair still needs one complete after-SQL independent read, not two');assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),true);
+ const beforeRetained=pairs;assert.deepEqual(await source.readCurrentStandardReference({...request,settledSnapshot:currentSnapshot}),p);assert.equal(pairs,beforeRetained+1,'retained reference still reads exact fresh pair after SQL');assert.equal(await count(),2);
  pairedSnapshot=earlier;assert.equal(await source.readCurrentStandardReference(request),null);assert.equal(source.assertStandardModelClimateCurrent(p,waterUse),false);assert.equal(await count(),2);
  pairedSnapshot=currentSnapshot;assert.deepEqual(await source.readCurrentStandardReference(request),p);
  activeReference=false;assert.equal(await source.readCurrentStandardReference(request),null);assert.equal(await count(),2);activeReference=true;

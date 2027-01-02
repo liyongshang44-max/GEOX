@@ -187,3 +187,9 @@ test('science wake marker is strictly boolean and carries no observation or vers
  assert.deepEqual(out.entries.map(x=>x.science_ready_wake),[true,false,undefined]);
  assert(!JSON.stringify(out).includes('private'));
 });
+
+test('first authority denial diagnostics preserve only exact enum and remaining finite consent time',()=>{
+ const marker='LOCAL_AUTONOMOUS_HOST_CURRENT_DENIED',v={phase:'READ_ONLY_CURRENT',reason:'PRODUCT_HOST_EPOCH_NOT_CURRENT',checked_at_ms:5000,remaining_ms:123000,test_only:true,action_authority:false,physical_execution:false};
+ const line=x=>marker+' '+JSON.stringify(x);const r=sanitized([line({...v,secret:'not included'}),line({...v,reason:'UNRECOGNIZED_PRIVATE'}),line({...v,action_authority:true}),line({...v,remaining_ms:-1})].join('\n'));
+ assert.deepEqual(r.entries,[{marker,...v,diagnostic_only:true,independent_claim_or_outcome_proof:false}]);
+});

@@ -1386,7 +1386,7 @@ function FarmWeatherOverview({fields,transport,open}:{fields:ManagedField[];tran
   const visible=()=>void read();document.addEventListener("visibilitychange",visible);void read();
   return()=>{live=false;seq++;document.removeEventListener("visibilitychange",visible);};
  },[fields,transport,refresh]);
- return <section className="gxCard" aria-label="农场天气与待核对事项"><h2>天气与待核对事项</h2><p>逐田使用原已授权天气，不以其他田块或过期数据代替；天气缺失不阻断人工管理。</p>
+ return <section className="gxCard gxFarmWeatherOverview" aria-label="农场天气与待核对事项"><h2>天气与待核对事项</h2><p>逐田使用原已授权天气，不以其他田块或过期数据代替；天气缺失不阻断人工管理。</p>
  <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>重新核对农场天气</button>
  {!rows&&<p role="status">正在读取授权田块边界…</p>}{status&&<p role="status">{status}</p>}
  {fields.length>20&&<p>本次最多核对前20块授权田块，其余请进入单田核对。</p>}
@@ -2055,8 +2055,16 @@ function AutonomousProductTrialPanel({field,program,transport,disabled,resultsOn
  const path="/api/v1/manager/fields/"+encodeURIComponent(field)+"/programs/"+encodeURIComponent(program.payload.program_id)+"/autonomous-trial";
  const [state,setState]=React.useState<ProductTrialLifecycle|null>(null),[unavailable,setUnavailable]=React.useState(false),[busy,setBusy]=React.useState(false),[message,setMessage]=React.useState("");
  const [retryRead,setRetryRead]=React.useState(false),[lastTrialPresent,setLastTrialPresent]=React.useState(false);
- const lock=React.useRef(false),epoch=React.useRef(0),alive=React.useRef(false),readSequence=React.useRef(0);
+ const lock=React.useRef(false),epoch=React.useRef(0),alive=React.useRef(false),readSequence=React.useRef(0),statusReadInFlight=React.useRef<number|null>(null),statusAbort=React.useRef<AbortController|null>(null);
  const checked=(x:ProductTrialLifecycle)=>checkedProductTrialV1(x,program);
+ // Read-only transport timeout releases an actually stuck request so the
+ // original automatic retry remains available. It does not retry a write.
+ const readStatus=async()=>{const controller=new AbortController();statusAbort.current=controller;
+  const timeout=window.setTimeout(()=>controller.abort(),15000);
+  try{return checked(await readIntakeRequest<ProductTrialLifecycle>((p,i)=>transport(p,{...i,signal:controller.signal}),"GET",path));}
+  catch(e){if(controller.signal.aborted)throw new ManagerApiError("运行状态读取超时或取消",0,false);throw e;}
+  finally{window.clearTimeout(timeout);if(statusAbort.current===controller)statusAbort.current=null;}
+ };
  const received=(x:ProductTrialLifecycle)=>{setState(x);setUnavailable(false);setRetryRead(false);setLastTrialPresent(x.eligible||x.state!=="NOT_ADMITTED");};
  // A temporarily unavailable status read is not an authorization change, a
  // stopped process, or a request for new manager input. Never retain stale
@@ -2065,18 +2073,21 @@ function AutonomousProductTrialPanel({field,program,transport,disabled,resultsOn
  const uncertainReadText="自主运行状态暂无法核实，系统会自动重新读取；请勿重复授权。";
  React.useEffect(()=>{
   alive.current=true;const n=++epoch.current;
-  setState(null);setUnavailable(false);setRetryRead(false);setLastTrialPresent(false);setMessage("");setBusy(false);lock.current=false;
-  const read=async()=>{if(!alive.current||n!==epoch.current||document.hidden||lock.current)return;const sequence=++readSequence.current;
+  setState(null);setUnavailable(false);setRetryRead(false);setLastTrialPresent(false);setMessage("");setBusy(false);lock.current=false;statusReadInFlight.current=null;
+  // Initial, visibility and periodic requests share one in-flight GET for this
+  // mounted plan. A slow response is not superseded by another identical
+  // read. This holds no result cache and does not bypass a POST readback.
+  const read=async()=>{if(!alive.current||n!==epoch.current||document.hidden||lock.current||statusReadInFlight.current!==null)return;const sequence=++readSequence.current;statusReadInFlight.current=sequence;
    const current=()=>alive.current&&n===epoch.current&&sequence===readSequence.current&&!lock.current;
-   try{const x=checked(await readIntakeRequest<ProductTrialLifecycle>(transport,"GET",path));if(current())received(x);}
-   catch(e){if(current())failedRead(e);}
+   try{const x=await readStatus();if(current())received(x);}
+   catch(e){if(current())failedRead(e);}finally{if(statusReadInFlight.current===sequence)statusReadInFlight.current=null;}
   };
   void read();const visibility=()=>{if(!document.hidden)void read();};
   document.addEventListener("visibilitychange",visibility);
-  return()=>{alive.current=false;++epoch.current;document.removeEventListener("visibilitychange",visibility);};
+  return()=>{alive.current=false;++epoch.current;statusAbort.current?.abort();document.removeEventListener("visibilitychange",visibility);};
  },[field,program.fact_id,program.payload.program_id,transport]);
  const send=async (action:"START"|"STOP")=>{
-  if(disabled||lock.current||!state)return;lock.current=true;++readSequence.current;setBusy(true);setMessage("");const n=epoch.current;
+  if(disabled||lock.current||!state)return;lock.current=true;++readSequence.current;statusAbort.current?.abort();setBusy(true);setMessage("");const n=epoch.current;
   const current=()=>alive.current&&n===epoch.current;
   try{const x=checked(await readIntakeRequest<ProductTrialLifecycle>(transport,"POST",path,{action,program_fact_id:program.fact_id,...(action==="START"?{confirm_simulation:true}:{})}));
    if(current()){received(x);setMessage(action==="START"?"授权请求已核对，后台按下方状态运行。":x.reference_only?"撤权已提交，停止公共资料自动复查。":"撤权已提交，不再允许新模拟作业。");}
@@ -2087,9 +2098,9 @@ function AutonomousProductTrialPanel({field,program,transport,disabled,resultsOn
  // renders (e.g. while the scenario is being prepared). Observe that transition
  // without changing the plan, reloading the page or granting consent.
  // The page only reads; a NOT_ADMITTED response can never start computation.
- React.useEffect(()=>{if(!retryRead&&(!state||!["NOT_ADMITTED","STARTING","RUNNING","STOPPING"].includes(state.state)&&!(state.state==="HOLD"&&state.valid_until_ms!==null&&state.valid_until_ms>Date.now())))return;let stopped=false,reading=false;const poll=async()=>{if(stopped||reading||document.hidden||lock.current)return;reading=true;const n=epoch.current,sequence=++readSequence.current;
+ React.useEffect(()=>{if(!retryRead&&(!state||!["NOT_ADMITTED","STARTING","RUNNING","STOPPING"].includes(state.state)&&!(state.state==="HOLD"&&state.valid_until_ms!==null&&state.valid_until_ms>Date.now())))return;let stopped=false;const poll=async()=>{if(stopped||document.hidden||lock.current||statusReadInFlight.current!==null)return;const n=epoch.current,sequence=++readSequence.current;statusReadInFlight.current=sequence;
   const current=()=>!stopped&&alive.current&&n===epoch.current&&sequence===readSequence.current&&!lock.current;
-  try{const x=checked(await readIntakeRequest<ProductTrialLifecycle>(transport,"GET",path));if(current())received(x);}catch(e){if(current())failedRead(e);}finally{reading=false;}};
+  try{const x=await readStatus();if(current())received(x);}catch(e){if(current())failedRead(e);}finally{if(statusReadInFlight.current===sequence)statusReadInFlight.current=null;}};
   const timer=setInterval(()=>void poll(),2000);return()=>{stopped=true;clearInterval(timer);};
  },[retryRead,state?.state,state?.valid_until_ms,program.fact_id,path,transport]);
  const referenceOnly=state?.reference_only===true,continuousReference=referenceOnly&&state?.continuous_reference===true;
@@ -2105,7 +2116,12 @@ function AutonomousProductTrialPanel({field,program,transport,disabled,resultsOn
  if(monitorOnly)return trialPresent?<section className="gxAutonomousStatusSummary" aria-label={referenceOnly?"同田同季公共环境参考":"同田同季模拟监测"}>{retryRead&&!state?<p role="status">{uncertainReadText}</p>:referenceOnly?weatherReference:<TrialEnvironmentSummary environment={state?.simulated_environment} monitor/>}{onOpenRun&&<button type="button" className="customerButton gxPrimaryAction" onClick={onOpenRun}>查看自主运行</button>}</section>:null;
  if(state?.readiness_only===true&&!trialPresent)return resultsOnly||workOnly?null:<section className="gxAutonomousStatusSummary" aria-label="自主运行准备状态"><h3>自主运行准备状态</h3><p role="status">{state.reason==="PROGRAM_NOT_OPEN"?"当前生产计划未开放，无法启动后台复查。":"当前计划尚缺独立服务委托与合格运行范围；尚未启动后台。"}</p><p>仍可继续基础生产管理和读取已获准资料；系统不会将经理的普通读写权限转作模拟或实际作业授权，无需填写科学或设备技术参数。</p><p>下次建议核对 {new Date(state.next_suggested_check_at_ms!).toLocaleString("zh-CN")}（不是已安排的后台任务）。</p></section>;
  if(hideNotAdmitted&&!trialPresent)return <section className="gxAutonomousStatusSummary" aria-label="自主运行准备状态"><p>{state?.state==="NOT_ADMITTED"?"当前计划尚未取得独立试运行批准，可继续基础生产管理。":unavailable?"当前工作区尚未开放自主试运行，基础生产管理可继续。":"正在核对当前计划的自主运行准入。"}</p><p>取得权限和范围准入后，系统才会提供一次运行授权。不需要填写专家参数。</p></section>;
- if((resultsOnly||workOnly)&&!state&&!checkpoint&&!trialPresent)return null;
+ if((resultsOnly||workOnly)&&!state&&!checkpoint&&!trialPresent){
+  // A first or transiently unavailable read must not look like zero activity.
+  // Denied/not-admitted data stays hidden and no stale result is displayed.
+  if(unavailable&&!retryRead)return null;
+  return <section className="gxAutonomousStatusSummary" aria-label={resultsOnly?"自主试运行经营结果":"自主运行参考工作与异常"}><p role="status">{retryRead?uncertainReadText:resultsOnly?"正在读取本季经营结果…":"正在读取当前工作与异常…"}</p></section>;
+ }
  return <section className="gxAutonomousStatusSummary" aria-label={resultsOnly?"自主试运行经营结果":workOnly?"自主运行参考工作与异常":"自主试运行授权与状态"}><h3>{referenceOnly?continuousReference?resultsOnly?"连续参考与经营状态":workOnly?"连续参考与异常":"自主试运行（连续资料与生产参考）":resultsOnly?"公共资料参考与经营状态":workOnly?"公共资料自动复查与异常":"自主试运行（仅公共资料参考）":resultsOnly?"自动归集的模拟经营结果":workOnly?"系统自动组织的工作与异常":"自主试运行"}</h3>
  {state?<>{state.engineering_contract_only===true&&<p>隔离工程接口试运行（非农艺资格，无实际作业）；模拟收获容量不等于产量。</p>}<p><strong>{labels[state.state]}</strong>{state.reason?" · "+(reasons[state.reason]??"请核对运行条件"):""}</p>{state.valid_until_ms!==null&&["STARTING","RUNNING","STOPPING"].includes(state.state)&&<p>本次授权有效至 {new Date(state.valid_until_ms).toLocaleString("zh-CN")}。</p>}
  {!resultsOnly&&!workOnly&&<><p>{referenceOnly?continuousReference?"系统持续读取同田同季已获准资料及现行生产参考；无设备或科学来源不足时等待复查。不授权模拟或实际作业，不控制设备、扣库存或记实际账。":"仅后台核对已获准公共资料，无需智能设备；不授权模拟或实际作业，不控制设备、扣库存或记实际账。":"仅运行隔离模拟设备与已获准资料；不会控制真实设备、扣库存或产生实际账。"}关闭浏览器后后台继续，结束或撤权即停止。</p>{state.manual_work_request_scope?<p aria-label="本次人工工作请求范围">{state.eligible?"本次可授权系统根据当前独立科学、模型资源与时段发布人工播种请求":"独立人工播种请求许可范围（当前不可启动）"}，上限 {valueText(state.manual_work_request_scope.max_quantity," 粒")}（安全上限，不是给定剂量）。系统不会自动控制设备或派发真实作业；仅当当前条件实际核对成立，才显示独立请求。人负责模型执行事实声明，不必再次制定计划，效果仍须独立核验。</p>:state.manual_work_request===true&&<p>独立授权允许系统在确有必要且来源适用时提出现场观察请求。请在日常工作查看系统请求；无需安排作业，经理声明仍待系统独立核验。</p>}
