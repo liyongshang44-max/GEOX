@@ -81,3 +81,22 @@ test('thermal activity projects scoped starts, bounded completion phases and pen
 });
 
 test('existing source HOLD status retains precise program and settled-source currentness without extra payload',()=>{for(const reason of ['MCFT_I1_SOURCE_AUTHORIZATION_NOT_CURRENT','MCFT_I1_PROGRAM_NOT_CURRENT','MCFT_I1_FIELD_BOUNDARY_OR_SEASON_NOT_CURRENT','MCFT_I1_SETTLED_STAGE_OR_HISTORY_NOT_CURRENT','MCFT_I1_SETTLED_STAGE_OR_HISTORY_MISMATCH']){const x=view([row(4,status({reason}))]);assert.equal(x.source_status_unscoped.reason,reason);assert.equal(x.source_status_unscoped.scope_confirmed,false);}});
+
+test('science handoff distinguishes final hour check from ADR failure, is scoped, bounded and sanitized',async t=>{
+ const {refreshCurrentSettledI1ContextV1:refresh}=await import('../../../../scripts/product/e2e01/manager-local-registered-settled-i1-environment.mjs');
+ const logs=[],log=t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+ let current=H,reason='I1_SCIENCE_EXACT_PUBLISHED_PAIR_REQUIRED',clears=0;
+ const args={program_fact_id:plan,live:()=>true,source:{readCurrentLogicalHour:()=>current},
+  science:{refresh:async()=>{if(reason==='change')current=H2;return reason&&reason!=='change'?{status:'HOLD',reason}:{status:'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY'};},
+  clearContext(){clears++;}}};
+ for(const r of [reason,'PRIVATE-TOKEN','change',null]){
+  current=H;reason=r;const value=await refresh(args);assert.equal(!!value,!r);
+ }
+ log.mock.restore();assert.equal(clears,3);
+ const mark=(extra={})=>line('LOCAL_I1_CONTEXT_RESULT',{program_fact_id:plan,logical_time:H,status:'READY_CALLBACK_INVOKED',fresh:null,observed_at_ms:h+1,test_only:true,action_authority:false,...extra});
+ const safe=view([...logs,mark(),mark({program_fact_id:'other'}),mark({status:'PRIVATE-RAW'}),mark({action_authority:true}),mark({fresh:true})]);
+ assert.deepEqual(safe.science_handoff.map(x=>x.status),['I1_SCIENCE_EXACT_PUBLISHED_PAIR_REQUIRED','CONTEXT_OTHER_HOLD','CONTEXT_RECHECK_FAILED','CONTEXT_READY','READY_CALLBACK_INVOKED']);
+ assert(!JSON.stringify(safe).includes('PRIVATE'));assert.equal(safe.independent_fact_proof,false);
+ const many=view([...logs,...Array.from({length:25},()=>mark())]).science_handoff;
+ assert.equal(many.length,16);assert.deepEqual(many.slice(0,4),safe.science_handoff.slice(0,4));
+});

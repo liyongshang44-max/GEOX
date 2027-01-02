@@ -32,17 +32,36 @@ export function createSettledI1StagePreparationV1({scope,source,science,settledT
 // An existing pair may supply its hour as a routing hint even when its
 // synchronous stage proof is busy. Neither that hint nor the prior
 // scientific result is accepted as current evidence by this routing.
-export async function refreshCurrentSettledI1ContextV1({source,science,live}){
+const knownContextHolds=new Set(['I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT','I1_SCIENCE_STAGE_READ_IN_PROGRESS',
+ 'I1_SCIENCE_EXACT_PUBLISHED_PAIR_REQUIRED','I1_SCIENCE_CLOSED_HOUR_SOURCE_NOT_APPROVED_WORLD',
+ 'I1_SCIENCE_OWNER_OR_SOURCE_EXPIRED','I1_SCIENCE_EXACT_PUBLISHED_PAIR_NOT_CURRENT',
+ 'I1_SCIENCE_SOURCE_CHANGED','I1_SCIENCE_CONTEXT_SOURCE_UNAVAILABLE','I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT',
+ 'I1_SCIENCE_DIRECT_STANDARD_REFERENCE_NOT_CURRENT','I1_SCIENCE_DIRECT_STAGE_OR_REVIEWED_KC_UNRESOLVED']);
+export async function refreshCurrentSettledI1ContextV1({source,science,live,program_fact_id}){
+ const record=(logical_time,status,fresh)=>{
+  if(!program_fact_id)return;
+  try{console.log('LOCAL_I1_CONTEXT_RESULT',JSON.stringify({program_fact_id,logical_time,status,fresh,
+   observed_at_ms:Date.now(),test_only:true,action_authority:false}));}catch{/* diagnostic only */}
+ };
  if(!live()){science.clear();return null;}
- let logical=source.readCurrentLogicalHour()??source.readPublishedLogicalHour?.();
+ let logical=source.readCurrentLogicalHour()??source.readPublishedLogicalHour?.(),freshPublication=null;
  if(!logical){
   const r=await source.refresh();logical=source.readCurrentLogicalHour();
   if(r?.status!=='NATIVE_PAIR_RETAINED'||!logical||r.logical_time!==logical){science.clearContext();return null;}
+  freshPublication=r;
  }
  if(!live()){science.clear();return null;}
- const evaluated=await science.refresh({logical_time:logical});
- if(live()&&source.readCurrentLogicalHour()===logical&&evaluated?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY')return evaluated;
- science.clearContext();return null;
+ let evaluated;
+ try{evaluated=await science.refresh({logical_time:logical,...(freshPublication?{freshPublication}:{})});}
+ catch(error){record(logical,'CONTEXT_EXCEPTION',!!freshPublication);throw error;}
+ const sameHour=live()&&source.readCurrentLogicalHour()===logical;
+ if(sameHour&&evaluated?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY'){
+  record(logical,'CONTEXT_READY',!!freshPublication);return evaluated;
+ }
+ science.clearContext();
+ record(logical,knownContextHolds.has(evaluated?.reason)?evaluated.reason:
+  !sameHour?'CONTEXT_RECHECK_FAILED':'CONTEXT_OTHER_HOLD',!!freshPublication);
+ return null;
 }
 // The native phenotype provider reads thermal history after its DB role checks.
 // Use that exact snapshot even when those checks outlast a separate read.
@@ -125,7 +144,7 @@ export function createManagerLocalRegisteredSettledI1EnvironmentV1({supportsInde
    const run=async()=>{
     if(!live()||!await serviceCurrent()){science.clear();return null;}
     const observed=await phenotype.refresh();await prepareStage(observed);
-    return refreshCurrentSettledI1ContextV1({source,science,live});
+    return refreshCurrentSettledI1ContextV1({source,science,live,program_fact_id:target.program_fact_id});
    };
    return Object.freeze({...flags,kind:'IRRIGATION_ENVIRONMENT',status:'PREPARED_READER_ONLY',scope:structuredClone(scoped),approval_ref:consent.approval_ref,current:live,sources,
     refresh:()=>active??(active=run().catch(()=>{if(live())science.clearContext();else science.clear();return null;}).finally(()=>active=null)),latestObservationRef:()=>live()?source.latestObservationRef():null,subscribeRaw:source.subscribeRaw,readCycleProof:source.readCycleProof,applyWaterEffect:source.applyWaterEffect,confirmWaterEffect:source.confirmWaterEffect,confirmModeledReceiptEffect:source.confirmModeledReceiptEffect,close});

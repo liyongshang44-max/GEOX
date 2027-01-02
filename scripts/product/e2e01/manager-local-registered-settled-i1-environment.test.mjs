@@ -46,12 +46,12 @@ test('slow phenotype admission cannot split the direct read across thermal snaps
 test('already-current native hour goes straight to the fresh scientific consumer, while absent, changed and revoked inputs remain blocked',async()=>{
  const {refreshCurrentSettledI1ContextV1:refresh}=await import('./manager-local-registered-settled-i1-environment.mjs');
  const H='2027-01-01T13:00:00.000Z',N='2027-01-01T14:00:00.000Z';
- let logical=H,enabled=true,writer=0,reader=0,cleared=0,returned='NATIVE_PAIR_RETAINED',result='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',change=false;
- const source={readCurrentLogicalHour:()=>logical,async refresh(){writer++;if(returned==='NATIVE_PAIR_RETAINED')logical=H;return {status:returned,logical_time:H};}};
- const science={async refresh({logical_time}){reader++;assert.equal(logical_time,H);if(change)logical=N;return {status:result};},clear(){cleared++;},clearContext(){cleared++;}};
+ let logical=H,enabled=true,writer=0,reader=0,cleared=0,returned='NATIVE_PAIR_RETAINED',result='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',change=false,actualPublication=null,seenPublication=null;
+ const source={readCurrentLogicalHour:()=>logical,async refresh(){writer++;if(returned==='NATIVE_PAIR_RETAINED')logical=H;return actualPublication={status:returned,logical_time:H};}};
+ const science={async refresh({logical_time,freshPublication}){reader++;assert.equal(logical_time,H);seenPublication=freshPublication;if(change)logical=N;return {status:result};},clear(){cleared++;},clearContext(){cleared++;}};
  const args={source,science,live:()=>enabled};
- assert.equal((await refresh(args))?.status,result);assert.equal(writer,0);assert.equal(reader,1);
- logical=null;assert.equal((await refresh(args))?.status,result);assert.equal(writer,1);assert.equal(reader,2);
+ assert.equal((await refresh(args))?.status,result);assert.equal(writer,0);assert.equal(reader,1);assert.equal(seenPublication,undefined);
+ logical=null;assert.equal((await refresh(args))?.status,result);assert.equal(writer,1);assert.equal(reader,2);assert.equal(seenPublication,actualPublication);
  logical=null;returned='HOLD';assert.equal(await refresh(args),null);assert.equal(writer,2);assert.equal(reader,2);
  logical=H;result='HOLD';assert.equal(await refresh(args),null);assert.equal(reader,3);
  result='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY';change=true;assert.equal(await refresh(args),null);assert.equal(reader,4);

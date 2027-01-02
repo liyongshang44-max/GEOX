@@ -178,3 +178,22 @@ test('existing publication uses one full native refresh, not a preliminary stage
  assert.equal(reads,9);
  live=false;assert.equal(await refresh(args),null);assert.equal(reads,9);
 });
+
+test('fresh publication handoff accepts only the exact single-use current result and rechecks stage/source before pair read',async()=>{
+ const {isFreshSettledPublicationV1:guard}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const {readDirectI1PublishedInputsV1:read}=await import('./manager-local-i1-scientific-source.mjs');
+ const logicalTime='2027-01-02T09:00:00.000Z',exact_pair={state:'exact-state',forecast:'exact-forecast'};
+ const receipt={status:'NATIVE_PAIR_RETAINED',logical_time:logicalTime,exact_pair};
+ let live=true,used=null,pair=exact_pair,reads=0,stageReady=false,sourceCurrent=false;
+ const check=x=>guard({receipt:x,lastResult:receipt,usedReceipt:used,logicalTime,publishedPair:pair,assertCurrent:()=>live&&stageReady&&sourceCurrent});
+ assert.equal(check(receipt),false); // no fresh stage/source
+ const stage={result:{status:'STAGE_KC_READY'}},source={fact_id:'exact-source'};
+ const args={freshPublication:receipt,selectStage:async()=>{await new Promise(r=>setImmediate(r));stageReady=true;return stage;},readSource:async()=>{await new Promise(r=>setImmediate(r));sourceCurrent=true;return source;},readPair:async x=>{reads++;if(!check(x))return null;used=x;return exact_pair;}};
+ assert.deepEqual(await read(args),[stage,source,exact_pair]);assert.equal(reads,1);
+ assert.equal(check(receipt),false); // consumed
+ used=null;assert.equal(check(structuredClone(receipt)),false); // copy is not a handoff
+ live=false;assert.equal(check(receipt),false);live=true;
+ pair={...exact_pair,state:'other'};assert.equal(check(receipt),false);pair=exact_pair;
+ assert.equal(guard({receipt,lastResult:receipt,logicalTime:'2027-01-02T10:00:00.000Z',publishedPair:pair,assertCurrent:()=>true}),false);
+ assert.deepEqual(await read({...args,readSource:async()=>null}),[stage,null,null]);assert.equal(reads,1);
+});

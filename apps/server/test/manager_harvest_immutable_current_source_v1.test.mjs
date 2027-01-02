@@ -83,8 +83,15 @@ test('identical independently approved A model original reuses only immutable co
   const thermalBody={anchor,source_context_sha256:digest(anchor),identity,source_semantics:'INDEPENDENT_POST_SETTLEMENT_MODELED_ENVIRONMENT_NOT_ACTUAL_WEATHER',source_lane:'SIMULATED_DEV_ONLY',logical_as_of:'2027-07-01T12:00:00.000Z',valid_until_ms:until,...flag};
   const sealThermal=b=>({...b,content_sha256:digest(b)});
   let thermal=sealThermal(thermalBody),thermalCurrent=true,thermalReads=0,host=true,assertCalls=0;
-  const read=()=>readRegisteredAIndependentImmaturityV1({consent,identity,rawProof:proof,settledThermalSource:{readCurrentSettledThermalHistory:async()=>{thermalReads++;return thermal;},assertCurrentSettledThermalHistory:t=>{assertCalls++;return thermalCurrent&&t===thermal;}},current:()=>host,clock});
+  const read=(freshThermalSnapshot)=>readRegisteredAIndependentImmaturityV1({consent,identity,rawProof:proof,freshThermalSnapshot,settledThermalSource:{readCurrentSettledThermalHistory:async()=>{thermalReads++;return thermal;},assertCurrentSettledThermalHistory:t=>{assertCalls++;return thermalCurrent&&t===thermal;}},current:()=>host,clock});
   assert.equal(await read(),true);assert.equal(thermalReads,1);assert.equal(assertCalls,2);
+  const sameTick=thermal,priorReads=thermalReads;
+  assert.equal(await read(sameTick),true);assert.equal(thermalReads,priorReads,'same current host tick avoids an independent duplicate thermal read');
+  thermal=sealThermal({...thermalBody,logical_as_of:'2027-09-26T12:00:00.000Z'});
+  assert.equal(await read(sameTick),false,'old tick cannot suppress changed maturity');
+  assert.equal(thermalReads,priorReads+1,'changed tick must fall through to fresh source');
+  thermal=sameTick;
+
   // A second fresh check, no prior negative retained across advancing stage.
   thermal=sealThermal({...thermalBody,logical_as_of:'2027-09-26T12:00:00.000Z'});assert.equal(await read(),false);
   thermal=sealThermal({...thermalBody,logical_as_of:'2027-10-15T12:00:00.000Z'});assert.equal(await read(),false); // no approved day

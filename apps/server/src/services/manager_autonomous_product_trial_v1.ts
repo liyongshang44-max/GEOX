@@ -779,7 +779,17 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      const sowed=recordedWork.some(r=>r.prepared.kind==='SOWING');
      if(combinedSeason&&sowed&&!c.n_top_work_approval_ref)return {handled:false,followup:null};
      if(combinedSeason&&sowed&&!nutritionCurrent())return {handled:false,followup:null};
-     if(!plan||!checkpoint.source_event_ref)return {handled:strictWork,followup:null};
+     if(!plan||!checkpoint.source_event_ref){
+      // A source invalidated during the original read may have no current
+      // plan. Only the already-settled mixed sowing scope, after the existing
+      // exact journal and effect checks, may leave that science wait
+      // unhandled for the driver's same-observation fresh recheck. Unknown
+      // work/receipt or missing current journal never reaches this path.
+      const scienceWait=!!mixedState&&sowed&&!mixedState.model_pending&&!mixedState.work_pending&&!mixedState.harvest_pending&&
+       checkpoint.state==='WAIT'&&checkpoint.reason==='CURRENT_SCIENCE_UNAVAILABLE'&&checkpoint.program_fact_id===null&&
+       !!checkpoint.source_event_ref&&checkpoint.candidate_ids.length===0&&!plan;
+      return {handled:strictWork&&!scienceWait,followup:null};
+     }
      const done=new Set((raw.work_receipts??[]).map(x=>x.prepared.candidate_id));
      // Execute a single exact same-plan reference at a time; base application
      // is before sowing only if that independently supported line is admitted.

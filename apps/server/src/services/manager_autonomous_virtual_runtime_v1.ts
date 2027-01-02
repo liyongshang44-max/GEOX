@@ -58,7 +58,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
  let queue=Promise.resolve(),pending=new Set<string>();
  // A ready scientific version is a wake, not a new sensor fact or an action grant.
  // Keep only the latest queued science notification while the serial driver is busy.
- let scienceNext:{ref:string;version:string}|null=null,scienceActive:{ref:string;version:string}|null=null,scienceQueued=false;
+ let scienceNext:{ref:string;version:string}|null=null,scienceActive:{ref:string;version:string;recovered:boolean}|null=null,scienceQueued=false;
  const halt=(reason="USER_STOP")=>{if(closed)return;closed=true;loop.stop();if(timer)clearInterval(timer);try{unsubscribe?.();}finally{ports.onStopped?.(reason);}};
  const handle=async(ref?:string,scienceReadyWake=false)=>{
   if(closed)return;
@@ -101,7 +101,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
    // No extra reads, qualification inference, or authority from logging.
    console.log('LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES',JSON.stringify({
     checkpoint_revision:decision.revision,checked_at_ms:decision.checked_at_ms,next_check_at_ms:decision.next_check_at_ms,
-    aggregate_state:decision.state,aggregate_reason:decision.reason,source_event_present:decision.source_event_ref!==null,
+    aggregate_state:decision.state,aggregate_reason:decision.reason,science_ready_wake:scienceReadyWake,source_event_present:decision.source_event_ref!==null,
     plan_status:decision.plan_review?.status??null,resource_status:decision.plan_review?.resource_status??null,
     candidates:decision.plan_review?.lines.map(l=>({
      candidate_id:l.candidate_id,kind:l.measure.kind,status:l.status,reason:l.reason,
@@ -132,6 +132,12 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
     return;
    }
   }
+  // An empty, unhandled science read can make one fresh same-observation
+  // recovery check. Never replay a decided or pending operation.
+  if(scienceReadyWake&&decision.state==='WAIT'&&decision.source_event_ref===ref&&
+     !decision.candidate_ids.length&&!decision.plan_review?.lines.length&&
+     (decision.reason==='NO_APPLICABLE_CURRENT_IRRIGATION_REFERENCE'||decision.reason==='CURRENT_SCIENCE_UNAVAILABLE'))
+   return 'EMPTY_SCIENCE' as const;
   if(decision.state!=='REVIEW_REQUIRED'||decision.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED')return;
   if(!await ports.reference.grantCurrent()||closed)return;
   const followup=await ports.handleReview(decision,()=>!closed);
@@ -147,25 +153,43 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   const at=Math.min(now+w.interval_ms,w.valid_until_ms,checkpoint?.next_check_at_ms??Infinity);
   timer=setTimeout(()=>enqueue(),Math.max(25,at-now));
  };
+ // A current science wake must be consumed at the next serial boundary,
+ // not after earlier queued ordinary wakeups. Those wakeups remain queued
+ // and still perform their original current-source checks. The science
+ // notification has no new observation identity or execution authority.
+ const drainScience=async()=>{
+  const wake=scienceNext;scienceNext=null;
+  if(!wake||closed)return;
+  const running={...wake,recovered:false};scienceActive=running;
+  try{
+   const result=await handle(wake.ref,true);
+   // At most one additional fresh read, and a newer source wins. Live
+   // grant, source, checkpoint and action checks remain in handle().
+   if(result==='EMPTY_SCIENCE'&&running.recovered&&!scienceNext&&!closed)await handle(wake.ref,true);
+   await scheduleContinuous();
+  }finally{scienceActive=null;}
+ };
  const enqueue=(ref?:string,scienceReadyVersion?:string)=>{
   if(closed)return;
   const key=ref??'__timer__';
   if(ref!==undefined&&!validRef(ref)||scienceReadyVersion!==undefined&&(!ref||typeof scienceReadyVersion!=='string'||!/^[a-f0-9]{64}$/.test(scienceReadyVersion))){halt('VIRTUAL_SOURCE_EVENT_INVALID');ports.onError(Error('VIRTUAL_SOURCE_EVENT_INVALID'));return;}
   if(scienceReadyVersion!==undefined&&ref){
-   if(scienceNext?.ref===ref&&scienceNext.version===scienceReadyVersion||!scienceNext&&scienceActive?.ref===ref&&scienceActive.version===scienceReadyVersion)return;
+   if(scienceNext?.ref===ref&&scienceNext.version===scienceReadyVersion)return;
+   if(!scienceNext&&scienceActive?.ref===ref&&scienceActive.version===scienceReadyVersion){
+    scienceActive.recovered=true;
+    return;
+   }
    scienceNext={ref,version:scienceReadyVersion};
    if(scienceQueued)return;scienceQueued=true;
    queue=queue.then(async()=>{
-    scienceQueued=false;const wake=scienceNext;scienceNext=null;
-    if(!wake||closed)return;scienceActive=wake;
-    try{await handle(wake.ref,true);await scheduleContinuous();}finally{scienceActive=null;}
+    scienceQueued=false;await drainScience();
    }).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);});
    return;
   }
   if(pending.has(key))return;
   if(pending.size>=128){halt('VIRTUAL_EVENT_BACKLOG_LIMIT');ports.onError(Error('VIRTUAL_EVENT_BACKLOG_LIMIT'));return;}
   pending.add(key);
-  queue=queue.then(()=>handle(ref)).then(scheduleContinuous).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);}).finally(()=>pending.delete(key));
+  queue=queue.then(async()=>{await drainScience();await handle(ref);}).then(scheduleContinuous).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);}).finally(()=>pending.delete(key));
  };
  return {
   start(){

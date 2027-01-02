@@ -290,18 +290,26 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
    // thermal interface) and other independent lanes still run unchanged.
    if(k==='IRRIGATION'&&!workers[k]&&registry[k]?.requiresCurrentThermalForInitialPreparation===true&&thermalRefreshResult===null)continue;
    try{const x=workers[k]??await activate(k);if(!x||!live())continue;
-    const result=await x.refresh(),a=active(k),e=a&&await exactObservation(await a.latestObservationRef());if(e)found.push(e);
+    // The freshly completed thermal refresh belongs to this host tick.
+    // Only the harvest producer may use the same exact current snapshot
+    // to defer irrelevant preparation; no qualification or work authority.
+    const result=await (k==='HARVEST'?x.refresh(thermalRefreshResult):x.refresh()),a=active(k),e=a&&await exactObservation(await a.latestObservationRef());if(e)found.push(e);
     // A valid irrigation source becoming scientifically ready is an
     // independent event on the original observation. Do not wait for a
     // different harvest worker, or require a new sensor fact when the
     // already-present observation first acquires current science.
     if(k==='IRRIGATION'){
      const ready=e&&active(k)&&result?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY'&&result.program_fact_id===scope.program_fact_id&&id(result.world_source_ref)&&typeof result.logical_time==='string'&&result.stageKc?.logical_time===result.logical_time&&result.stageKc.program_fact_id===scope.program_fact_id&&same(result.stageKc.scope,scope)&&/^sha256:[a-f0-9]{64}$/.test(result.stageKc.crop_water_use_sha256??'');
-     if(!ready){announcedIrrigationReady=null;continue;}
+     const report=status=>{try{
+      if(result?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY')console.log('LOCAL_I1_CONTEXT_RESULT',
+       JSON.stringify({program_fact_id:scope.program_fact_id,logical_time:result.logical_time,status,fresh:null,
+        observed_at_ms:Date.now(),test_only:true,action_authority:false}));
+     }catch{/* diagnostic only */}};
+     if(!ready){announcedIrrigationReady=null;report(e?'READY_BINDING_REJECTED':'READY_OBSERVATION_UNAVAILABLE');continue;}
      const pin=digest([e.ref,result.logical_time,result.world_source_ref,result.stageKc.crop_water_use_sha256,result.single_facility_refill_support_admitted===true]);
      if(pin!==announcedIrrigationReady&&typeof onIrrigationReady==='function'&&live()){
-      latest=e;announcedIrrigationReady=pin;onIrrigationReady(e.ref,pin);
-     }
+      latest=e;announcedIrrigationReady=pin;onIrrigationReady(e.ref,pin);report('READY_CALLBACK_INVOKED');
+     }else report(pin===announcedIrrigationReady?'READY_UNCHANGED':'READY_CALLBACK_UNAVAILABLE');
     }
    }catch{if(k==='IRRIGATION')announcedIrrigationReady=null;/* independent current source unavailable; no action permission */}
   }
@@ -336,7 +344,12 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
  const capabilityCombination={readCurrentPartition:async cp=>{const w=active('IRRIGATION'),h=active('HARVEST');const part=registry?.PARTITION;if(!w||!h||!live()||part?.kind!=='SERIAL_RESOURCE_PARTITION'||!Object.entries(flags).every(([k,v])=>part[k]===v)||!fn(part,'supportsPolicy')||part.supportsPolicy({profile,policy:structuredClone(readAdmission()?.modeled_work)})!==true||!fn(part,'readCurrentPartition'))return null;return await part.readCurrentPartition({checkpoint:cp,consent:structuredClone(consent),profile,infrastructure,current:live,serviceCurrent,readAdmission,readCurrentSeasonJournal,irrigation:w,harvest:h})??null;}};
  async function readResources(req){
   if(!settledCurrent||!settled||!Array.isArray(req?.candidate_ids)||!req.candidate_ids.length)return [];
-  const reads=required.map(async k=>{const a=active(k);if(!a)return null;try{return await a.planning.readSimulatedResources(req);}catch{return null;}}),parts=(await Promise.all(reads)).filter(Boolean);
+  // The existing typed workers only supply their own candidate. Do not
+  // trigger unrelated resource discovery/authority reads for a candidate
+  // the plan did not request. Active typed lanes still receive the exact
+  // original request and strict multi-lane reconciliation remains below.
+  const requested=required.filter(k=>req.candidate_ids.includes(k==='IRRIGATION'?'IRRIGATION_REVIEW':'TEST_ONLY_HARVEST_WORK'));
+  const reads=requested.map(async k=>{const a=active(k);if(!a)return null;try{return await a.planning.readSimulatedResources(req);}catch{return null;}}),parts=(await Promise.all(reads)).filter(Boolean);
   if(!live()||!settledCurrent)return [];
   // A slower independent read may outlive another lane's source. Do not
   // discard an unrelated current resource in the planning projection; the

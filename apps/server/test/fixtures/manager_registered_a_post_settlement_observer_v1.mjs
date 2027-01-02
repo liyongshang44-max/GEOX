@@ -74,19 +74,36 @@ function thermalTrace(x,plan,host,end){
  if(!ms(attempts)||attempts>8||!ms(completed)||completed>attempts||x.initial!==null&&x.final-x.initial!==completed||day.some(([k,v])=>!thermalDayKeys.has(k)||!ms(v))||day.reduce((a,[,v])=>a+v,0)>x.elapsed_ms)return null;
  return {...out,initial:x.initial,final:x.final,day_phases:{attempts,completed,...Object.fromEntries(day)}};
 }
+const contextStatuses=new Set(['I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT','I1_SCIENCE_STAGE_READ_IN_PROGRESS',
+ 'I1_SCIENCE_EXACT_PUBLISHED_PAIR_REQUIRED','I1_SCIENCE_CLOSED_HOUR_SOURCE_NOT_APPROVED_WORLD',
+ 'I1_SCIENCE_OWNER_OR_SOURCE_EXPIRED','I1_SCIENCE_EXACT_PUBLISHED_PAIR_NOT_CURRENT',
+ 'I1_SCIENCE_SOURCE_CHANGED','I1_SCIENCE_CONTEXT_SOURCE_UNAVAILABLE','I1_SCIENCE_DIRECT_MODELED_PHENOLOGY_NOT_CURRENT',
+ 'I1_SCIENCE_DIRECT_STANDARD_REFERENCE_NOT_CURRENT','I1_SCIENCE_DIRECT_STAGE_OR_REVIEWED_KC_UNRESOLVED',
+ 'CONTEXT_READY','CONTEXT_RECHECK_FAILED','CONTEXT_OTHER_HOLD','CONTEXT_EXCEPTION']);
+const callbackStatuses=new Set(['READY_BINDING_REJECTED','READY_OBSERVATION_UNAVAILABLE',
+ 'READY_CALLBACK_INVOKED','READY_UNCHANGED','READY_CALLBACK_UNAVAILABLE']);
 export function observedPostSettlementProgressV1(log,planId){
  if(typeof planId!=='string'||!planId.length)return null;
+ const handoff=[];
  const thermal=new Map(),climate=new Map(),precommit=new Map(),pairs=new Map(),effects=new Map(),retainAttempts=new Map();
  const activity={writer:{start:null,end:null},reader:{start:null,end:null},host:{start:null,end:null}};
  let sourceStatus=null,conflict=false,adrStage=null,adrEvidence=null,adrWhole=null,harvestNegativeCount=0;
  const mark=(m,k,v)=>{if(!pin(m,k,v))conflict=true;};
  for(const line of String(log??'').split('\n')){
   const i=line.indexOf(' ');if(i<1)continue;const marker=line.slice(0,i);
-  if(!['GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED','GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED',
+  if(!['LOCAL_I1_CONTEXT_RESULT','GENERIC_POST_SETTLEMENT_MODELED_THERMAL_DAY_RETAINED','GENERIC_STANDARD_MODEL_CLIMATE_REFERENCE_RETAINED',
     'D23_NATIVE_SOURCE_PRECOMMITTED','D23_NORMAL_HOST_NATIVE_PAIR_RETAINED','D23_WORLD_SOURCE_STATUS','D23_SIMULATED_WORLD_EFFECT_RETAINED','D23_ROOTZONE_RETAIN_TIMING','LOCAL_ADR_DIRECT_STAGE_TIMING','LOCAL_ADR_DIRECT_EVIDENCE_TIMING','LOCAL_ADR_SETTLED_STAGE_READ_TIMING','LOCAL_A_HARVEST_QUALIFICATION_DIAGNOSTIC','LOCAL_MCFT_THERMAL_SOURCE_START','LOCAL_MCFT_THERMAL_SOURCE_END','LOCAL_MCFT_THERMAL_HOST_START','LOCAL_MCFT_THERMAL_HOST_END'].includes(marker))continue;
   try{
    const x=JSON.parse(line.slice(i+1));if(!x||typeof x!=='object'||Array.isArray(x))continue;
-   if(marker.startsWith('LOCAL_MCFT_THERMAL_')){
+   if(marker==='LOCAL_I1_CONTEXT_RESULT'){
+    const h=hour(x.logical_time);
+    if(x.program_fact_id!==planId||x.test_only!==true||x.action_authority!==false||h===null||
+       !ms(x.observed_at_ms)||x.observed_at_ms<h||
+       !(typeof x.fresh==='boolean'?contextStatuses.has(x.status):x.fresh===null&&callbackStatuses.has(x.status)))continue;
+    // Preserve the first handoff and the most recent events without exposing IDs or payloads.
+    if(handoff.length===16)handoff.splice(4,1);
+    handoff.push({logical_hour_ms:h,observed_at_ms:x.observed_at_ms,status:x.status,fresh:x.fresh,diagnostic_only:true});
+   }else if(marker.startsWith('LOCAL_MCFT_THERMAL_')){
     const host=marker.includes('_HOST_'),end=marker.endsWith('_END'),v=thermalTrace(x,planId,host,end),lane=activity[host?'host':x.publish?'writer':'reader'],key=end?'end':'start';
     if(v&&(!lane[key]||v.started_at_ms>lane[key].view.started_at_ms||v.started_at_ms===lane[key].view.started_at_ms&&x.seq>=lane[key].seq))lane[key]={seq:x.seq,view:v};
    }else if(marker==='LOCAL_A_HARVEST_QUALIFICATION_DIAGNOSTIC'){
@@ -126,5 +143,5 @@ export function observedPostSettlementProgressV1(log,planId){
  return {test_only:true,production_hold:true,physical_execution:false,diagnostic_only:true,independent_fact_proof:false,conflicting_duplicate_marker:conflict,
   thermal:{distinct_logical_days:thermal.size,last_logical_day:lastDay?.[0]??null,last_marker_at_ms:lastDay?.[1]??null},
   climate:summary(climate),rootzone_precommit:summary(precommit),native_pair:summary(pairs),
-  thermal_activity:thermalActivity,rootzone_retain_timing:{attempt_count:retainAttempts.size,latest:lastAttempt},adr_direct_stage_timing:adrStage,adr_direct_evidence_timing:adrEvidence,adr_settled_stage_read_timing:adrWhole,harvest_negative_qualification_unscoped:{observed_count_capped:harvestNegativeCount,scope_confirmed:false,diagnostic_only:true,independent_work_outcome_proof:false},source_status_unscoped:sourceStatus,water_effect_markers_in_scoped_hours:pairedEffects.length};
+  ...(handoff.length?{science_handoff:handoff}:{}),thermal_activity:thermalActivity,rootzone_retain_timing:{attempt_count:retainAttempts.size,latest:lastAttempt},adr_direct_stage_timing:adrStage,adr_direct_evidence_timing:adrEvidence,adr_settled_stage_read_timing:adrWhole,harvest_negative_qualification_unscoped:{observed_count_capped:harvestNegativeCount,scope_confirmed:false,diagnostic_only:true,independent_work_outcome_proof:false},source_status_unscoped:sourceStatus,water_effect_markers_in_scoped_hours:pairedEffects.length};
 }

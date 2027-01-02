@@ -120,3 +120,28 @@ test('same-observation scientific readiness is read immediately after busy work,
   }finally{release();runtime.stop();await runtime.settled();}
  }
 });
+
+test('a current scientific readiness wake is not delayed behind an older queued ordinary observation; the ordinary wake is retained',async()=>{
+ const {createManagerAutonomousVirtualRuntimeV1}=await import('./manager_autonomous_virtual_runtime_v1.js');
+ let now=1000000,checkpoint:AutonomousReferenceCheckpointV1|null=null,ready=false,reads=0,actions=0,error:unknown;
+ let notify!:(ref:string,version?:string)=>void,started!:()=>void,release!:()=>void;
+ const persisted:AutonomousReferenceCheckpointV1[]=[],blocked=new Promise<void>(r=>{started=r}),unlock=new Promise<void>(r=>{release=r});
+ const fail=async()=>{actions++;throw Error('NO_ACTION_AUTHORITY');};
+ const runtime=createManagerAutonomousVirtualRuntimeV1({scope,approval_ref:'science-queue-order',valid_until_ms:now+100000,interval_ms:5000,test_only:true,production_hold:true},{
+  reference:{clock:()=>now,grantCurrent:async()=>true,readCheckpoint:async()=>checkpoint,persist:async(rev,cp)=>{assert.equal(rev,checkpoint?.revision??0);checkpoint=cp;persisted.push(cp);},
+   readSnapshot:async()=>{reads++;return {scope,program_fact_id:'p',program_status:'ACTIVE',test_only:true,action_authority:false,production_plan:{program_fact_id:'p',season_id:scope.season_id,sources:{current_science_preview:{status:'CURRENT_REFERENCE_PREVIEW',action_authority:false,test_only:true,production_eligible:false,persisted:false,candidates:ready?[{candidate_id:'IRRIGATION_REVIEW',action_authority:false,measure:{}}]:[]}}}};},
+   projectSeasonPlan:async()=>{if(reads===1){started();await unlock;}return null;}},
+  virtual:{clock:()=>now,grantCurrent:async()=>false,claim:fail,finish:fail},resolveVirtualInputs:async()=>null,applyModeledReceipt:fail,
+  subscribe:fn=>{notify=fn;fn('initial-observation');return()=>{};},onOutcome(){actions++;},onError(e){error=e;}
+ });
+ try{
+  runtime.start();await blocked;
+  notify('older-ordinary-observation');
+  ready=true;notify('current-scientific-observation','a'.repeat(64));
+  notify('current-scientific-observation','b'.repeat(64));
+  now+=43522;release();await runtime.settled();assert.ifError(error);
+  assert.deepEqual(persisted.map(x=>x.source_event_ref),['initial-observation','current-scientific-observation','older-ordinary-observation']);
+  assert.equal(persisted[1].reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');
+  assert(persisted.every(x=>x.action_authority===false));assert.equal(actions,0);
+ }finally{release();runtime.stop();await runtime.settled();}
+});

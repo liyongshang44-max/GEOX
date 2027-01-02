@@ -67,8 +67,8 @@ test('an explicit current phenotype refresh overlapping a read-only missing obse
  const real=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
  const role=(name,writing)=>({db:'geox_pv02_i1_test',sr:name,cr:name,rolsuper:false,ddl:false,writing});
  const pool=(name,writing)=>({query(sql,args){if(sql.startsWith('SELECT current_database() db,'))return Promise.resolve({rows:[role(name,writing)]});if(!writing)assert.match(sql.trim(),/^SELECT /i);return real(sql,args);}});
- const providerWorld={...world,valid_until_ms:Date.now()+120000,observations:[{...raw,representative_model_support:true}]},consent={scope,approval_ref:'consent',owner_ref:'owner',generic_capability_set_approval_ref:'capability',generic_sowing_approval_ref:'sow',generic_model_approval_ref:'water',valid_until_ms:Date.now()+120000,test_only:true,production_hold:true,physical_execution:false};
- const snapshot=sealed({logical_as_of:snap.logical_as_of,anchor:{scope,consent_ref:consent.approval_ref,source_approval_ref:'thermal-source'},sowing_effect_proof:{sowing_effect_ref:'sow-effect',sowing_effect_sha256:'b'.repeat(64),sowing_effect_retained_at_ms:settled},sowing_receipt:{prepared:{device_id:'seeder'}},days:[{weather_device_id:'ambient',actual_retained_at_ms:settled+500}],identity:{cultivar_id:'cultivar',crop_code:'CORN'},valid_until_ms:providerWorld.valid_until_ms});
+ const providerWorld={...world,valid_until_ms:Date.now()+120000,observations:[{...raw,representative_model_support:true},{...raw,model_logical_day:'2035-05-03',representative_model_support:true,silks_visible_outside_husk_count:7}]},consent={scope,approval_ref:'consent',owner_ref:'owner',generic_capability_set_approval_ref:'capability',generic_sowing_approval_ref:'sow',generic_model_approval_ref:'water',valid_until_ms:Date.now()+120000,test_only:true,production_hold:true,physical_execution:false};
+ let snapshot=sealed({logical_as_of:snap.logical_as_of,anchor:{scope,consent_ref:consent.approval_ref,source_approval_ref:'thermal-source'},sowing_effect_proof:{sowing_effect_ref:'sow-effect',sowing_effect_sha256:'b'.repeat(64),sowing_effect_retained_at_ms:settled},sowing_receipt:{prepared:{device_id:'seeder'}},days:[{weather_device_id:'ambient',actual_retained_at_ms:settled+500}],identity:{cultivar_id:'cultivar',crop_code:'CORN'},valid_until_ms:providerWorld.valid_until_ms});
  const identity={scope,program_fact_id:scope.program_fact_id,cultivar_id:'cultivar',crop_code:'CORN',product_type:'GRAIN_MAIZE',region:'CA-MB',seed_fact_id:'seed-fact',seed_label_sha256:'a'.repeat(64),maturity_system:'relative',maturity_value:'90'};
  const method={source_method_id:'MANITOBA_DIRECT_MODEL_R1_CANOPY_FROZEN_MID_KC_V1',approval_ref:'method-owner',mb_phenology_source_sha256:'d97f99709fa5db8c6b2b49f1420c9b8d57de4af9aed677576b61ba84edaa99e2',cap09_mapping_sha256:'ffda0cb23c0e0ec81b04288a269b219b2383048c2fad13397d44a526e6ab0b7b'};
  const binding={device_id:world.phenotype_device_id,template_code:'simulated_review_source',role:'IRRIGATION_PHENOLOGY',field_bound_ts_ms:settled-1000,admitted_since_ms:settled-900,registration_fact_id:'reg',binding_fact_id:'binding',skill_refs:['skill']};
@@ -82,5 +82,22 @@ test('an explicit current phenotype refresh overlapping a read-only missing obse
  assert.equal(a.model_logical_day,raw.model_logical_day);assert.equal(a.settled_source_snapshot_sha256,snapshot.content_sha256);assert.equal(a.representative_model_support,true);
  const retained=await count();assert.equal(retained.modeled_post_settlement_phenotype_claim_v1,1);assert.equal(retained.modeled_post_settlement_phenotype_v1,1);assert.equal(retained.modeled_phenotype_representative_support_v1,1);assert.equal(retained.modeled_phenotype_stability_support_v1,1);assert.equal(retained.raw_telemetry_v1,12);
  const [again,wa,wb]=await overlap();assert.deepEqual(again,a);assert.deepEqual(wa,a);assert.deepEqual(wb,a);assert.deepEqual(await count(),retained);assert.equal(source.assertPhenotypeCurrent(a,snapshot),true);
- enabled=false;assert.equal(await source.refresh(),null);assert.equal(source.assertPhenotypeCurrent(a,snapshot),false);assert.deepEqual(await count(),retained);
+ // Independent calendar advances, with no approved observation on the
+ // next day. Old observation is not current and neither reader nor writer
+ // fabricates a record. A later independently supplied day resumes normally.
+ const old=snapshot;
+ const nextDay=day=>{const {content_sha256,...body}=old;return sealed({...body,logical_as_of:day+'T12:00:00.000Z',days:[...body.days,{weather_device_id:'ambient',actual_retained_at_ms:Date.now()-1}]});};
+ snapshot=nextDay('2035-05-02');
+ assert.equal(await source.refresh(),null);assert.equal(await source.readCurrentPhenotype(),null);
+ assert.equal(source.assertPhenotypeCurrent(a,old),false);assert.deepEqual(await count(),retained);
+ snapshot=nextDay('2035-05-03');
+ assert.equal(await source.readCurrentPhenotype(),null,'read-only cannot invent new observation');
+ await new Promise(r=>setTimeout(r,5));
+ const restored=await source.refresh();assert(restored);
+ assert.equal(restored.model_logical_day,'2035-05-03');assert.equal(restored.silks_visible_outside_husk_count,7);
+ assert.equal(source.assertPhenotypeCurrent(restored,snapshot),true);assert.equal(source.assertPhenotypeCurrent(a,old),false);
+ const after=await count();assert.equal(after.modeled_post_settlement_phenotype_v1,2);assert.equal(after.raw_telemetry_v1,24);
+ assert.deepEqual(await source.readCurrentPhenotype(),restored);assert.deepEqual(await count(),after);
+ enabled=false;assert.equal(await source.refresh(),null);assert.equal(source.assertPhenotypeCurrent(restored,snapshot),false);assert.deepEqual(await count(),after);
+
 });

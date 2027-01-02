@@ -122,6 +122,12 @@ export async function refreshExactPublishedSettledPairV1({logicalTime,readPins,a
   digest(result.exact_pair)===digest(pins.exact_pair)&&!!after&&digest(after)===digest(pins)&&
   assertWindow()===true&&assertPair()===true?result:null;
 }
+// A publication handoff exists only in the call that just completed the
+// original native verification. No detached/copyable or repeatable token.
+export function isFreshSettledPublicationV1({receipt,lastResult,usedReceipt,logicalTime,publishedPair,assertCurrent}){
+ try{return !!receipt&&receipt===lastResult&&receipt!==usedReceipt&&receipt.status==='NATIVE_PAIR_RETAINED'&&
+  receipt.logical_time===logicalTime&&!!receipt.exact_pair&&!!publishedPair&&hash(receipt.exact_pair)===hash(publishedPair)&&assertCurrent()===true;}catch{return false;}
+}
 export async function readCurrentGenericSettledSourceV1({scope,logical_time,target,currentLogicalHour,sourceApprovalRef,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark}){
  if(!valid()||!same(scope,target)||logical_time!==currentLogicalHour())return null;
  // The original direct ADR derivation independently reads this thermal
@@ -354,14 +360,25 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   return pair;
  }
  function refresh(){if(active)return active;active=run().catch(e=>{console.log('D23_WORLD_SOURCE_ERROR',JSON.stringify({error_kind:e?.name??'Error',sqlstate:typeof e?.code==='string'&&/^[0-9A-Z]{5}$/.test(e.code)?e.code:null}));return hold('MCFT_I1_WORLD_SOURCE_UNAVAILABLE');}).then(x=>{const result={...x,logical_time:logical,cycle_ordinal:cycle};if(x.reason!==lastResult.reason||x.status!==lastResult.status||lastResult.logical_time!==logical)console.log('D23_WORLD_SOURCE_STATUS',JSON.stringify({status:x.status,reason:x.reason,at:iso(Date.now()),logical,cycle_ordinal:cycle}));lastResult=result;return result;}).finally(()=>active=null);return active;}
- async function readPublishedPair(s=target,h=logical){
+ let usedFreshPublication=null;
+ async function readPublishedPair(s=target,h=logical,freshPublication){
+
   if(!same(s,target)||h!==logical||!currentPairWindow())return null;
   if(!settled&&!currentPair())return null;
   // The native refresh already independently rereads the original settled
   // stage, source, custody and all native evidence before/after its DB
   // snapshot. Do not perform another complete stage derivation just before
   // that same refresh to recover a temporarily busy synchronous proof.
-  const r=settled?await refreshExactPublishedSettledPairV1({logicalTime:h,
+  let r;
+  if(settled&&freshPublication){
+   // Same-call native publication already ran the original independent
+   // pre/persist/post checks. Accept only the actual object returned by
+   // this source, once, after the scientific reader's fresh source proof.
+   // No historical token or caller-created clone can skip native refresh.
+   if(!isFreshSettledPublicationV1({receipt:freshPublication,lastResult,usedReceipt:usedFreshPublication,logicalTime:h,publishedPair:published.exact_pair,assertCurrent:currentPair}))return null;
+   usedFreshPublication=freshPublication;
+   r=freshPublication;
+  }else r=settled?await refreshExactPublishedSettledPairV1({logicalTime:h,
    readPins:()=>retained&&published?{logical_time:logical,source_ref:retained.custody.fact_id,exact_pair:published.exact_pair,snapshot:retained.body.generic_settled_season_proof?.source_snapshot,stage:retained.body.stageKc}:null,
    assertWindow:()=>h===logical&&currentPairWindow(),assertPair:currentPair,refreshNative:refresh}):await refresh();
   if(r?.status!=='NATIVE_PAIR_RETAINED'||!currentPair()||r.logical_time!==h)return null;

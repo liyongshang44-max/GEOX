@@ -29,7 +29,15 @@ const fieldScope=s=>Object.fromEntries(keys.map(k=>[k,s[k]]));
 // together. Each still performs its original proof/DB and live rechecks.
 // The same-H stage coordinator can now join existing work instead of deriving
 // it serially for the scientific stage, source custody and native pair.
-export function readDirectI1PublishedInputsV1({selectStage,readSource,readPair}){
+export async function readDirectI1PublishedInputsV1({selectStage,readSource,readPair,freshPublication}){
+ // Only a publication returned by the existing native source in this same
+ // invocation may take the short handoff. Recheck stage and original source
+ // first; the source owner then verifies the exact publication and native
+ // pair in a fresh repository read. Ordinary reads keep their full path.
+ if(freshPublication){
+  const [stage,source]=await Promise.all([selectStage(),readSource()]);
+  return [stage,source,stage?.result&&source?await readPair(freshPublication):null];
+ }
  return Promise.all([selectStage(),readSource(),readPair()]);
 }
 
@@ -339,7 +347,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  // Read the exact closed-hour source fact and verified I1 repository pair.
  // Science proof is derived within the EXISTING preapproved scope; it
  // cannot create a new permission and is never promoted to production.
- async function refresh({logical_time:H}={}){
+ async function refresh({logical_time:H,freshPublication}={}){
   if(directLane){
    entry=null;
    if(!instant(H)||Date.parse(H)>Date.now()||!permit())return held('I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT');
@@ -352,7 +360,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    if(directLane){
     [selected,receipt,published]=await readDirectI1PublishedInputsV1({
      selectStage:()=>selectDirectStage({logical_time:H}),
-     readSource:()=>readClosedHourSource(scope,H),readPair:()=>readPublishedPair(scope,H)});
+     readSource:()=>readClosedHourSource(scope,H),readPair:publication=>readPublishedPair(scope,H,publication),freshPublication});
    }else{
     selected=await deriveStage({logical_time:H});if(!selected.result)return selected;
     receipt=await readClosedHourSource(scope,H);published=await readPublishedPair(scope,H);

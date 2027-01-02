@@ -1,3 +1,4 @@
+import {ProgramHoldV1} from '../domain/program/manager_field_program_v1.js';
 import type {VerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
 import type {materializeAutonomousReferenceDraftRevisionV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
 import {validEngineeringWorkQualificationV1,validModeledHarvestQualificationV1,validModeledHarvestExhaustionV1,validHarvestExhaustionResourceIdentityV1,type AutonomousSeasonPlanReviewV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
@@ -157,7 +158,16 @@ export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports
        catch(e){const code=(e as Error)?.message;draft_result={status:'REFERENCE_DRAFT_HELD',plan_revision:plan_review.revision,reason:typeof code==='string'&&/^[A-Z0-9_]{1,128}$/.test(code)?code:'REFERENCE_DRAFT_UNAVAILABLE'};}
       }
      }}
-    catch(e){if((e as Error)?.message==='AUTONOMOUS_SCOPE_INVALID')throw e;p={state:'WAIT',reason:'SOURCE_OR_CONNECTION_UNAVAILABLE',candidate_ids:[]};if(w.reference_only)environment_reference=unavailableAutonomousEnvironmentV1();}
+    catch(e){if((e as Error)?.message==='AUTONOMOUS_SCOPE_INVALID')throw e;
+     // The existing irrigation admission can become noncurrent between the
+     // exact retained selection and its actual input read. Keep it a science
+     // wait, not a lost connection or an actionable cached result. A typed
+     // science-ready wake may then use the existing bounded fresh recovery.
+     const scienceChanged=e instanceof ProgramHoldV1&&e.status===409&&e.message==='CUSTOMER_IRRIGATION_SOURCE_NOT_CURRENT';
+     if(scienceChanged){program_fact_id=null;plan_review=null;draft_result=null;}
+     p={state:'WAIT',reason:scienceChanged?'CURRENT_SCIENCE_UNAVAILABLE':'SOURCE_OR_CONNECTION_UNAVAILABLE',candidate_ids:[]};
+     if(w.reference_only)environment_reference=unavailableAutonomousEnvironmentV1();
+    }
     if(stopped||ports.clock()>=w.valid_until_ms||!await ports.grantCurrent()){p={state:'STOPPED',reason:'AUTHORITY_REVOKED_OR_WINDOW_ENDED',candidate_ids:[]};program_fact_id=null;plan_review=null;draft_result=null;}
    }
    if(stopped)return null;

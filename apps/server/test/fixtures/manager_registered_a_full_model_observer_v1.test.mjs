@@ -178,3 +178,12 @@ test('qualification timings preserve typed bounded gates only, separate from cur
  const bound=sanitized([...Array(700).fill(line(v)), 'LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING '+JSON.stringify({engineering_ms:110332,candidate_count:0,test_only:true})].join('\n'));
  assert.equal(bound.observed_entries,1);assert.equal(bound.engineering_qualification_timing.observed_entries,700);assert.equal(bound.engineering_qualification_timing.entries.length,300);
 });
+
+test('science wake marker is strictly boolean and carries no observation or version',()=>{
+ const mark=value=>'LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES '+JSON.stringify({
+  checkpoint_revision:218,science_ready_wake:value,source_event_ref:'private',version:'private',
+  test_only:true,action_authority:false,physical_execution:false});
+ const out=sanitized([mark(true),mark(false),mark('private')].join('\n'));
+ assert.deepEqual(out.entries.map(x=>x.science_ready_wake),[true,false,undefined]);
+ assert(!JSON.stringify(out).includes('private'));
+});
