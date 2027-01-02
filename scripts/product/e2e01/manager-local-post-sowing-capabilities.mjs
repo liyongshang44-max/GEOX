@@ -192,8 +192,23 @@ const validIrrigation=x=>x?.kind==='IRRIGATION'&&x.status==='PREPARED_READER_ONL
  fn(x.ports,'resolveVirtualInputs')&&fn(x.ports,'applyModeledReceipt')&&fn(x.ports,'confirmModeledReceiptEffect')&&fn(x.ports.virtual,'grantCurrent');
 const validHarvest=x=>x?.kind==='HARVEST'&&x.status==='PREPARED_READER_ONLY'&&Object.entries(flags).every(([k,v])=>x[k]===v)&&fn(x,'current')&&fn(x,'refresh')&&fn(x,'close')&&fn(x,'latestObservationRef')&&x.planning?.mode==='TEST_ONLY'&&fn(x.planning,'readSimulatedResources')&&
  ['readCurrentQualifications','readCurrentSelection','runClaim','emitCommittedRaw','observationCurrent'].every(k=>fn(x.harvestModel,k))&&['grantCurrent','windowCurrent','stateCurrent','runCurrent'].every(k=>fn(x.harvestModel.current,k))&&Array.isArray(x.harvestModel.observation?.bindings)&&x.harvestModel.observation.bindings.length>0&&!!x.harvestModel.observation.db;
-export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastructure,profile,consent,current,serviceCurrent,readPolicy,readAdmission,installation,service,readSettledSowingOrigin,readCurrentProgram,readCurrentThermalIdentity,readCurrentHarvestIdentity,readCurrentPhenologyCropIdentity,readCurrentSnapshot,readCurrentSeasonJournal,readCurrentSeasonResources,readModeledSowingEffectProof,readModeledJointPEffectCurrent}){
- const scope=consent.scope,required=requiredKinds(consent),pool=infrastructure.readerPool,workers={},attempted={},closedKinds=new Set();let closed=false,settled=null,settledCurrent=false,originReader=null,thermal=null,thermalAttempt=0,latest=null,running=null;
+// One original, independently verified sowing-settlement result per invocation.
+// The normal host supplies its freshly read seed proof with that exact origin;
+// legacy registrations still perform the independent seed read below. This
+// is not a cross-invocation cache, nor a substitute for the final P/current
+// checks or the native raw fact/identity checks in the downstream consumers.
+export async function readPostSowingHistoricalSettlementV1({consent,live,serviceCurrent,readSettledSowingOrigin,readSettledSowingOriginWithProof,readModeledSowingEffectProof,readModeledJointPEffectCurrent}){
+ if(!live())return null;
+ const paired=typeof readSettledSowingOriginWithProof==='function';
+ const exact=paired?await readSettledSowingOriginWithProof():null;
+ const v=paired?exact?.origin:await readSettledSowingOrigin(),scope=consent.scope;
+ if(!v||v.test_only!==true||v.physical_execution!==false||v.modeled_seed_placement_effect_verified!==true||!v.receipt?.prepared||v.receipt.prepared.program_fact_id!==scope.program_fact_id||v.receipt.prepared.approval_ref!==consent.approval_ref||consent.generic_joint_side_band_p_approval_ref&&v.modeled_p_placement_effect_verified!==true||!await serviceCurrent())return null;
+ const seed=paired?exact?.proof:await readModeledSowingEffectProof(v.receipt);
+ if(!seed||seed.sowing_receipt_id!==v.receipt.receipt_id||seed.sowing_effect_ref!==v.sowing_effect_ref||seed.sowing_effect_sha256!==v.sowing_effect_sha256||paired&&seed.sowing_effect_retained_at_ms!==v.sowing_effect_retained_at_ms||consent.generic_joint_side_band_p_approval_ref&&await readModeledJointPEffectCurrent(v.receipt)!==true||!live())return null;
+ return {origin:v,receipt:v.receipt,proof:seed};
+}
+export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastructure,profile,consent,current,serviceCurrent,readPolicy,readAdmission,installation,service,readSettledSowingOrigin,readSettledSowingOriginWithProof,readCurrentProgram,readCurrentThermalIdentity,readCurrentHarvestIdentity,readCurrentPhenologyCropIdentity,readCurrentSnapshot,readCurrentSeasonJournal,readCurrentSeasonResources,readModeledSowingEffectProof,readModeledJointPEffectCurrent}){
+ const scope=consent.scope,required=requiredKinds(consent),pool=infrastructure.readerPool,workers={},attempted={},closedKinds=new Set();let closed=false,settled=null,settledCurrent=false,originReader=null,thermal=null,thermalAttempt=0,latest=null,running=null,announcedIrrigationReady=null;
  const live=()=>!closed&&current()&&Date.now()<consent.valid_until_ms;
  const thermalLive=()=>{try{return !!thermal&&settledCurrent&&live()&&thermalRegistration(registry,profile,readAdmission()?.modeled_work)&&thermal.current()===true;}catch{return false;}};
  const thermalView=Object.freeze({readCurrentSettledThermalHistory:(...args)=>thermalLive()?thermal.readCurrentSettledThermalHistory(...args):deny(),assertCurrentSettledThermalHistory:(...args)=>thermalLive()&&thermal.assertCurrentSettledThermalHistory(...args)===true});
@@ -203,20 +218,8 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
  // all existing original current scope/owner/source gates.
  const active=k=>{try{return !!workers[k]&&settledCurrent&&!!settled&&live()&&registration(registry,k,profile,readAdmission()?.modeled_work)&&(!registry[k].requiresSettledThermalSource||thermalLive())&&workers[k].current()===true?workers[k]:null;}catch{return null;}};
  const settledNow=()=>!!settled&&live();
- const historicalSettlement=async()=>{
-  if(!live())return null;
-  // Seed settlement is independent of the harvest-only prior-operation gate.
-  // Using the latter here would revoke a water grant during its own pending
-  // claim. Harvest retains its independent original bound reader below.
-  const v=await readSettledSowingOrigin();
-  if(!v||v.test_only!==true||v.physical_execution!==false||v.modeled_seed_placement_effect_verified!==true||!v.receipt?.prepared||v.receipt.prepared.program_fact_id!==scope.program_fact_id||v.receipt.prepared.approval_ref!==consent.approval_ref||consent.generic_joint_side_band_p_approval_ref&&v.modeled_p_placement_effect_verified!==true||!await serviceCurrent())return null;
-  const seed=await readModeledSowingEffectProof(v.receipt);
-  if(!seed||seed.sowing_receipt_id!==v.receipt.receipt_id||seed.sowing_effect_ref!==v.sowing_effect_ref||seed.sowing_effect_sha256!==v.sowing_effect_sha256||consent.generic_joint_side_band_p_approval_ref&&await readModeledJointPEffectCurrent(v.receipt)!==true||!live())return null;
-  // The fresh receipt and the independently verified exact seed proof
-  // belong to this invocation only. A typed consumer may reuse the pair
-  // without immediately requesting the identical expensive proof again.
-  return {origin:v,receipt:v.receipt,proof:seed};
- };
+ // Seed history must remain independent of any pending harvest-only grant.
+ const historicalSettlement=()=>readPostSowingHistoricalSettlementV1({consent,live,serviceCurrent,readSettledSowingOrigin,readSettledSowingOriginWithProof,readModeledSowingEffectProof,readModeledJointPEffectCurrent});
  const historicalCurrent=async()=>(await historicalSettlement())?.origin??null;
  const readCurrentSowingSettlement=async()=>{const x=await historicalSettlement();return x&&live()?{receipt:structuredClone(x.receipt),proof:structuredClone(x.proof)}:null;};
  async function refreshThermal(){
@@ -267,15 +270,15 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
   return live()&&eq(b,await installation.readDeviceBinding(e.device_id))?{ref,at}:null;
  };
  let tickTraceSeq=0;
- async function tick(){
+ async function tick(onIrrigationReady){
   const trace=!!settled,seq=++tickTraceSeq,wall=Date.now(),begin=performance.now(),phases={};let last=begin,result='HOLD';const mark=k=>{const at=performance.now();phases[k]=Math.floor(at-last);last=at;};
   if(trace)try{console.log('LOCAL_MCFT_THERMAL_HOST_START '+JSON.stringify({program_fact_id:scope.program_fact_id,seq,started_at_ms:wall,test_only:true}));}catch{}
   try{
   const v=await historicalCurrent();mark('historical_current');
-  if(!v){settledCurrent=false;latest=null;return null;}
+  if(!v){settledCurrent=false;latest=null;announcedIrrigationReady=null;return null;}
   // Original settled effect cannot be silently substituted with another
   // receipt/source or reproduced after a worker's uncertain outcome.
-  if(settled&&(!eq(v.receipt,settled.receipt)||v.sowing_effect_ref!==settled.sowing_effect_ref)){settledCurrent=false;latest=null;return null;}
+  if(settled&&(!eq(v.receipt,settled.receipt)||v.sowing_effect_ref!==settled.sowing_effect_ref)){settledCurrent=false;latest=null;announcedIrrigationReady=null;return null;}
   settled=v;settledCurrent=true;
   let thermalRefreshResult;try{thermalRefreshResult=await refreshThermal();}catch{/* independently current model weather missing */}mark('thermal_refresh');
   let found=[];
@@ -286,14 +289,27 @@ export function createManagerLocalPostSowingCapabilityPortsV1({registry,infrastr
    // workers (including HARVEST whose initial prepare only requires the
    // thermal interface) and other independent lanes still run unchanged.
    if(k==='IRRIGATION'&&!workers[k]&&registry[k]?.requiresCurrentThermalForInitialPreparation===true&&thermalRefreshResult===null)continue;
-   try{const x=workers[k]??await activate(k);if(!x||!live())continue;await x.refresh();const a=active(k),e=a&&await exactObservation(await a.latestObservationRef());if(e)found.push(e);}
-   catch{/* independent current source unavailable; no action permission */}
+   try{const x=workers[k]??await activate(k);if(!x||!live())continue;
+    const result=await x.refresh(),a=active(k),e=a&&await exactObservation(await a.latestObservationRef());if(e)found.push(e);
+    // A valid irrigation source becoming scientifically ready is an
+    // independent event on the original observation. Do not wait for a
+    // different harvest worker, or require a new sensor fact when the
+    // already-present observation first acquires current science.
+    if(k==='IRRIGATION'){
+     const ready=e&&active(k)&&result?.status==='SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY'&&result.program_fact_id===scope.program_fact_id&&id(result.world_source_ref)&&typeof result.logical_time==='string'&&result.stageKc?.logical_time===result.logical_time&&result.stageKc.program_fact_id===scope.program_fact_id&&same(result.stageKc.scope,scope)&&/^sha256:[a-f0-9]{64}$/.test(result.stageKc.crop_water_use_sha256??'');
+     if(!ready){announcedIrrigationReady=null;continue;}
+     const pin=digest([e.ref,result.logical_time,result.world_source_ref,result.stageKc.crop_water_use_sha256,result.single_facility_refill_support_admitted===true]);
+     if(pin!==announcedIrrigationReady&&typeof onIrrigationReady==='function'&&live()){
+      latest=e;announcedIrrigationReady=pin;onIrrigationReady(e.ref);
+     }
+    }
+   }catch{if(k==='IRRIGATION')announcedIrrigationReady=null;/* independent current source unavailable; no action permission */}
   }
   mark('workers');found.sort((a,b)=>b.at-a.at);latest=found[0]??null;result='RETURNED';
   return latest?.ref??null;
   }finally{if(trace)try{console.log('LOCAL_MCFT_THERMAL_HOST_END '+JSON.stringify({program_fact_id:scope.program_fact_id,seq,started_at_ms:wall,observed_at_ms:Date.now(),elapsed_ms:Math.ceil(performance.now()-begin),phases,result,test_only:true}));}catch{}}
  }
- const refresh=()=>running??(running=tick().finally(()=>{running=null;}));
+ const refresh=onIrrigationReady=>running??(running=tick(onIrrigationReady).finally(()=>{running=null;}));
  // Deliberately empty native bindings when the independently registered
  // harvest worker has no current source. No fake installation or model world.
  const harvestModel={

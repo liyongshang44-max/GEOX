@@ -253,6 +253,19 @@ async function runJointNativeFixture(t,duplicateOnly){
  const readOrigin=()=>readRegisteredASettledSowingOriginV1(pool,originOpts),origin=await readOrigin();assert(origin,'actual paired sowing did not establish A harvest read-only origin');
  assert.equal(origin.receipt_id,r.receipt.receipt_id);assert.equal(origin.receipt_sha256,digest(r.receipt));assert.deepEqual(origin.scope,sc);assert.equal(origin.consent_ref,approval_ref);assert.equal(origin.seed_effect_ref,(await originOpts.readModeledSowingEffectProof(r.receipt)).sowing_effect_ref);assert.equal(origin.actual_sowing_established,false);assert.equal(origin.harvest_decision_established,false);
  const native=await journal.readCurrentJointPModeledEffectState({scope:sc,actor_id}),seedSettlement=await originOpts.readModeledSowingEffectProof(r.receipt);
+ // Exercise the actual normal host/thermal seam on the original retained
+ // seed and P effects, with both paths using exactly the current native DB.
+ const {readCurrentSettledSowingOriginWithProofV1}=await import('./manager-local-isolated-sowing-work.mjs');
+ const {readPostSowingHistoricalSettlementV1}=await import('./manager-local-post-sowing-capabilities.mjs');
+ let voidPair=false;
+ const freshOrigin=async()=>{const v=await readCurrentSettledSowingOriginWithProofV1({current:()=>live,isJoint:true,isBand:false,readWorkReceiptState:()=>journal.readWorkReceiptState({scope:sc,actor_id}),readModeledSowingEffectProof:originOpts.readModeledSowingEffectProof,readModeledJointPEffectCurrent:originOpts.readModeledJointPEffectCurrent});return voidPair&&v?{...v,proof:{...v.proof,sowing_effect_sha256:'0'.repeat(64)}}:v;};
+ const argsForPost={consent,live:()=>live,serviceCurrent:async()=>live,readSettledSowingOrigin:async()=>(await freshOrigin())?.origin??null,readModeledSowingEffectProof:originOpts.readModeledSowingEffectProof,readModeledJointPEffectCurrent:originOpts.readModeledJointPEffectCurrent};
+ const measurePost=async args=>{const q0=nativeQueries,t0=performance.now(),v=await readPostSowingHistoricalSettlementV1(args);return {v,queries:nativeQueries-q0,elapsed_ms:Math.round((performance.now()-t0)*1000)/1000};};
+ const oldPost=await measurePost(argsForPost),newPost=await measurePost({...argsForPost,readSettledSowingOriginWithProof:freshOrigin});
+ assert(oldPost.v);assert.deepEqual(oldPost.v,newPost.v);assert.deepEqual(newPost.v.proof,seedSettlement);assert(newPost.queries<oldPost.queries);
+ console.log('TEST_ONLY_POST_SOWING_ACTUAL_ORIGIN_PROFILE',{old_queries:oldPost.queries,new_queries:newPost.queries,old_elapsed_ms:oldPost.elapsed_ms,new_elapsed_ms:newPost.elapsed_ms});
+ voidPair=true;assert.equal(await readPostSowingHistoricalSettlementV1({...argsForPost,readSettledSowingOriginWithProof:freshOrigin}),null);voidPair=false;
+
  seedSettlementSingleReads=0;seedSettlementBatchReads=0;const settlementStart=nativeQueries,settlementMono=performance.now();
  assert.deepEqual(await originOpts.readModeledSowingEffectProof(r.receipt),seedSettlement);
  console.log('TEST_ONLY_SEED_SETTLEMENT_EXACT_RAW_PROFILE',{queries:nativeQueries-settlementStart,single_marker_reads:seedSettlementSingleReads,batch_reads:seedSettlementBatchReads,elapsed_ms:Math.ceil(performance.now()-settlementMono)});
@@ -287,7 +300,7 @@ async function runJointNativeFixture(t,duplicateOnly){
  // fixture's outer transaction with its native read transaction; remove
  // the exact isolated row, observe the refusal and restore that same row.
  const originalP=(await query('SELECT * FROM facts WHERE fact_id=$1',[rows[0].fact_id])).rows[0];assert(originalP);
- await query('DELETE FROM facts WHERE fact_id=$1',[originalP.fact_id]);assert.equal((await query('SELECT fact_id FROM facts WHERE fact_id=$1',[originalP.fact_id])).rows.length,0);assert.equal(await readOrigin(),null);
+ await query('DELETE FROM facts WHERE fact_id=$1',[originalP.fact_id]);assert.equal((await query('SELECT fact_id FROM facts WHERE fact_id=$1',[originalP.fact_id])).rows.length,0);assert.equal(await readOrigin(),null);assert.equal(await readPostSowingHistoricalSettlementV1({...argsForPost,readSettledSowingOriginWithProof:freshOrigin}),null);
  await query('INSERT INTO facts VALUES($1,$2,$3,$4::jsonb)',[originalP.fact_id,originalP.occurred_at,originalP.source,JSON.stringify(originalP.record_json)]);assert.deepEqual(await readOrigin(),origin);
  // Current operation eligibility and completed historical custody are
  // different: retain exact paired history after the old P source closes.

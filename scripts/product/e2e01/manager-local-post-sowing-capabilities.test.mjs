@@ -153,3 +153,27 @@ test('post-settlement projection keeps the independently current lane when anoth
   owner=false;assert.deepEqual(await p.readResources(req),[]);assert.equal(await p.irrigationPorts.virtual.grantCurrent({}),false);assert.equal(p.harvestModel.current.grantCurrent(),false);
  }finally{await p.close();}
 });
+
+test('an independently ready original irrigation observation is delivered before unrelated harvest refresh, once per readiness change',async()=>{
+ const now=Date.now(),device='TEST_ONLY-root-observation',metric='soil_moisture',unit='%VWC',value=16,hash=x=>createHash('sha256').update(x).digest('hex'),raw='raw_'+hash([scope.tenant_id,device,metric,now].join('|')),obs='obs_'+hash([scope.tenant_id,scope.field_id,device,metric,now,raw].join('|'));
+ const row={fact_id:raw,occurred_at:new Date(now).toISOString(),record_json:{type:'raw_telemetry_v1',entity:{tenant_id:scope.tenant_id,device_id:device},payload:{telemetry_id:raw.slice(4),ts_ms:now,metric,unit,value,is_simulated:true,formal_eligible:false,source_lane:'SIMULATED_DEV_ONLY'}}},normalized={fact_id:obs,occurred_at:row.occurred_at,record_json:{type:'device_observation_v1',entity:{...Object.fromEntries(['tenant_id','project_id','group_id','field_id'].map(k=>[k,scope[k]])),device_id:device},payload:{observed_at_ts_ms:now,source_fact_id:raw,metric,unit,value,is_simulated:true,formal_eligible:false,dev_source:'DEVICE_SIMULATOR_V1'}}};
+ let live=true,held=false,foreign=false,harvestBlocked=true,harvestEntered,releaseHarvest,rows=new Map([[raw,row],[obs,normalized]]);
+ const logical_time=new Date(Math.floor(now/3600000)*3600000).toISOString(),ready={status:'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',program_fact_id:scope.program_fact_id,world_source_ref:'same-source-world',logical_time,stageKc:{scope,program_fact_id:scope.program_fact_id,logical_time,crop_water_use_sha256:'sha256:'+'a'.repeat(64)}};
+ const water={...flags,kind:'IRRIGATION',status:'PREPARED_READER_ONLY',scope,approval_ref:c.approval_ref,current:()=>live,refresh:async()=>held?null:foreign?{...ready,program_fact_id:'foreign'}:ready,close:waitOnly,latestObservationRef:()=>obs,planning:{mode:'TEST_ONLY',readSimulatedResources:waitOnly},sources:{mode:'TEST_ONLY',retained_only:true,basis:{select:waitOnly,retained:waitOnly},assertCurrent:()=>live,readProductionScienceInputsInTransaction:waitOnly},ports:{resolveVirtualInputs:waitOnly,applyModeledReceipt:waitOnly,confirmModeledReceiptEffect:waitOnly,virtual:{grantCurrent:()=>live}}};
+ const harvest={...flags,kind:'HARVEST',status:'PREPARED_READER_ONLY',scope,approval_ref:c.approval_ref,current:()=>live,
+  refresh:async()=>{if(harvestBlocked){harvestEntered?.();await new Promise(r=>releaseHarvest=r);}},close:waitOnly,latestObservationRef:waitOnly,planning:{mode:'TEST_ONLY',readSimulatedResources:waitOnly},harvestModel:{readCurrentQualifications:waitOnly,readCurrentSelection:waitOnly,runClaim:waitOnly,emitCommittedRaw:waitOnly,observationCurrent:()=>live,current:{grantCurrent:()=>live,windowCurrent:waitOnly,stateCurrent:waitOnly,runCurrent:waitOnly},observation:{db:{},bindings:[{test_only:true}]}}};
+ const registry={IRRIGATION:{...flags,kind:'IRRIGATION',supportsPolicy:()=>live,preparePorts:async()=>water},HARVEST:{...flags,kind:'HARVEST',supportsPolicy:()=>live,preparePorts:async()=>harvest}};
+ const p=createManagerLocalPostSowingCapabilityPortsV1({registry,infrastructure:{readerPool:{query:async(_q,[id])=>({rows:rows.has(id)?[rows.get(id)]:[]})}},profile,consent:c,current:()=>live,serviceCurrent:async()=>live,readAdmission:()=>({modeled_work:policy}),installation:{readDeviceBinding:async()=>({device_id:device,field_bound_ts_ms:now-1})},service:{},readSettledSowingOrigin:async()=>origin,readCurrentProgram:waitOnly,readCurrentThermalIdentity:waitOnly,readCurrentSnapshot:waitOnly,readModeledSowingEffectProof:async()=>proof,readModeledJointPEffectCurrent:async()=>true});
+ const signals=[],receiptRef=ref=>{signals.push(ref);assert.equal(p.latestObservationRef(),ref);};
+ const entered=new Promise(r=>harvestEntered=r),initial=p.refresh(receiptRef);await entered;
+ try{
+  assert.deepEqual(signals,[obs],'science ready notification must not wait for the independent harvest source');
+  assert.equal(p.latestObservationRef(),obs);
+ }finally{harvestBlocked=false;releaseHarvest?.();await initial;}
+ await p.refresh(receiptRef);assert.deepEqual(signals,[obs],'same ready source does not repeatedly trigger work');
+ held=true;await p.refresh(receiptRef);assert.deepEqual(signals,[obs]);held=false;
+ await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs],'same observation may be re-evaluated after an actual science hold');
+ foreign=true;await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs]);foreign=false;
+ rows.delete(raw);await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs],'missing original raw denies notification');
+ rows.set(raw,row);live=false;await p.refresh(receiptRef);assert.deepEqual(signals,[obs,obs]);assert.equal(p.latestObservationRef(),null);await p.close();
+});

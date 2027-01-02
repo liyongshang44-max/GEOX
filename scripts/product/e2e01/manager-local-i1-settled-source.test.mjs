@@ -131,3 +131,24 @@ test('native source consumption joins one independently refreshing thermal read 
  assert.equal(await read(args),null);assert.equal(reads,5);
  const before=reads;assert.equal(await read({...args,scope:{...scope,field_id:'foreign'}}),null);assert.equal(reads,before);
 });
+
+test('published exact pair joins a transiently unavailable original proof before native reread; changed hour, source or pair remains denied',async()=>{
+ const {recoverCurrentPublishedSettledPairV1:recover}=await import('./manager-local-i1-closed-hour-simulation.mjs');
+ const h=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString();
+ const exactStage={...stage,logical_time:h};
+ let live=true,current=false,reads=0,mode='same',pins={logical_time:h,source_ref:'retained-original',exact_pair:{state:'original-state',forecast:'original-forecast'},snapshot,stage:exactStage};
+ const input={logicalTime:h,readPins:()=>structuredClone(pins),assertWindow:()=>live,assertPair:()=>live&&current,
+  readFresh:async()=>{reads++;await new Promise(r=>setImmediate(r));current=true;
+   if(mode==='withdraw')live=false;
+   if(mode==='pair')pins={...pins,exact_pair:{...pins.exact_pair,state:'another'}};
+   if(mode==='hour')pins={...pins,logical_time:new Date(Date.parse(h)+3600000).toISOString()};
+   return {snapshot:mode==='source'?{...snapshot,content_sha256:hex(8)}:snapshot,stage:exactStage};}};
+ assert.equal(await recover(input),true);assert.equal(reads,1);
+ assert.equal(await recover(input),true);assert.equal(reads,1);
+ for(const bad of ['source','pair','hour','withdraw']){
+  current=false;live=true;mode=bad;pins={logical_time:h,source_ref:'retained-original',exact_pair:{state:'original-state',forecast:'original-forecast'},snapshot,stage:exactStage};
+  assert.equal(await recover(input),false,bad);
+ }
+ assert.equal(reads,5);
+ assert.equal(await recover(input),false);assert.equal(reads,5);
+});

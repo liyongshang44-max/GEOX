@@ -178,7 +178,10 @@ for(const combined of thermalConnection?[true]:[false,true])test('actual origina
    // its receipt reader already reads the independent seed proof. The
    // combined same-call port removes precisely the second identical check.
    let pairInvalid=false;
-   const freshPair=async()=>{const receipt=await currentReceipt(),proof=receipt&&await readProof(receipt);return receipt&&proof?{receipt,proof:pairInvalid?{...proof,sowing_receipt_id:'foreign'}:proof}:null;};
+   const {readCurrentSettledSowingOriginWithProofV1}=await import('./manager-local-isolated-sowing-work.mjs');
+   const {readPostSowingHistoricalSettlementV1}=await import('./manager-local-post-sowing-capabilities.mjs');
+   const currentOriginPair=()=>readCurrentSettledSowingOriginWithProofV1({current:()=>live,isJoint:false,isBand:false,readWorkReceiptState:()=>journal.readWorkReceiptState(),readModeledSowingEffectProof:readProof});
+   const freshPair=async()=>{const v=await readPostSowingHistoricalSettlementV1({consent,live:()=>live,serviceCurrent:()=>true,readSettledSowingOriginWithProof:currentOriginPair,readModeledSowingEffectProof:readProof});return v?{receipt:v.receipt,proof:pairInvalid?{...v.proof,sowing_receipt_id:'foreign'}:v.proof}:null;};
    const hostReceipt=async()=>(await freshPair())?.receipt??null;
    const legacy=await registry.prepareSource({...thermalOptions,readCurrentSowingReceipt:hostReceipt}),paired=await registry.prepareSource({...thermalOptions,readCurrentSowingReceipt:hostReceipt,readCurrentSowingSettlement:freshPair});
    assert(legacy);assert(paired);

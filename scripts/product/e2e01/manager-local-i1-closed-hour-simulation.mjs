@@ -93,6 +93,21 @@ export function retainedWaterEffectConfirmationCycleV1({receipt_id,latest_effect
 export function settledNativePairPollNeededV1({settled,published,valid,lastEffect,effectPending,now,logicalHour}){
  return !settled||!published||!valid||!!lastEffect||!!effectPending||now>=logicalHour+hour-5*60000;
 }
+// A concurrently refreshing thermal/current-stage reader can temporarily
+// make the already-retained native pair's synchronous proof unavailable.
+// Recover only the very same current pair, by the original fresh source
+// reader. Never use this as a historical or alternate source.
+export async function recoverCurrentPublishedSettledPairV1({logicalTime,readPins,assertWindow,assertPair,readFresh}){
+ if(!assertWindow())return false;
+ if(assertPair())return true;
+ const observed=readPins(),pins=observed?structuredClone(observed):null;
+ if(!pins||pins.logical_time!==logicalTime||!pins.snapshot||!pins.stage)return false;
+ const fresh=await readFresh();
+ const after=readPins();
+ return !!fresh&&!!after&&after.logical_time===logicalTime&&digest(after)===digest(pins)&&
+  digest(fresh.snapshot)===digest(pins.snapshot)&&digest(fresh.stage)===digest(pins.stage)&&
+  assertWindow()===true&&assertPair()===true;
+}
 export async function readCurrentGenericSettledSourceV1({scope,logical_time,target,currentLogicalHour,sourceApprovalRef,settledThermalSource,readCurrentSettledStage,assertCurrentSettledStage,valid,mark}){
  if(!valid()||!same(scope,target)||logical_time!==currentLogicalHour())return null;
  // The original direct ADR derivation independently reads this thermal
@@ -280,8 +295,9 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   if(verified.after_vwc_percent!==null)vwc=verified.after_vwc_percent;
   return verified.cycle;
  }
- const currentPair=()=>valid()&&!effectPromise&&!!published&&!!retained&&!lastEffect&&proofCurrent(retained.body.generic_settled_season_proof,retained.body.stageKc)&&lastObs===retained.observation.observation_fact_id&&
+ const currentPairWindow=()=>valid()&&!effectPromise&&!!published&&!!retained&&!lastEffect&&lastObs===retained.observation.observation_fact_id&&
    Date.now()>=H&&Date.now()<(generic||cycle<limit?H+hour-5*60000:H+hour);
+ const currentPair=()=>currentPairWindow()&&proofCurrent(retained.body.generic_settled_season_proof,retained.body.stageKc);
  function assertPublishedPairCurrent({scope:s,logical_time,source_ref,exact_pair}={}){
   return currentPair()&&same(s,target)&&logical_time===logical&&source_ref===retained.custody.fact_id&&
     !!exact_pair&&hash(exact_pair)===hash(published.exact_pair);
@@ -325,7 +341,13 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  }
  function refresh(){if(active)return active;active=run().catch(e=>{console.log('D23_WORLD_SOURCE_ERROR',JSON.stringify({error_kind:e?.name??'Error',sqlstate:typeof e?.code==='string'&&/^[0-9A-Z]{5}$/.test(e.code)?e.code:null}));return hold('MCFT_I1_WORLD_SOURCE_UNAVAILABLE');}).then(x=>{const result={...x,logical_time:logical,cycle_ordinal:cycle};if(x.reason!==lastResult.reason||x.status!==lastResult.status||lastResult.logical_time!==logical)console.log('D23_WORLD_SOURCE_STATUS',JSON.stringify({status:x.status,reason:x.reason,at:iso(Date.now()),logical,cycle_ordinal:cycle}));lastResult=result;return result;}).finally(()=>active=null);return active;}
  async function readPublishedPair(s=target,h=logical){
-  if(!currentPair()||!same(s,target)||h!==logical)return null;
+  if(!same(s,target)||h!==logical||!currentPairWindow())return null;
+  if(!currentPair()){
+   if(!settled||!await recoverCurrentPublishedSettledPairV1({logicalTime:h,
+    readPins:()=>retained&&published?{logical_time:logical,source_ref:retained.custody.fact_id,exact_pair:published.exact_pair,snapshot:retained.body.generic_settled_season_proof?.source_snapshot,stage:retained.body.stageKc}:null,
+    assertWindow:()=>h===logical&&currentPairWindow(),assertPair:currentPair,
+    readFresh:()=>readCurrentGenericSettledSource(s,h)}))return null;
+  }
   const r=await refresh();if(r.status!=='NATIVE_PAIR_RETAINED'||!currentPair()||r.logical_time!==h)return null;
   const ref=retained.custody.fact_id,pair=r.exact_pair;
   const snap=await repo.withReadOnlyRequestSnapshot(base,c=>readCustomerNativeRuntimeSnapshotV1(c,r.runtime_chain_id,pair));

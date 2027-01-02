@@ -132,8 +132,8 @@ test('missing separate admission, wrong scope, changed source/pair, tampered hou
  ])assert.equal(compose(bad).status,'HOLD');
 });
 
-test('actual existing admitted-irrigation source reader and production-science entry consume composed retained bytes; source revoke rejects',async()=>{
- const i=fixture(),r=compose(i);assert.equal(r.status,'COMPOSED_REFERENCE_CONTEXT_TEST_ONLY');
+for(const kind of ['thermal','direct-reviewed-2025'])test('existing admitted-irrigation source reader and production-science entry consume composed retained bytes ('+kind+'); source revoke rejects',async()=>{
+ const i=kind==='thermal'?fixture():fixture({directObserved:true,revised:true}),r=compose(i);assert.equal(r.status,'COMPOSED_REFERENCE_CONTEXT_TEST_ONLY');
  const a={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',action:'CAPTURE_DECISION_BASIS',valid_until_ms:H+h};
  const selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:i.scientific_admission.approval_ref,actor_id:a.actor_id,mapping_version:a.mapping_version,
   valid_from:cutoff,valid_until:i.scientific_admission.valid_until,scope,mcft:{runtime_chain_id:i.pair.runtime_chain_id,exact_pair:i.scientific_admission.exact_pair}};
@@ -148,6 +148,7 @@ test('actual existing admitted-irrigation source reader and production-science e
  const e={decision_cutoff:cutoff,input_sha256:digest('test-evidence'),product_type:'GRAIN_MAIZE',crop_code:'CORN'};
  const out=await evaluateProductionScienceV1(a,program,e,trace,reader);
  assert.equal(out.result.results.irrigation.status,'REFERENCE_EVALUATED');assert.equal(out.result.results.irrigation.gross_depth_mm,null);
+ if(kind==='direct-reviewed-2025')assert.equal(out.result.results.irrigation.source.table_p_at_5_mm_day,.50);
  assert.ok(out.result.candidates.some(x=>x.candidate_id==='IRRIGATION_REVIEW'));assert.equal(out.result.production_eligible,false);assert.equal(out.result.action_authority,false);assert.equal(out.result.results.irrigation.points.length,2);
  assert.ok(out.selection.some(x=>x.role==='irrigation.source_bundle'&&x.sha256===r.context_sha256));
  i.revoke();await assert.rejects(evaluateProductionScienceV1(a,program,e,trace,reader),/CUSTOMER_IRRIGATION_SOURCE_NOT_CURRENT/);
@@ -236,10 +237,10 @@ test('independent PostgreSQL direct ADR canonical boundary pin retains native wo
  await db.pool.query('INSERT INTO public.field_polygon_v1(tenant_id,field_id,polygon_geojson_json,updated_ts_ms) VALUES($1,$2,$3::jsonb,$4)',[tenant,field,JSON.stringify(geometry),stamp]);
  await db.pool.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[localProgram.fact_id,localProgram.occurred_at,localProgram.source,JSON.stringify({type:'field_program_v1',payload:localProgram.payload})]);
  const readProgram=async()=>{const r=(await db.readerPool.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[localProgram.fact_id])).rows[0];return {fact_id:r.fact_id,occurred_at:r.occurred_at.toISOString(),source:r.source,payload:r.record_json.payload};};
- let enabled=true,standard=null,climate=null,directChecks=0,readDirectFixture=null,pgDirectGate=null,pgDirectReads=0;
+ let enabled=true,standard=null,climate=null,directChecks=0,readDirectFixture=null,pgDirectGate=null,pgDirectReads=0;let readClosedFixture=null,readPairFixture=null,assertPairFixture=null;
  const model={scope:fullScope,...(prewarm?{generic_capability_set_approval_ref:'model-combined',generic_sowing_approval_ref:'model-sowing',generic_model_approval_ref:'model-water'}:{}),actor_id:'fdw_'+localProfile.subject,test_only:true,production_hold:true,physical_execution:false,approval_ref:'model-consent',owner_ref:'model-owner',valid_until_ms:actualH+h};
  const grant={schema:'geox.local-owner-i1-synthetic-science.v1',decision:'AUTHORIZE_I1_SIMULATED_SCIENCE_REFERENCE_ONLY',status:'ACTIVE',scope:fullScope,actor_id:model.actor_id,approval_ref:'independent-science-approval',source_approval_ref:'independent-water-source',test_only:true,production_hold:true,physical_execution:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED',approved_at_ms:stamp,valid_until_ms:actualH+h,boundary_version:updated_ts_ms,boundary_sha256:identityHash,world:{crop_code:'CORN',product_type:'GRAIN_MAIZE',cultivar_id:evidence.cropIdentity.cultivar_id,phenology_semantics:'INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY',source_ref:'test:world',water_use_ref:'test:world-water',mapping:f.cropWaterUse.waterUse.mapping,schedule:f.cropWaterUse.waterUse.schedule,et0_semantics:'FAO56_EQUIVALENT_SIM_V1_SCENARIO_ASSUMPTION_NOT_MEASURED',et0_assumption_mm_hour:'0.250000',rain_assumption_mm_hour:'0.000000',hydraulic:{root_depth_mm:'1000.000000',field_capacity_fraction:'0.310000',wilting_point_fraction:'0.190000',saturation_fraction:'0.450000'}}};
- const science=prepareManagerLocalI1ScientificSourceV1({writerPool:db.writerPool,pool:db.readerPool,profile:localProfile,readPolicy:()=>actualPolicy,consent:model,current:()=>enabled,scope:fullScope,readAdmission:()=>grant,readCurrentProgram:readProgram,readCurrentThermalIdentity:()=>{throw Error('legacy must not run')},readClosedHourSource:()=>null,readPublishedPair:()=>null,assertPublishedPairCurrent:()=>false,readDirectObservedEvidence:async request=>{pgDirectReads++;if(pgDirectGate){const g=pgDirectGate;pgDirectGate=null;g.entered();await g.wait;}return readDirectFixture?readDirectFixture(request):evidence;},assertDirectObservedEvidenceCurrent:r=>{directChecks++;return enabled&&digest(r)===digest(evidence);},readDirectStandardReference:request=>{if(climate)return climate.prepareCurrentStandardReference(request);const {waterUse:u}=request;assert(science.assertDirectWaterUseCurrent(u));standard=sealBody({...standardReference,phenotype_sha256:evidence.phenotype.content_sha256,actual_retained_at_ms:stamp,valid_until_ms:actualH+60000,standard_model_support_until_ms:actualEnd,water_use_ref:u.ref.ref,water_use_sha256:u.ref.hash.slice(7)});return standard;},assertDirectStandardReferenceCurrent:(r,u)=>climate?climate.assertStandardModelClimateCurrent(r,u):enabled&&digest(r)===digest(standard)&&science.assertDirectWaterUseCurrent(u)});
+ const science=prepareManagerLocalI1ScientificSourceV1({writerPool:db.writerPool,pool:db.readerPool,profile:localProfile,readPolicy:()=>actualPolicy,consent:model,current:()=>enabled,scope:fullScope,readAdmission:()=>grant,readCurrentProgram:readProgram,readCurrentThermalIdentity:()=>{throw Error('legacy must not run')},readClosedHourSource:(...a)=>readClosedFixture?.(...a)??null,readPublishedPair:(...a)=>readPairFixture?.(...a)??null,assertPublishedPairCurrent:x=>assertPairFixture?.(x)===true,readDirectObservedEvidence:async request=>{pgDirectReads++;if(pgDirectGate){const g=pgDirectGate;pgDirectGate=null;g.entered();await g.wait;}return readDirectFixture?readDirectFixture(request):evidence;},assertDirectObservedEvidenceCurrent:r=>{directChecks++;return enabled&&digest(r)===digest(evidence);},readDirectStandardReference:request=>{if(climate)return climate.prepareCurrentStandardReference(request);const {waterUse:u}=request;assert(science.assertDirectWaterUseCurrent(u));standard=sealBody({...standardReference,phenotype_sha256:evidence.phenotype.content_sha256,actual_retained_at_ms:stamp,valid_until_ms:actualH+60000,standard_model_support_until_ms:actualEnd,water_use_ref:u.ref.ref,water_use_sha256:u.ref.hash.slice(7)});return standard;},assertDirectStandardReferenceCurrent:(r,u)=>climate?climate.assertStandardModelClimateCurrent(r,u):enabled&&digest(r)===digest(standard)&&science.assertDirectWaterUseCurrent(u)});
  const req={scope:fullScope,logical_time:iso(actualH),source_snapshot:evidence.settledSnapshot};
  let stage;
  if(prewarm){
@@ -300,6 +301,24 @@ test('independent PostgreSQL direct ADR canonical boundary pin retains native wo
   const {readCurrentGenericSettledSourceV1}=await import('../../../scripts/product/e2e01/manager-local-i1-closed-hour-simulation.mjs');
   const options={scope:fullScope,logical_time:iso(actualH),target:fullScope,currentLogicalHour:()=>iso(actualH),sourceApprovalRef:actualSnapshot.anchor.source_approval_ref,settledThermalSource:thermal,readCurrentSettledStage:science.readCurrentSettledStage,assertCurrentSettledStage:science.assertCurrentSettledStage,valid:()=>enabled};
   const beforeTupleReads=reads,tuple=await readCurrentGenericSettledSourceV1(options);assert.deepEqual(tuple,{snapshot:actualSnapshot,stage});assert.equal(reads-beforeTupleReads,2,'MCFT consumes the original current ADR direct+climate thermal proofs, no competing third read');
+  // Actual fresh PG ADR/standard climate derivation is used for the
+  // temporarily unavailable native-pair gate; only the identical proof can
+  // proceed to the original pair reader. These pair pins are fixture
+  // addresses, not a claim that the native root-zone publisher ran.
+  const {recoverCurrentPublishedSettledPairV1}=await import('../../../scripts/product/e2e01/manager-local-i1-closed-hour-simulation.mjs');
+  const publishedPins={logical_time:iso(actualH),source_ref:'same-retained-source',exact_pair:{state:'same-state',forecast:'same-forecast'},snapshot:actualSnapshot,stage};
+  let ready=false;
+  const recoverArgs={logicalTime:iso(actualH),readPins:()=>structuredClone(publishedPins),assertWindow:()=>enabled,
+   assertPair:()=>enabled&&ready&&science.assertCurrentSettledStage(stage,actualSnapshot),
+   readFresh:async()=>{const v=await readCurrentGenericSettledSourceV1(options);ready=!!v;return v;}};
+  assert.equal(recoverArgs.assertPair(),false);
+  assert.equal(await recoverCurrentPublishedSettledPairV1(recoverArgs),true);
+  assert.deepEqual(await count(),before);
+  ready=false;referenceOriginal=Buffer.from('changed FAO original during consumption');
+  assert.equal(await recoverCurrentPublishedSettledPairV1(recoverArgs),false);referenceOriginal=document;
+  ready=false;enabled=false;assert.equal(await recoverCurrentPublishedSettledPairV1(recoverArgs),false);enabled=true;
+  assert.deepEqual(await count(),before);
+  console.log('D135_LOCAL_PUBLISHED_PAIR_CURRENT_SEAM',JSON.stringify({actual_pg_science_original:true,retained_same_proof_recovered:true,changed_reference_denied:true,withdrawn_denied:true,no_new_facts:true,native_pair_publisher_exercised:false}));
   const exactTuple=()=>science.readCurrentSettledStage({scope:fullScope,logical_time:iso(actualH),include_source_snapshot:true});
   assert.equal(await science.readCurrentSettledStage({...req,include_source_snapshot:true}),null,'include mode cannot substitute for supplied snapshot');
   assert.equal(await science.readCurrentSettledStage({scope:{...fullScope,field_id:'foreign'},logical_time:iso(actualH),include_source_snapshot:true}),null);
@@ -314,6 +333,71 @@ test('independent PostgreSQL direct ADR canonical boundary pin retains native wo
   console.log('D128_DIRECT_STAGE_OVERLAP_REAL_PG',{current_same_h_two_readers:true,unrelated_hour:otherHour.reason,direct_reads:pgDirectReads-readStart,original_retained_pg_facts_unchanged:true});
 
   console.log('PASS_REAL_PG_OPTIONAL_PRECLOSE_STAGE_WORLD_AND_ACTUAL_STANDARD_CLIMATE_PREPARATION',JSON.stringify({checked_at_ms:Date.now(),H:iso(actualH),remaining_ms:actualH-Date.now(),same_h_repeat_no_reads:true,retained_climate_rows:climateRows.length,actual_retained_at:climateRows.map(x=>x.occurred_at.toISOString()),retained_root_observation_or_work:0,stage:stage.crop_stage_code,kc:stage.kc_decimal,full_original_recheck:true,negative:'wrong scope, expiry, insufficient horizon, nonrepresentative, wrong H, revoked, model original/FAO bytes modified, changed snapshot',fixture_thermal_phenotype:true,actual_climate_source_pg:true}));
+  // Same real PG scope and exact newly derived stage, not a separate
+  // fixed-H scientific fixture. The external root observation/forcing
+  // remains explicitly synthetic and the target H is a modeled fixture
+  // cutoff, so this is not a real closed-hour business execution.
+  const {persistCustomerNativeRuntimeTestOnlyV1:persist}=await import('../src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts');
+  const {resolveCustomerNativeParameterSourcesV1:resolveSources}=await import('../src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts');
+  const {PostgresFieldTwinSnapshotRepositoryV1:Repo}=await import('../src/repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.ts');
+  const {readCustomerNativeRuntimeSnapshotV1:readPair}=await import('../src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts');
+  const wr=(await db.readerPool.query('SELECT record_json FROM public.facts WHERE fact_id=$1',[stage.world_source_ref])).rows[0].record_json.payload;
+  const std=(await db.readerPool.query("SELECT record_json FROM public.facts WHERE record_json->>'type'='standard_model_climate_reference_v1'")).rows[0].record_json.payload;
+  const waterUse={scope,available_at:wr.actual_retained_at,valid_until:iso(actualEnd),ref:{ref:'test:'+stage.world_source_ref+':water-use',hash:wr.content_sha256},mapping:grant.world.mapping,schedule:grant.world.schedule};
+  const currentCropWaterUse={identity:evidence.cropIdentity,boundary_version:updated_ts_ms,boundary_sha256:nativeHash,direct:{...evidence,standardReference:std},waterUse,world_source:{fact_id:stage.world_source_ref,content_sha256:wr.content_sha256,actual_retained_at:wr.actual_retained_at,semantics:'INDEPENDENT_DIRECT_MODEL_PHENOLOGY_WALL_RELATIVE_FORECAST_ONLY'}};
+  assert.equal(semanticHashV1(currentCropWaterUse),stage.crop_water_use_sha256,'same actual retained stage and standard climate bytes');
+  const actualClosedSeam=process.env.GEOX_TEST_ADR_REAL_CLOSED_HOUR_SEAM==='1';
+  if(actualClosedSeam){const until=actualH-4*60000-Date.now();if(until>0){console.log('D135_LOCAL_REAL_CLOSED_HOUR_WAIT',JSON.stringify({H:iso(actualH),actual_preclose_ms:until,isolated:true,devices:false}));await new Promise(r=>setTimeout(r,until));}}
+  const H0=iso(actualH),t0=iso(actualH-h),end0=iso(actualEnd),cutoff0=iso(actualH+1000),cfg={...f.source.body.customer_config,effective_from:t0,effective_until:end0,crop_stage_code:stage.crop_stage_code,kc_decimal:stage.kc_decimal,crop_context_ref:stage.stage_ref.ref};
+  const configPin=validateCustomerScalarRuntimeConfigV1(cfg).config_hash,prior=executeCustomerHourlyWaterBalanceV1({customer_config:cfg,previous:{config_hash:configPin,logical_time:t0,state_ref:'test:prior-pg-fixture',storage_mm:'230.000000',storage_variance_mm2:'25.000000000000'},interval_start_exclusive:t0,interval_end_inclusive:H0,gross_rainfall_mm_decimal:'0.000000',historical_et0_mm_decimal:'0.250000',crop_stage_code:cfg.crop_stage_code,kc_decimal:cfg.kc_decimal,rainfall_source_ref:'test:rain',et0_source_ref:'test:et0',irrigation_zero_source_ref:'test:no-action'});
+  const observation={test_only:true,scope,source_record_id:'test:obs-same-pg-model',binding_id:'test:synthetic-root-support',observed_at:iso(actualClosedSeam?Date.now():actualH-300000),available_at:iso(actualClosedSeam?Date.now():actualH-299000),value_fraction:.23,quality_status:'PASS',support:{kind:'SYNTHETIC_ROOT_ZONE_MEAN',root_zone_depth_mm:'1000.000000',support_ref:cfg.support.support_ref}};
+  const assimilated=assimilateCustomerScalarTestV1({customer_config:cfg,prior,observation,operator:{test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:observation.binding_id,support_ref:cfg.support.support_ref,observation_variance:.000025,variance_source_ref:'test:variance',effective_from:t0,effective_until:end0}});
+  assert.equal(assimilated.status,'APPLIED_SYNTHETIC_ROOT_ZONE_MEAN');
+  const forcing=f.pair.forecast.forcing.map((v,k)=>({...v,interval_start:iso(actualH+k*h),interval_end:iso(actualH+(k+1)*h),target_time:iso(actualH+(k+1)*h),available_at:wr.actual_retained_at,issued_at:wr.actual_retained_at,crop_stage_code:cfg.crop_stage_code,kc:cfg.kc_decimal}));
+  const forecast=executeCustomerPure72hForecastV1({customer_config:cfg,source:assimilated.applied_state,forcing});
+  const independentSource={fact_id:'same-plan-synthetic-closed-source-fixture',body:reSigned(f.source.body,{scope:fullScope,boundary_version:updated_ts_ms,boundary_sha256:nativeHash,source_approval_ref:grant.source_approval_ref,logical_time:H0,actual_retained_at:actualClosedSeam?iso(Date.now()):wr.actual_retained_at,valid_until_ms:actualH+60000,stage_projection_sha256:semanticHashV1(stage),stageKc:stage,customer_config:cfg,historical:{...f.source.body.historical,interval_start:t0,interval_end:H0,available_at:H0},future:forcing,observation_receipt:{raw_fact_id:'raw-same-pg-model',observation_fact_id:'obs-same-pg-model',actual_commit_ack_at:observation.available_at}})};
+  const runtime_chain_id='test:same-plan-real-pg-stage-native-fixture',parameter_sources=await resolveSources({pool:db.readerPool,scope,logical_time:H0,bindings:[]});
+  if(actualClosedSeam){
+   assert(Date.parse(independentSource.body.actual_retained_at)<actualH);
+   await db.writerPool.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[independentSource.fact_id,independentSource.body.actual_retained_at,'test-only/independent-source-admission/v1',JSON.stringify({type:'simulated_environment_source_admission_v1',payload:independentSource.body})]);
+   const ack=Date.now();assert(ack<actualH);console.log('D135_LOCAL_REAL_PRECLOSE_FIXTURE_CUSTODY',{ack,actualH,source_fixture:true});
+   if(Date.now()<actualH)await new Promise(r=>setTimeout(r,Math.max(0,actualH-Date.now()+20)));
+   assert(Date.now()>=actualH&&Date.now()<actualH+60000);
+  }
+  const retained=await persist({pool:db.writerPool,scope,runtime_chain_id,state:assimilated.applied_state,forecast,parameter_sources,selected_evidence_refs:[independentSource.fact_id,'raw-same-pg-model','obs-same-pg-model'],previous_state_record_ref:null,previous_state_record_hash:null,customer_config:cfg});
+  const exact_pair={state_record_ref:retained.state_record.object_ref,state_record_hash:retained.state_record.object_hash,forecast_record_ref:retained.forecast_record.object_ref,forecast_record_hash:retained.forecast_record.object_hash};
+  const pair=await new Repo(db.readerPool).withReadOnlyRequestSnapshot(scope,c=>readPair(c,runtime_chain_id,exact_pair));
+  const admission=reSigned(f.scientific_admission,{scope:fullScope,source_approval_ref:grant.source_approval_ref,source_fact_id:independentSource.fact_id,source_content_sha256:independentSource.body.content_sha256,admitted_at:cutoff0,valid_until:iso(actualH+60000),config_hash:configPin,runtime_chain_id,exact_pair,forecast_hash:forecast.forecast_hash,forcing_hash:forecast.forcing_hash,crop_water_use_sha256:stage.crop_water_use_sha256,scientific_support:{...f.scientific_admission.scientific_support,stage_code:stage.crop_stage_code,stage_ref:stage.stage_ref.ref,stage_projection_hash:stage.stage_ref.hash,kc_projection_hash:stage.kc_ref.hash,kc_decimal:stage.kc_decimal,valid_from:H0,valid_until:end0}});
+  const assertScientificAdmission=a=>enabled&&a.content_sha256===admission.content_sha256&&science.assertCurrentSettledStage(stage,actualSnapshot);
+  const ci={program:localProgram,pair,source:independentSource,scientific_admission:admission,cropWaterUse:currentCropWaterUse,decision_cutoff:cutoff0,assertScientificAdmission,assertDirectObservedEvidenceCurrent:x=>enabled&&digest(x)===digest(evidence),assertDirectStandardReferenceCurrent:(x,u)=>climate.assertStandardModelClimateCurrent(x,u)};
+  const composed=compose(ci);assert.equal(composed.status,'COMPOSED_REFERENCE_CONTEXT_TEST_ONLY',composed.reason);
+  const selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:admission.approval_ref,actor_id:model.actor_id,mapping_version:'fdw-local-mapping-v1',valid_from:cutoff0,valid_until:admission.valid_until,scope,mcft:{runtime_chain_id,exact_pair}}, {valid_from,valid_until,...selectionId}=selection;
+  const a={...localProfile.scope,field_id:localProfile.field_id,actor_id:model.actor_id,mapping_version:'fdw-local-mapping-v1',action:'CAPTURE_DECISION_BASIS',valid_until_ms:actualH+60000};
+  const trace={approval_ref:selection.approval_ref,selection_identity:digest(selectionId),authority_state:'TRACE_ONLY',action_authority:false,adr:null,mcft:{scope,runtime_chain_id,state_record:pair.state_record,forecast_record:pair.forecast_record,semantics:'TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED',freshness:'NOT_ESTABLISHED',action_authority:false}};
+  const row={mode:'CURRENT',program_fact_id:localProgram.fact_id,context_sha256:composed.context_sha256,selection};
+  const adapter=createCustomerAdmittedIrrigationV1({testOnly:true,subject,readPolicy:()=>actualPolicy,readAdmissions:()=>[row],readContext:x=>x===row.context_sha256?composed.context_bytes:null,assertAuthority(){},assertCurrentAdmission:(_a,_p,x)=>assertScientificAdmission(admission)&&digest(x)===digest(row),clock:()=>Date.parse(cutoff0)});
+  const reader=composeCustomerScienceReadersV1(async()=>null,undefined,adapter.readInputs),e={decision_cutoff:cutoff0,input_sha256:digest('same-plan-synthetic-evidence'),product_type:'GRAIN_MAIZE',crop_code:'CORN'};
+  const result=await evaluateProductionScienceV1(a,localProgram,e,trace,reader);
+  assert.equal(result.result.results.irrigation.status,'REFERENCE_EVALUATED');assert.equal(result.result.results.irrigation.source.table_p_at_5_mm_day,.50);
+  assert(result.result.candidates.some(c=>c.candidate_id==='IRRIGATION_REVIEW'));assert.equal(result.result.action_authority,false);
+  if(actualClosedSeam){
+   const repo=new Repo(db.readerPool);
+   readClosedFixture=async(s,h)=>{if(digest(s)!==digest(fullScope)||h!==H0)return null;const rr=(await db.readerPool.query('SELECT occurred_at,record_json FROM public.facts WHERE fact_id=$1',[independentSource.fact_id])).rows;return rr.length===1&&digest(rr[0].record_json.payload)===digest(independentSource.body)?{fact_id:independentSource.fact_id,content_sha256:independentSource.body.content_sha256}:null;};
+   readPairFixture=async(s,h)=>{if(digest(s)!==digest(fullScope)||h!==H0)return null;const rr=await readClosedFixture(s,h);if(!rr)return null;const exact=await repo.withReadOnlyRequestSnapshot(scope,c=>readPair(c,runtime_chain_id,exact_pair));return {scope:fullScope,program_fact_id:localProgram.fact_id,logical_time:H0,source:independentSource,source_ref:rr.fact_id,pair:exact,stageKc:stage};};
+   assertPairFixture=x=>enabled&&Date.now()>=actualH&&Date.now()<actualH+60000&&digest(x.scope)===digest(fullScope)&&x.logical_time===H0&&x.source_ref===independentSource.fact_id&&digest(x.exact_pair)===digest(exact_pair)&&science.assertCurrentSettledStage(stage,actualSnapshot);
+   const actual=await science.refresh({logical_time:H0});console.log('D135_LOCAL_REAL_CLOSED_SCIENCE_REFRESH',JSON.stringify({status:actual.status,reason:actual.reason??null,actual_clock:Date.now(),H:actualH,root_source_fixture:true}));
+   assert.equal(actual.status,'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',actual.reason);
+   const [actualRow]=science.readAdmissions(a,localProgram);assert(actualRow);const sel=actualRow.selection,{valid_from:af,valid_until:au,...sid}=sel;
+   const actualTrace={...trace,approval_ref:sel.approval_ref,selection_identity:digest(sid)};
+   const actualAdapter=createCustomerAdmittedIrrigationV1({testOnly:true,subject,readPolicy:()=>actualPolicy,readAdmissions:science.readAdmissions,readContext:science.readContext,assertAuthority(){},assertCurrentAdmission:science.assertCurrentAdmission,clock:Date.now});
+   const actualReader=composeCustomerScienceReadersV1(async()=>null,undefined,actualAdapter.readInputs);
+   const actualPlan=await evaluateProductionScienceV1(a,localProgram,{...e,decision_cutoff:af},actualTrace,actualReader);
+   assert.equal(actualPlan.result.results.irrigation.status,'REFERENCE_EVALUATED');assert(actualPlan.result.candidates.some(c=>c.candidate_id==='IRRIGATION_REVIEW'));assert.equal(actualPlan.result.action_authority,false);
+   enabled=false;assert.equal(science.readAdmissions(a,localProgram).length,0);enabled=true;
+   console.log('D135_LOCAL_REAL_CLOSED_SAME_PLAN_REFERENCE_CONSUMED',JSON.stringify({actual_native_pg:true,actual_clock:Date.now(),H:actualH,original_science_refresh:true,candidate:'IRRIGATION_REVIEW',revocation_denied:true,source_fixture:true,native_device_publisher:false,execution:false}));
+  }
+  enabled=false;assert.equal(compose(ci).status,'HOLD');await assert.rejects(evaluateProductionScienceV1(a,localProgram,e,trace,reader),/CUSTOMER_IRRIGATION_SOURCE_NOT_CURRENT/);enabled=true;
+  console.log('D135_LOCAL_SAME_PLAN_REAL_PG_NATIVE_STAGE_CONSUMER',JSON.stringify({same_program:localProgram.fact_id,same_stage_sha256:stage.crop_water_use_sha256,actual_native_state_forecast_pg:true,actual_retained_fao_science_pg:true,synthetic_source_fixture:true,actual_closed_hour:false,candidate:'IRRIGATION_REVIEW',revoked_denied:true,action_authority:false}));
  }else stage=await science.readStageKc(req);
  assert.equal(stage.status,'STAGE_KC_READY',stage.reason);assert.equal(stage.kc_decimal,'1.200000');
  const readWorld=async()=> (await db.readerPool.query("SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='test-only/independent-adr-synthetic-world/v1'")).rows;
@@ -328,4 +412,57 @@ test('independent PostgreSQL direct ADR canonical boundary pin retains native wo
  grant.boundary_sha256=nativeHash;assert.equal((await science.readStageKc(req)).reason,'I1_SCIENCE_CURRENT_PROGRAM_OR_BOUNDARY_MISMATCH');grant.boundary_sha256=identityHash;
  enabled=false;assert.equal((await science.readStageKc(req)).reason,'I1_SCIENCE_OWNER_PERMIT_NOT_CURRENT');assert.equal((await readWorld()).length,1);
  console.log(JSON.stringify({status:'PASS_REAL_ISOLATED_PG_DIRECT_ADR_BOUNDARY_WORLD_CUSTODY_ONLY',source_count:1,world_ref:row.fact_id,actual_retained_at:raw.actual_retained_at,logical_time:req.logical_time,stage:stage.crop_stage_code,kc:stage.kc_decimal,owner_geometry_pin:identityHash,native_row_pin:nativeHash,world_sha256:content_sha256,wrong_boundary_denied:true,wrong_hash_semantics_denied:true,revoked_denied:true,actual_customer:false,actual_business_complete:false,scientific_inputs:'ORIGINAL_SYNTHETIC_FIXTURE_PORTS_NOT_NATIVE_RAW_CUSTODY',test_only:true,production_hold:true,physical_execution:false}));
+});
+
+// Same direct/reviewed scientific fixture as the original local calculation,
+// but the native state and forecast are written and independently read by
+// the original PostgreSQL repositories. Declared historical model inputs,
+// not an actual closed-hour sensor observation or production authorization.
+test('actual PostgreSQL exact native pair is consumed by the existing direct reviewed irrigation production science', {skip:process.env.GEOX_TEST_ADR_BOUNDARY_REAL_PG!=='1'},async t=>{
+ assert.equal(process.env.NODE_ENV,'test');assert.equal(process.env.MCFT_I1_TEST_ONLY,'1');
+ const {openManagerLocalIsolatedI1DatabaseV1}=await import('../../../scripts/product/e2e01/manager-local-isolated-i1-database.mjs');
+ const {persistCustomerNativeRuntimeTestOnlyV1}=await import('../src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts');
+ const {resolveCustomerNativeParameterSourcesV1}=await import('../src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts');
+ const {PostgresFieldTwinSnapshotRepositoryV1}=await import('../src/repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.ts');
+ const {readCustomerNativeRuntimeSnapshotV1}=await import('../src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts');
+ const db=await openManagerLocalIsolatedI1DatabaseV1({connectionFile:process.env.GEOX_I1_REAL_CONNECTION_FILE});t.after(()=>db.close());
+ const i=fixture({directObserved:true,revised:true}),runtime_chain_id='test:i1-direct-reviewed-pg-fixture';
+ const config=i.source.body.customer_config;
+ const params=await resolveCustomerNativeParameterSourcesV1({pool:db.readerPool,scope,logical_time:iso(H),bindings:[]});
+ assert.equal(params.runtime_config_buildable,false);
+ // The already established synthetic inputs generate the original state and
+ // forecast. Persist atomically under the existing isolated writer only.
+ const persisted=await persistCustomerNativeRuntimeTestOnlyV1({pool:db.writerPool,scope,runtime_chain_id,state:i.pair.state,forecast:i.pair.forecast,parameter_sources:params,selected_evidence_refs:i.pair.selected_evidence_refs,previous_state_record_ref:null,previous_state_record_hash:null,customer_config:config});
+ assert.equal(persisted.status,'INSERTED');
+ const exact_pair={state_record_ref:persisted.state_record.object_ref,state_record_hash:persisted.state_record.object_hash,forecast_record_ref:persisted.forecast_record.object_ref,forecast_record_hash:persisted.forecast_record.object_hash};
+ const repo=new PostgresFieldTwinSnapshotRepositoryV1(db.readerPool),pair=await repo.withReadOnlyRequestSnapshot(scope,c=>readCustomerNativeRuntimeSnapshotV1(c,runtime_chain_id,exact_pair));
+ assert.equal(pair.state_record.object_hash,exact_pair.state_record_hash);assert.equal(pair.forecast_record.object_hash,exact_pair.forecast_record_hash);
+ assert.equal(pair.forecast.points.length,72);
+ // Verify the exact independent native result in the original scientific
+ // consumer; the fixture source admission remains separately controlled.
+ let current=true;
+ const admission=reSigned(i.scientific_admission,{runtime_chain_id,exact_pair});
+ const assertScientificAdmission=x=>current&&x.content_sha256===admission.content_sha256;
+ const r=compose({...i,pair,scientific_admission:admission,assertScientificAdmission});
+ assert.equal(r.status,'COMPOSED_REFERENCE_CONTEXT_TEST_ONLY',r.reason);
+ const a={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',action:'CAPTURE_DECISION_BASIS',valid_until_ms:H+h};
+ const selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:admission.approval_ref,actor_id:a.actor_id,mapping_version:a.mapping_version,valid_from:cutoff,valid_until:admission.valid_until,scope,mcft:{runtime_chain_id,exact_pair}};
+ const {valid_from,valid_until,...id}=selection;
+ const trace={approval_ref:selection.approval_ref,selection_identity:digest(id),authority_state:'TRACE_ONLY',action_authority:false,adr:null,mcft:{scope,runtime_chain_id,state_record:pair.state_record,forecast_record:pair.forecast_record,semantics:'TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED',freshness:'NOT_ESTABLISHED',action_authority:false}};
+ const row={mode:'CURRENT',program_fact_id:program.fact_id,context_sha256:r.context_sha256,selection};
+ const adapter=createCustomerAdmittedIrrigationV1({testOnly:true,subject,readPolicy:()=>policy,readAdmissions:()=>[row],readContext:x=>x===r.context_sha256?r.context_bytes:null,assertAuthority(){},assertCurrentAdmission:(_a,_p,x)=>current&&digest(x)===digest(row),clock:()=>Date.parse(cutoff)});
+ const reader=composeCustomerScienceReadersV1(async()=>null,undefined,adapter.readInputs);
+ const e={decision_cutoff:cutoff,input_sha256:digest('test-evidence'),product_type:'GRAIN_MAIZE',crop_code:'CORN'};
+ const out=await evaluateProductionScienceV1(a,program,e,trace,reader);
+ assert.equal(out.result.results.irrigation.status,'REFERENCE_EVALUATED');assert.equal(out.result.results.irrigation.source.table_p_at_5_mm_day,.50);
+ assert.ok(out.result.candidates.some(c=>c.candidate_id==='IRRIGATION_REVIEW'));
+ assert.equal(out.result.action_authority,false);assert.equal(out.result.production_eligible,false);
+ assert.equal(out.result.results.irrigation.gross_depth_mm,null);
+ assert.equal(out.selection.some(x=>x.role==='irrigation.source_bundle'&&x.sha256===r.context_sha256),true);
+ await assert.rejects(repo.withReadOnlyRequestSnapshot(scope,c=>readCustomerNativeRuntimeSnapshotV1(c,runtime_chain_id,{...exact_pair,state_record_hash:'sha256:'+'0'.repeat(64)})),/PV03_PERSISTED_PAIR_HASH_MISMATCH/);
+ current=false;assert.equal(compose({...i,pair,scientific_admission:admission,assertScientificAdmission}).status,'HOLD');
+ await assert.rejects(evaluateProductionScienceV1(a,program,e,trace,reader),/CUSTOMER_IRRIGATION_SOURCE_NOT_CURRENT/);
+ const rows=(await db.readerPool.query("SELECT record_json->>'type' type,count(*)::int n FROM public.facts WHERE record_json#>>'{payload,runtime_chain_id}'=$1 GROUP BY 1 ORDER BY 1",[runtime_chain_id])).rows;
+ assert.deepEqual(rows,[{type:'mcft_customer_native_forecast_fact_v1',n:1},{type:'mcft_customer_native_state_fact_v1',n:1}]);
+ console.log('D135_LOCAL_ACTUAL_PG_PAIR_DIRECT_SCIENCE_CONSUMED',JSON.stringify({native_pair:rows,actual_native_db_writer:true,actual_native_readonly_reader:true,candidate:'IRRIGATION_REVIEW',reviewed_p:out.result.results.irrigation.source.table_p_at_5_mm_day,wrong_pair_denied:true,revocation_denied:true,actual_closed_hour_source:false,action_authority:false,execution:false}));
 });
