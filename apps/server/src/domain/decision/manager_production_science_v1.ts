@@ -208,7 +208,7 @@ export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1
  };
 }
 
-export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void,onCurrentNitrogenInputs?:(inputs:Inputs['nitrogen'])=>void,onCurrentWorkInputs?:(inputs:Pick<Inputs,'nitrogen'|'sowing'|'phosphorus_potassium'>)=>void){
+export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void,onCurrentNitrogenInputs?:(inputs:Inputs['nitrogen'])=>void,onCurrentWorkInputs?:(inputs:Pick<Inputs,'nitrogen'|'sowing'|'phosphorus_potassium'>)=>void,cooperateCurrentHost?:()=>Promise<void>){
  // Never replace an old missing-source snapshot with a new source on replay.
  // A publication pin belongs to Basis, not to the external field-data reader.
  const publicationRole="adr.cbgv.table36";
@@ -221,6 +221,11 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
 
  const replaySelection=mode==="REPLAY"?retained?.selection?.filter(x=>x.role!==publicationRole):undefined;
  const resolved=!adapter||mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,replaySelection)??null;
+ // Only current TEST_ONLY MCFT reads. Allow pending host timers and I/O
+ // to run between the synchronous proof phases. No lease or grant is
+ // issued here. The original live assertions still run AFTER each turn.
+ const yieldForIrrigation=mode==='CURRENT'&&resolved?.inputs?.irrigation?.context?.evidence_kind==='MCFT_AUTHORIZED_TEST_ONLY';
+ if(yieldForIrrigation){if(cooperateCurrentHost)await cooperateCurrentHost();else await new Promise<void>(resume=>setImmediate(resume));}
  if(retained?.selection&&!resolved)fail();
  if(resolved?.selection.some(r=>r.role===publicationRole))fail();
  const pkSite=resolved?.inputs?.phosphorus_potassium?.site;
@@ -267,6 +272,7 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  }
  const saved={selection,input_sha256,result,result_sha256:digest(result),
   ...(regionalSoilContext?{regional_soil_context:regionalSoilContext,regional_soil_context_sha256:digest(regionalSoilContext)}:{})};
+ if(yieldForIrrigation){if(cooperateCurrentHost)await cooperateCurrentHost();else await new Promise<void>(resume=>setImmediate(resume));}
  resolved?.assertCurrent();
  // Private current service callback only. Never append raw source inputs to
  // the returned/persisted Basis or ordinary manager preview.

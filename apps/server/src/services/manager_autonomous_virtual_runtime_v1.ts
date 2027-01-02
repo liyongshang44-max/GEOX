@@ -137,7 +137,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   if(scienceReadyWake&&decision.state==='WAIT'&&decision.source_event_ref===ref&&
      !decision.candidate_ids.length&&!decision.plan_review?.lines.length&&
      (decision.reason==='NO_APPLICABLE_CURRENT_IRRIGATION_REFERENCE'||decision.reason==='CURRENT_SCIENCE_UNAVAILABLE'))
-   return 'EMPTY_SCIENCE' as const;
+   return decision.reason==='CURRENT_SCIENCE_UNAVAILABLE'?'SCIENCE_UNAVAILABLE' as const:'EMPTY_SCIENCE' as const;
   if(decision.state!=='REVIEW_REQUIRED'||decision.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED')return;
   if(!await ports.reference.grantCurrent()||closed)return;
   const followup=await ports.handleReview(decision,()=>!closed);
@@ -165,7 +165,11 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
    const result=await handle(wake.ref,true);
    // At most one additional fresh read, and a newer source wins. Live
    // grant, source, checkpoint and action checks remain in handle().
-   if(result==='EMPTY_SCIENCE'&&running.recovered&&!scienceNext&&!closed)await handle(wake.ref,true);
+   // The publisher announces each exact ready version once. A transient
+   // noncurrent science read must get one fresh scoped read even when the
+   // publisher correctly suppresses duplicates. A genuinely empty result
+   // still requires the explicit same-version recovery signal.
+   if((result==='SCIENCE_UNAVAILABLE'||result==='EMPTY_SCIENCE'&&running.recovered)&&!scienceNext&&!closed)await handle(wake.ref,true);
    await scheduleContinuous();
   }finally{scienceActive=null;}
  };

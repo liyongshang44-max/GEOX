@@ -288,8 +288,11 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     // Concurrent heartbeat and normal reader checks may share one *same
     // live consent* renewal; never share state across actors or epochs.
     if(l.fieldWriteTurn){
-     if(!l.epochRenewInFlight){const pending=l.epoch.renew(()=>current(l));l.epochRenewInFlight=pending;void pending.finally(()=>{if(l.epochRenewInFlight===pending)l.epochRenewInFlight=undefined;}).catch(()=>{});}
-     if(await l.epochRenewInFlight&&current(l))return true;
+     if(!l.epochRenewInFlight){const pending=l.epoch.renew(()=>current(l),code=>noteCurrentDenial(l,'HOST_RENEWAL',code));l.epochRenewInFlight=pending;void pending.finally(()=>{if(l.epochRenewInFlight===pending)l.epochRenewInFlight=undefined;}).catch(()=>{});}
+     if(await l.epochRenewInFlight){
+      if(current(l))return true;
+      reason='HOST_LOCAL_STATE_CHANGED_AFTER_RENEWAL';
+     }
     }else if(await l.epoch.renew())return true;
    }
   }catch(e){reason=currentFailureReason(e);}
@@ -396,7 +399,16 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      return rows.filter(q=>q&&rows.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,scope,program,clock())&&(harvestModel?validModeledHarvestQualificationV1(q)&&q.model_work_approval_ref===c.generic_harvest_approval_ref&&q.harvest_world_ref===c.generic_harvest_world_ref&&q.quantity<=c.generic_harvest_max_total_kg!:((c.n_top_work_approval_ref?validModeledNTopQualificationV1(q)&&q.model_work_approval_ref===c.n_top_work_approval_ref:!q.model_qualification)&&qualificationLimits.some(w=>w.candidate_id===q.candidate_id&&w.kind===q.kind&&w.engineering_source_ref===q.source_ref&&w.quantity_unit===q.quantity_unit&&q.quantity<=w.max_quantity))));
     }finally{timer.finish(count);}
    };
-   const reader:HostConfig['reader']={...originalReader,...(qualificationLimits.length||harvestModel||c.generic_sowing_approval_ref?{planning:{...originalReader.planning!,...(qualificationLimits.length||harvestModel?{readEngineeringQualifications:scopedEngineering}:{}),...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
+   const reader:HostConfig['reader']={...originalReader,
+    // Only the live mixed TEST_ONLY host's existing maintenance. Never wait
+    // while the shared PG pool is exhausted; the original fail-closed checks
+    // still apply. No extra lease, source authority, or new scheduler.
+    ...(c.generic_capability_set_approval_ref&&l.epochMaintenance?{cooperateCurrentHost:async()=>{
+      if(!current(l))throw Error('PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+      if(pool.waitingCount===0&&(pool.idleCount>0||pool.totalCount<(pool.options.max??10))){
+       if(!await l.epochMaintenance!.cooperate()||!current(l))throw Error('PRODUCT_HOST_EPOCH_NOT_CURRENT');
+      }else await new Promise<void>(resume=>setImmediate(resume));
+    }}:{}),...(qualificationLimits.length||harvestModel||c.generic_sowing_approval_ref?{planning:{...originalReader.planning!,...(qualificationLimits.length||harvestModel?{readEngineeringQualifications:scopedEngineering}:{}),...(harvestModel?.readCurrentHarvestCompletionState?{readModeledHarvestExhaustion:async(scope,program)=>{
       if(!same({...scope,program_fact_id:program},c.scope)||!await readPreparedHarvestReferenceScopeCurrentV1(()=>!c.generic_capability_set_approval_ref||harvestModel.current.grantCurrent()===true,()=>readUnderConsent(l))||!harvestModel.current.grantCurrent()||!harvestModel.observationCurrent())return null;
       const proof=await harvestModel.readCurrentHarvestCompletionState!(scope,program),prior=await journal.readHarvestModelState({scope:c.scope,actor_id:c.actor_id});
       if(!validModeledHarvestExhaustionV1(proof,scope,program,clock())||proof.consent_ref!==c.approval_ref||proof.model_work_approval_ref!==c.generic_harvest_approval_ref||proof.world_ref!==c.generic_harvest_world_ref||proof.valid_until_ms>c.valid_until_ms||

@@ -74,18 +74,24 @@ export function createProductHostEpochV1(cfg:Config){
  const currentIn=async(c:Pick<PoolClient,'query'>)=>{await consent(c);const v=await latest(c),now=cfg.clock();return !!v&&v.host_epoch_id===host_epoch_id&&v.renewed_at_ms<=now&&now<v.lease_until_ms;};
  return Object.freeze({host_epoch_id,
   claim:()=>locked(async c=>{await consent(c);const p=await latest(c),now=cfg.clock();if(!ms(now)||now>=until||p&&p.lease_until_ms>now)return null;return append(c,{...flags,scope,approval_ref:approval,actor_id:cfg.actor_id,host_epoch_id,ordinal:(p?.ordinal??0)+1,acquired_at_ms:now,renewed_at_ms:now,lease_until_ms:Math.min(until,now+cfg.lease_duration_ms),valid_until_ms:until});}),
-  renew:(ownerCurrent?:()=>boolean)=>locked(async c=>{
+  renew:(ownerCurrent?:()=>boolean,onDenied?:(code:string)=>void)=>locked(async c=>{
+   // Diagnostics only. Never turn a failed renewal into an acquisition or retry.
+   const denied=(code:string)=>{try{onDenied?.(code);}catch{/* no authority */}return false;};
    const own=()=>!ownerCurrent||ownerCurrent()===true;
-   if(!own())return false;
+   if(!own())return denied('HOST_OWNER_NOT_CURRENT_BEFORE_READ');
    await consent(c);
    // All changes to this epoch and consent share the original field lock.
    // Read the exact latest epoch once; recheck its finite lease immediately
    // before renewal, rather than assuming an earlier validity check holds
    // across a second potentially slow database read.
    const p=await latest(c);
-   if(!own())return false;
+   if(!own())return denied('HOST_OWNER_NOT_CURRENT_AFTER_READ');
    const now=cfg.clock();
-   if(!p||p.host_epoch_id!==host_epoch_id||!ms(now)||p.renewed_at_ms>now||now>=p.lease_until_ms)return false;
+   if(!p)return denied('HOST_EPOCH_MISSING');
+   if(p.host_epoch_id!==host_epoch_id)return denied('HOST_EPOCH_REPLACED');
+   if(!ms(now))return denied('HOST_CLOCK_INVALID');
+   if(p.renewed_at_ms>now)return denied('HOST_CLOCK_BEFORE_RENEWAL');
+   if(now>=p.lease_until_ms)return denied('HOST_LEASE_ELAPSED');
    const end=Math.min(until,now+cfg.lease_duration_ms);
    if(end<=p.lease_until_ms||p.lease_until_ms-now>cfg.lease_duration_ms/2)return true;
    await append(c,{...p,ordinal:p.ordinal+1,renewed_at_ms:now,lease_until_ms:end});
@@ -106,11 +112,12 @@ export function createProductHostEpochV1(cfg:Config){
 // Stop waits for an already-running original renewal before terminal cleanup.
 export function createProductHostEpochMaintenanceV1(input:{interval_ms:number;renewCurrent:()=>Promise<boolean>;onLost:()=>void}){
  if(!Number.isSafeInteger(input.interval_ms)||input.interval_ms<1000||input.interval_ms>10000)throw Error('PRODUCT_HOST_EPOCH_MAINTENANCE_INTERVAL_INVALID');
- let timer:ReturnType<typeof setInterval>|undefined,stopped=false,started=false,inFlight:Promise<boolean>|null=null;
+ let timer:ReturnType<typeof setInterval>|undefined,stopped=false,started=false,inFlight:Promise<boolean>|null=null,lastStarted=0;
  const halt=()=>{stopped=true;if(timer)clearInterval(timer);timer=undefined;};
  const pulse=():Promise<boolean>=>{
   if(stopped)return Promise.resolve(false);
   if(inFlight)return inFlight;
+  lastStarted=performance.now();
   inFlight=(async()=>{
    let ok=false;try{ok=await input.renewCurrent();}catch{/* fail closed */}
    if(!ok&&!stopped){halt();input.onLost();}
@@ -118,5 +125,5 @@ export function createProductHostEpochMaintenanceV1(input:{interval_ms:number;re
   })().finally(()=>{inFlight=null;});
   return inFlight;
  };
- return {start(){if(started||stopped)throw Error('PRODUCT_HOST_EPOCH_MAINTENANCE_ALREADY_STARTED');started=true;timer=setInterval(()=>void pulse(),input.interval_ms);timer.unref?.();},pulse,async stop(){halt();await inFlight?.catch(()=>false);}};
+ return {start(){if(started||stopped)throw Error('PRODUCT_HOST_EPOCH_MAINTENANCE_ALREADY_STARTED');started=true;lastStarted=performance.now();timer=setInterval(()=>void pulse(),input.interval_ms);timer.unref?.();},pulse,async cooperate(){if(stopped||!started)return false;if(inFlight)return inFlight;if(performance.now()-lastStarted>=input.interval_ms)return pulse();return true;},async stop(){halt();await inFlight?.catch(()=>false);}};
 }

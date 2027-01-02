@@ -154,9 +154,9 @@ for(const kind of ['thermal','direct-reviewed-2025'])test('existing admitted-irr
  i.revoke();await assert.rejects(evaluateProductionScienceV1(a,program,e,trace,reader),/CUSTOMER_IRRIGATION_SOURCE_NOT_CURRENT/);
 });
 
-async function samePlanScienceFixture(beforeReadInputs){
+async function samePlanScienceFixture(beforeReadInputs,mode='CAPTURE'){
  const {productionReferenceSummary}=await import('../src/domain/decision/manager_decision_time_basis_v1.ts');
- const a={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',action:'CAPTURE_DECISION_BASIS',valid_until_ms:H+h};
+ const a={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',action:mode==='CURRENT'?'READ_DECISION_BASIS':'CAPTURE_DECISION_BASIS',valid_until_ms:H+h};
  const {zone_id,...scoped}=scope;const runScope={...scoped,program_id:program.payload.program_id};
  let input=fixture({directObserved:true,revised:true});
  const resultFor=async()=>{
@@ -171,7 +171,7 @@ async function samePlanScienceFixture(beforeReadInputs){
    const adapter=createCustomerAdmittedIrrigationV1({testOnly:true,subject,readPolicy:()=>policy,readAdmissions:()=>[row],readContext:hash=>hash===composed.context_sha256?composed.context_bytes:null,assertAuthority(){},assertCurrentAdmission:(_a,_p,x)=>input===selectedInput&&digest(x)===digest(row)&&selectedInput.assertScientificAdmission(selectedInput.scientific_admission),clock:()=>Date.parse(cutoff)});
    reader=composeCustomerScienceReadersV1(async()=>null,undefined,async(...args)=>{await beforeReadInputs?.();return adapter.readInputs(...args);});
   }
-  const out=await evaluateProductionScienceV1(a,program,{decision_cutoff:cutoff,input_sha256:digest('three-state-same-plan'),product_type:'GRAIN_MAIZE',crop_code:'CORN'},trace,reader);
+  const out=await evaluateProductionScienceV1(a,program,{decision_cutoff:cutoff,input_sha256:digest('three-state-same-plan'),product_type:'GRAIN_MAIZE',crop_code:'CORN'},trace,reader,undefined,mode);
   return {...out.result,status:'CURRENT_REFERENCE_PREVIEW',test_only:true,production_eligible:false,persisted:false,action_authority:false,reference_summary:productionReferenceSummary(out.result.results,program.fact_id)};
  };
  const readSnapshot=async()=>({scope:runScope,program_fact_id:program.fact_id,program_status:'DRAFT',test_only:true,action_authority:false,production_plan:{program_fact_id:program.fact_id,season_id:scope.season_id,sources:{current_science_preview:await resultFor()}}});
@@ -656,7 +656,9 @@ test('actual PostgreSQL exact native pair is consumed by the existing direct rev
    await Promise.race([entered.promise,actual.settled().then(()=>{throw error??Error('no native reader');})]);
    current=false;continueRead.resolve();
    await Promise.race([failed.promise,actual.settled().then(()=>{throw error??Error('no native scientific rejection');})]);
-   current=true;notify(ref,pin);continueReturn.resolve();await actual.settled();assert.ifError(error);
+   // The actual capability publisher deduplicates identical ready pins. A
+   // transient typed rejection must not require a second publication.
+   current=true;continueReturn.resolve();await actual.settled();assert.ifError(error);
    assert.equal(reads,3);assert.equal(reviews,1);assert.equal(executed,0);assert.equal(cp.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');assert.equal(cp.source_event_ref,ref);
    console.log('D137_NATIVE_PG_ADR_READ_INVALIDATION_RECOVERY',JSON.stringify({exact_native_pair:true,actual_admitted_source_rejection:true,source_reattached:true,reads,reviews,execution:executed,historical_fixture:true}));
   }finally{current=true;continueRead.resolve();continueReturn.resolve();actual.stop();await actual.settled();}
@@ -760,5 +762,30 @@ test('original admitted source invalidation during a science-ready read remains 
    assert.equal(check.action_authority,false);
    if(mode!=='revoked')assert.equal(failedReason,mode==='unrelated'?'SOURCE_OR_CONNECTION_UNAVAILABLE':'CURRENT_SCIENCE_UNAVAILABLE');
   }finally{allowRead.resolve();allowReturn.resolve();runtime.stop();await runtime.settled();}
+ }
+});
+
+test('CURRENT irrigation gives the host two turns during a science read and rejects withdrawal at either boundary',async()=>{
+ const {createProductHostEpochMaintenanceV1}=await import('../src/services/manager_autonomous_product_host_epoch_v1.ts');
+ for(const withdrawAt of [0,1,2]){
+  let pulses=0,lost=0,queued,reading=true;
+  const host=createProductHostEpochMaintenanceV1({interval_ms:5000,renewCurrent:async()=>{pulses++;return true;},onLost:()=>{lost++;}});
+  // The next two callbacks model pending heartbeat work, not elapsed seconds.
+  const onTurn=async()=>{
+   if(!reading)return;
+   await host.pulse();
+   if(pulses===withdrawAt)ctx.setSource(null);
+   if(pulses<2)queued=setImmediate(onTurn);
+  };
+  const ctx=await samePlanScienceFixture(()=>{queued=setImmediate(onTurn);},'CURRENT');
+  try{
+   if(withdrawAt)await assert.rejects(ctx.readSnapshot(),/CUSTOMER_IRRIGATION_SOURCE_NOT_CURRENT/);
+   else{
+    const snapshot=await ctx.readSnapshot();
+    assert(snapshot.production_plan.sources.current_science_preview.candidates.some(c=>c.candidate_id==='IRRIGATION_REVIEW'));
+   }
+   assert.equal(pulses,withdrawAt||2);
+   assert.equal(lost,0);
+  }finally{reading=false;clearImmediate(queued);await host.stop();}
  }
 });

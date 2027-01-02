@@ -278,7 +278,7 @@ export type ManagerCurrentNitrogenNativeSourceV1={program:ProgramFactV1;evidence
 export type ManagerCurrentWorkNativeSourceV1=ManagerCurrentNitrogenNativeSourceV1&Parameters<NonNullable<Parameters<typeof evaluateProductionScienceV1>[9]>>[0];
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
-export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},internalReference?: (result:Awaited<ReturnType<typeof evaluateProductionScienceV1>>["result"])=>void,internalCurrentNitrogen?:(source:ManagerCurrentNitrogenNativeSourceV1)=>void,internalCurrentWork?:(source:ManagerCurrentWorkNativeSourceV1)=>void){
+export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},internalReference?: (result:Awaited<ReturnType<typeof evaluateProductionScienceV1>>["result"])=>void,internalCurrentNitrogen?:(source:ManagerCurrentNitrogenNativeSourceV1)=>void,internalCurrentWork?:(source:ManagerCurrentWorkNativeSourceV1)=>void,cooperateCurrentHost?:()=>Promise<void>){
   if(a.action!=="READ_DECISION_BASIS"||!config.readProductionEvidence)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
   const clock=await c.query("SELECT clock_timestamp() AS now");
   let decisionTime=new Date(clock.rows[0].now).toISOString();
@@ -287,7 +287,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   const evidence=await config.readProductionEvidence(a,program,decisionTime,managerProductionEvidenceSelectionV1.parse(selection),"CAPTURE");
   let exactNitrogen:ManagerCurrentNitrogenNativeSourceV1['nitrogen'];
   let exactWork:Parameters<NonNullable<Parameters<typeof evaluateProductionScienceV1>[9]>>[0]|undefined;
-  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil,config.cropScienceEnabled),undefined,"CURRENT",undefined,internalCurrentNitrogen?i=>{exactNitrogen=i;}:undefined,internalCurrentWork?i=>{exactWork=i;}:undefined);
+  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil,config.cropScienceEnabled),undefined,"CURRENT",undefined,internalCurrentNitrogen?i=>{exactNitrogen=i;}:undefined,internalCurrentWork?i=>{exactWork=i;}:undefined,cooperateCurrentHost);
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);

@@ -193,3 +193,11 @@ test('first authority denial diagnostics preserve only exact enum and remaining 
  const line=x=>marker+' '+JSON.stringify(x);const r=sanitized([line({...v,secret:'not included'}),line({...v,reason:'UNRECOGNIZED_PRIVATE'}),line({...v,action_authority:true}),line({...v,remaining_ms:-1})].join('\n'));
  assert.deepEqual(r.entries,[{marker,...v,diagnostic_only:true,independent_claim_or_outcome_proof:false}]);
 });
+
+test('host renewal denial records only the bounded branch, not scope, owner, or error text',()=>{
+ const codes=['HOST_OWNER_NOT_CURRENT_BEFORE_READ','HOST_OWNER_NOT_CURRENT_AFTER_READ','HOST_EPOCH_MISSING','HOST_EPOCH_REPLACED','HOST_CLOCK_INVALID','HOST_CLOCK_BEFORE_RENEWAL','HOST_LEASE_ELAPSED','HOST_LOCAL_STATE_CHANGED_AFTER_RENEWAL'];
+ const log=[...codes,'PRIVATE_ERROR'].map(reason=>'LOCAL_AUTONOMOUS_HOST_CURRENT_DENIED '+JSON.stringify({phase:'HOST_RENEWAL',reason,checked_at_ms:40000,remaining_ms:123000,host:'PRIVATE_ID',test_only:true,physical_execution:false,action_authority:false})).join('\n');
+ const result=sanitized(log);
+ assert.deepEqual(result.entries.map(x=>x.reason),codes);
+ assert(!JSON.stringify(result).includes('PRIVATE'));
+});
